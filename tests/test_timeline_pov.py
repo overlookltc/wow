@@ -61,3 +61,27 @@ class TestPOVRegistry:
             result = pr.balance_check()
             assert result["protag_ratio"] == 1.0
             assert result["within_limits"]
+
+
+def test_n4_prompt_documents_flashback_annotation_structure():
+    from ai_novel.agents.prompts import get_prompt
+
+    prompt = get_prompt("narrative-designer")
+    for field in (
+        "flashback_annotation",
+        "enabled",
+        "target_chapter",
+        "story_time",
+        "pov_character",
+        "trigger",
+        "flashback_type",
+        "key_revelation",
+    ):
+        assert f'"{field}"' in prompt
+
+
+def test_n4_selector_includes_pov_registry_and_timeline_engine():
+    from ai_novel.memory.selector import _AGENT_L2_MAP
+
+    assert "POV_Registry" in _AGENT_L2_MAP["narrative-designer"]
+    assert "Timeline_Engine" in _AGENT_L2_MAP["narrative-designer"]

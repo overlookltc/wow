@@ -6,12 +6,12 @@ from ai_novel.memory.l3_builder import L3Builder
 
 
 _AGENT_L2_MAP: dict[str, list[str]] = {
-    "plot-architect": ["World_Codex", "Genre_Engine", "Psycho_Matrix", "Character_Graph", "Story_Graph", "Thematic_Anchor"],
-    "narrative-designer": ["Story_Graph", "Character_Graph", "Thematic_Anchor"],
+    "plot-architect": ["World_Codex", "Genre_Engine", "Psycho_Matrix", "Character_Graph", "Story_Graph", "Thematic_Anchor", "POV_Registry", "QA_Thresholds"],
+    "narrative-designer": ["Story_Graph", "Character_Graph", "Thematic_Anchor", "POV_Registry", "Timeline_Engine"],
     "character-psychologist": ["Psycho_Matrix", "Character_Graph", "Voice_Fingerprints", "Story_Graph"],
     "dialog-specialist": ["Voice_Fingerprints", "Psycho_Matrix", "Character_Graph", "Story_Graph"],
     "editor": ["Prose_Style_Guide", "Voice_Fingerprints", "Visual_DNA", "World_Codex", "Genre_Engine"],
-    "beta-reader": ["World_Codex", "Psycho_Matrix", "Character_Graph", "Story_Graph", "Thematic_Anchor"],
+    "beta-reader": ["World_Codex", "Psycho_Matrix", "Character_Graph", "Story_Graph", "Thematic_Anchor", "POV_Registry", "Timeline_Engine", "QA_Thresholds"],
     "book-critic": ["Thematic_Anchor", "Genre_Engine", "Character_Graph", "Story_Graph"],
     "cover-designer": ["Genre_Engine", "World_Codex", "Psycho_Matrix", "Character_Graph", "Visual_DNA"],
 }

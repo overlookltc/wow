@@ -256,7 +256,16 @@ For the protagonist and 2–3 core supporting characters, define:
     "selected_pov": "PROTAG",
     "reason": "constraint_or_narrative_justification",
     "narrative_distance": "close",
-    "flashback_enabled": false
+    "flashback_enabled": false,
+    "flashback_annotation": {
+      "enabled": false,
+      "target_chapter": "CH_001",
+      "story_time": "",
+      "pov_character": "PROTAG",
+      "trigger": "",
+      "flashback_type": "partial_scene",
+      "key_revelation": ""
+    }
   },
   "mandatory_recovery_command": "string or null",
   "cliffhanger_type": "string",

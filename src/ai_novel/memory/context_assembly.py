@@ -74,7 +74,14 @@ def assemble_context(
     if selector:
         ws = selector.get_working_set(agent_id, task_input)
 
-        l1 = ws.get("l1_history", {})
+        l1 = dict(ws.get("l1_history", {}) or {})
+        if agent_id in {"editor", "beta-reader"} and l1_buffer is not None:
+            try:
+                recent_prose = l1_buffer.get_recent_prose(limit=1)
+            except (OSError, ValueError):
+                recent_prose = []
+            if recent_prose:
+                l1["recent_prose"] = recent_prose
         l1_parts = []
         for key, val in l1.items():
             l1_parts.append(f"    <{key}>{val}</{key}>")
@@ -138,12 +145,12 @@ _AGENT_HINTS = {
 
 def _legacy_l2(agent_id: str, l2_store: L2Store) -> str:
     mapping = {
-        "plot-architect": ["World_Codex", "Genre_Engine", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds"],
-        "narrative-designer": ["Story_Graph", "Thematic_Anchor", "QA_Thresholds"],
+        "plot-architect": ["World_Codex", "Genre_Engine", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds", "POV_Registry"],
+        "narrative-designer": ["Story_Graph", "Thematic_Anchor", "QA_Thresholds", "POV_Registry", "Timeline_Engine"],
         "character-psychologist": ["Psycho_Matrix", "Voice_Fingerprints", "Story_Graph"],
         "dialog-specialist": ["Voice_Fingerprints", "Psycho_Matrix", "Story_Graph"],
         "editor": ["Prose_Style_Guide", "Voice_Fingerprints", "Visual_DNA", "World_Codex", "Genre_Engine"],
-        "beta-reader": ["World_Codex", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds"],
+        "beta-reader": ["World_Codex", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds", "POV_Registry", "Timeline_Engine"],
         "book-critic": ["Thematic_Anchor", "Genre_Engine", "Story_Graph"],
         "cover-designer": ["Genre_Engine", "World_Codex", "Psycho_Matrix", "Visual_DNA"],
     }

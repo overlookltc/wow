@@ -197,6 +197,10 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
             "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             "revise_notes": state.revise_notes,
         }
+        reader_context = (state.n4_narrative_decision or {}).get("reader_context") or {}
+        popularity = reader_context.get("character_popularity") if isinstance(reader_context, dict) else None
+        if popularity:
+            task_input["heat_ranking"] = popularity
 
         # Inject snapshot data if flashback is enabled
         n4 = state.n4_narrative_decision or {}
