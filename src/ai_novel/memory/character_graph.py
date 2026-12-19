@@ -129,7 +129,18 @@ class CharacterGraph:
         direction: str = "neutral",
     ) -> RelationshipEdge:
         existing = self.get_edge_between(from_id, to_id)
-        eid = f"EDGE_{len(self.edges) + 1:03d}"
+        if existing:
+            eid = existing.edge_id
+        else:
+            highest = 0
+            for e in self.edges:
+                raw = str(e.edge_id)
+                if raw.startswith("EDGE_"):
+                    try:
+                        highest = max(highest, int(raw.split("_", 1)[1]))
+                    except ValueError:
+                        continue
+            eid = f"EDGE_{highest + 1:03d}"
         edge = RelationshipEdge(
             edge_id=eid,
             from_id=from_id,

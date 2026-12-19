@@ -79,7 +79,7 @@ async def vote_poll(
     req: PollVoteRequest,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
-    project_id = get_poll_project(poll_id)
+    project_id = get_poll_project(poll_id, workspace=get_workspace_root())
     if not project_id:
         raise HTTPException(status_code=404, detail="Poll not found")
     require_user(req.user_id, x_user_token)

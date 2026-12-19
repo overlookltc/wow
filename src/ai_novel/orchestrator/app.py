@@ -549,8 +549,11 @@ class NovelOrchestrator:
                 cg_doc = l2_store.read("Character_Graph")
                 cg = CharacterGraph(cg_doc.payload if cg_doc else {})
                 for delta in chapter_summary.state_changes.character_deltas:
-                    node = cg.get_or_create_node(delta.id, name=delta.id)
-                    cg.add_appearance(delta.id, chapter_id, role="supporting", key_action=delta.arc_stage_progress or "")
+                    node = cg.get_node(delta.id) or cg.find_node_by_name(delta.id)
+                    if node is None:
+                        cid = delta.id if delta.id.startswith(("PROTAG", "CHAR_")) else cg.allocate_char_id()
+                        node = cg.get_or_create_node(cid, name=delta.id)
+                    cg.add_appearance(node.char_id, chapter_id, role=node.type or "supporting", key_action=delta.arc_stage_progress or "")
                     if delta.location_change:
                         parts = delta.location_change.split("→")
                         node.location = {"current": parts[-1].strip() if len(parts) > 1 else delta.location_change, "previous": parts[0].strip() if len(parts) > 1 else ""}
@@ -558,8 +561,10 @@ class NovelOrchestrator:
                         parts = delta.relationship_change.split(": ")
                         if len(parts) >= 2:
                             target_id = parts[0].strip()
+                            target_node = cg.get_node(target_id) or cg.find_node_by_name(target_id)
+                            resolved_target = target_node.char_id if target_node else target_id
                             new_rel = parts[1].strip()
-                            cg.add_edge(delta.id, target_id, relation_type=new_rel)
+                            cg.add_edge(node.char_id, resolved_target, relation_type=new_rel)
                 # Auto-register new characters from Agent 3 detection
                 n3_audit = result.get("n3_character_audit", {})
                 new_chars = n3_audit.get("new_characters_detected", [])
@@ -712,14 +717,30 @@ class NovelOrchestrator:
         # Tension tracking (Phase 6)
         try:
             beat_sheet_data = beat_sheet_dict if beat_sheet_dict else {}
-            tension_profile = beat_sheet_data.get("tension_profile", {})
-            tension_values = []
-            for comp in ["opening_beat", "inciting_incident", "development", "climax", "resolution_or_hook"]:
-                val = tension_profile.get(f"{comp}_tension", 0) or 0
-                tension_values.append(val)
+            tension_profile = beat_sheet_data.get("tension_profile") or {}
+            tension_slots = [
+                ("opening_beat_tension",),
+                ("inciting_incident_tension",),
+                ("development_tension",),
+                ("climax_tension",),
+                ("resolution_tension", "resolution_or_hook_tension"),
+            ]
+            tension_values: list[float] = []
+            for keys in tension_slots:
+                for key in keys:
+                    if key in tension_profile:
+                        val = tension_profile[key]
+                        if isinstance(val, (int, float)) and not isinstance(val, bool):
+                            tension_values.append(val)
+                            break
 
-            # Fallback: derive from structural_role if profile absent (all zeros)
-            if not any(tension_values):
+            if not tension_values:
+                avg_val = tension_profile.get("chapter_average")
+                if isinstance(avg_val, (int, float)) and not isinstance(avg_val, bool):
+                    tension_values = [avg_val]
+
+            # Fallback: derive from structural_role if profile absent
+            if not tension_values:
                 role = beat_sheet_data.get("structural_role", "").upper()
                 defaults = {
                     "SETUP": [3, 5, 6, 7, 4],
@@ -730,9 +751,13 @@ class NovelOrchestrator:
                 tension_values = defaults.get(role, [3, 5, 7, 8, 5])
 
             avg_tension = sum(tension_values) / len(tension_values) if tension_values else 3
+            _, chapter_in_vol = locate_volume(
+                (l2_store.read_payload("Story_Graph") or {}).get("volume_structure"),
+                seq,
+            )
             from ai_novel.memory.tension_tracker import TensionTracker
             tt = TensionTracker(project_dir)
-            verdict = tt.update(avg_tension, seq)
+            verdict = tt.update(avg_tension, chapter_in_vol)
 
             # Enforce breathing time for next chapter
             if verdict.get("verdict") == "FORCE_BREATHE":

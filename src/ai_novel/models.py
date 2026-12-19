@@ -58,6 +58,7 @@ class BeatSheet(BaseModel):
     chapter_title: str = ""
     structural_role: str
     five_components: dict[str, str] = Field(default_factory=dict)
+    tension_profile: dict[str, Any] = Field(default_factory=dict)
     atomic_beats: list[dict[str, Any]] = Field(default_factory=list)
     scene_id: str = ""
     narrative_function: str = ""

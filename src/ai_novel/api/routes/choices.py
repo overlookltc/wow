@@ -57,7 +57,7 @@ async def vote_choice(
     req: VoteRequest,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
-    project_id = get_choice_project(choice_id)
+    project_id = get_choice_project(choice_id, workspace=get_workspace_root())
     if not project_id:
         raise HTTPException(status_code=404, detail="Choice not found")
     require_user(req.user_id, x_user_token)

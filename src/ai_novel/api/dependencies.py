@@ -13,7 +13,7 @@ from ai_novel.utils import safe_join, validate_path_segment
 
 def get_workspace_root() -> Path:
     """Resolve workspace root dynamically from environment or default."""
-    return Path(os.environ.get("AI_NOVEL_WORKSPACE", "workspace")).resolve()
+    return Path(os.environ.get("AI_NOVEL_WORKSPACE") or "workspace").resolve()
 
 
 def get_project_dir(project_id: str) -> Path:

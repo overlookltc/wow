@@ -16,7 +16,7 @@ from ai_novel.interact.models import PlotOption, CharacterCandidate
 
 
 def _get_workspace() -> Path:
-    return Path(os.environ.get("AI_NOVEL_WORKSPACE", "workspace")).resolve()
+    return Path(os.environ.get("AI_NOVEL_WORKSPACE") or "workspace").resolve()
 
 
 def create_mock_plot_choice(project_dir: Path, project_id: str):

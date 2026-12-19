@@ -43,7 +43,7 @@ class MissingLLM:
 
 
 def _build_llm():
-    model = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
+    model = os.environ.get("DEEPSEEK_MODEL") or "deepseek-flash"
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
         if os.environ.get("AI_NOVEL_FAKE_LLM") == "1":
@@ -177,7 +177,7 @@ def main():
 
 
 def _main():
-    workspace = Path(os.environ.get("AI_NOVEL_WORKSPACE", "workspace")).resolve()
+    workspace = Path(os.environ.get("AI_NOVEL_WORKSPACE") or "workspace").resolve()
     llm = _build_llm()
     orch = NovelOrchestrator(workspace, llm)
 
@@ -617,7 +617,7 @@ def _main():
         try:
             if (workspace / ".interact_index.json").exists():
                 from ai_novel.interact.index import remove_project
-                remove_project(pid)
+                remove_project(pid, workspace=workspace)
                 print("  ✓ 已清理交互索引")
         except Exception as e:
             logger.warning("interact index cleanup failed for %s", pid, exc_info=True)
@@ -659,7 +659,7 @@ def _main():
         port = int(kwargs.get("port", "8001"))
         host = kwargs.get("host", "127.0.0.1")
         reload_flag = kwargs.get("reload") == "true"
-        print(f"Starting API server on {host}:{port} (workspace: {os.environ.get('AI_NOVEL_WORKSPACE', 'workspace')})")
+        print(f"Starting API server on {host}:{port} (workspace: {os.environ.get('AI_NOVEL_WORKSPACE') or 'workspace'})")
         import uvicorn
         uvicorn.run(
             "ai_novel.api.server:app",
@@ -760,7 +760,7 @@ def _main():
             from ai_novel.interact.service import InteractService
             choice_id = sys.argv[4]
             from ai_novel.interact import index
-            choice_pid = index.get_choice_project(choice_id)
+            choice_pid = index.get_choice_project(choice_id, workspace=workspace)
             if choice_pid is None or not (workspace / choice_pid).is_dir():
                 print("Error: Choice not found.")
                 return
@@ -771,7 +771,7 @@ def _main():
             from ai_novel.interact.service import InteractService
             choice_id = sys.argv[3]
             from ai_novel.interact import index
-            choice_pid = index.get_choice_project(choice_id)
+            choice_pid = index.get_choice_project(choice_id, workspace=workspace)
             if choice_pid is None or not (workspace / choice_pid).is_dir():
                 print("Error: Choice not found.")
                 return

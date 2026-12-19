@@ -105,9 +105,4 @@ class L0Selector:
         if not query:
             return []
 
-        filters: dict[str, Any] | None = None
-        active_chars = _extract_active_characters(task_input)
-        if active_chars:
-            filters = {"characters": active_chars}
-
-        return self.l3b.search(query, top_k=10, filter_dict=filters)
+        return self.l3b.search(query, top_k=10)

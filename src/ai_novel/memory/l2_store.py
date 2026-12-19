@@ -86,13 +86,17 @@ class L2Store:
             if characters:
                 nodes = payload.get("nodes", [])
                 char_set = set(characters)
-                payload["nodes"] = [n for n in nodes if n.get("char_id") in char_set]
-                edge_ids = set()
-                for n in payload["nodes"]:
-                    for e in payload.get("edges", []):
-                        if e.get("from_id") == n["char_id"] or e.get("to_id") == n["char_id"]:
-                            edge_ids.add(e.get("edge_id"))
-                payload["edges"] = [e for e in payload.get("edges", []) if e.get("edge_id") in edge_ids]
+                matched = [
+                    n for n in nodes
+                    if n.get("char_id") in char_set or n.get("name") in char_set
+                ]
+                if matched:
+                    matched_ids = {n["char_id"] for n in matched}
+                    payload["nodes"] = matched
+                    payload["edges"] = [
+                        e for e in payload.get("edges", [])
+                        if e.get("from_id") in matched_ids or e.get("to_id") in matched_ids
+                    ]
         return payload
 
     def init_defaults(self, _project_id: str) -> None:

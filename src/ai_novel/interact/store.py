@@ -17,10 +17,12 @@ class InteractStore:
 
         if self._is_project:
             # project root: platform.db 在父目录（workspace）
-            self._platform_db = self.root.parent / "platform.db"
+            self._workspace = self.root.parent
+            self._platform_db = self._workspace / "platform.db"
         else:
             # workspace root: platform.db 在 workspace 根目录
-            self._platform_db = self.root / "platform.db"
+            self._workspace = self.root
+            self._platform_db = self._workspace / "platform.db"
 
         self._db: InteractRepository | None = None
         self._project_repos: dict[str, InteractRepository] = {}
@@ -42,11 +44,11 @@ class InteractStore:
 
     # PlotChoice CRUD
     def save_plot_choice(self, choice: PlotChoice) -> None:
-        index.register_choice(choice.choice_id, choice.project_id)
+        index.register_choice(choice.choice_id, choice.project_id, workspace=self._workspace)
         self._repo(choice.project_id).save_plot_choice(choice)
 
     def get_plot_choice(self, choice_id: str) -> PlotChoice | None:
-        project_id = index.get_choice_project(choice_id)
+        project_id = index.get_choice_project(choice_id, workspace=self._workspace)
         if project_id:
             choice = self._repo(project_id).get_plot_choice(choice_id)
             if choice:
@@ -58,11 +60,11 @@ class InteractStore:
 
     # CharacterPoll CRUD
     def save_character_poll(self, poll: CharacterPoll) -> None:
-        index.register_poll(poll.poll_id, poll.project_id)
+        index.register_poll(poll.poll_id, poll.project_id, workspace=self._workspace)
         self._repo(poll.project_id).save_character_poll(poll)
 
     def get_character_poll(self, poll_id: str) -> CharacterPoll | None:
-        project_id = index.get_poll_project(poll_id)
+        project_id = index.get_poll_project(poll_id, workspace=self._workspace)
         if project_id:
             poll = self._repo(project_id).get_character_poll(poll_id)
             if poll:
@@ -75,12 +77,12 @@ class InteractStore:
     # VoteRecord
     def record_vote(self, vote: VoteRecord) -> None:
         if vote.poll_type == "plot_choice":
-            project_id = index.get_choice_project(vote.poll_id)
+            project_id = index.get_choice_project(vote.poll_id, workspace=self._workspace)
             if not project_id:
                 raise ValueError(f"Plot choice {vote.poll_id} is not registered; cannot record vote")
             self._repo(project_id).record_plot_vote(vote.user_id, vote.poll_id, vote.option_id or "", project_id)
         else:
-            project_id = index.get_poll_project(vote.poll_id)
+            project_id = index.get_poll_project(vote.poll_id, workspace=self._workspace)
             if not project_id:
                 raise ValueError(f"Character poll {vote.poll_id} is not registered; cannot record vote")
             self._repo(project_id).record_character_vote(vote.user_id, vote.poll_id, vote.candidate_id or "", project_id)
@@ -88,16 +90,19 @@ class InteractStore:
     def recompute_counts(self, poll_type: str, poll_id: str) -> None:
         """Refresh cached vote counts from the vote records (source of truth)."""
         if poll_type == "plot_choice":
-            project_id = index.get_choice_project(poll_id)
+            project_id = index.get_choice_project(poll_id, workspace=self._workspace)
             if project_id:
                 self._repo(project_id).recompute_plot_choice_counts(poll_id)
         else:
-            project_id = index.get_poll_project(poll_id)
+            project_id = index.get_poll_project(poll_id, workspace=self._workspace)
             if project_id:
                 self._repo(project_id).recompute_character_poll_counts(poll_id)
 
     def get_user_vote(self, user_id: str, poll_id: str) -> VoteRecord | None:
-        project_id = index.get_choice_project(poll_id) or index.get_poll_project(poll_id)
+        project_id = (
+            index.get_choice_project(poll_id, workspace=self._workspace)
+            or index.get_poll_project(poll_id, workspace=self._workspace)
+        )
         if project_id:
             vote = self._repo(project_id).get_plot_vote(user_id, poll_id)
             if vote:
@@ -106,7 +111,10 @@ class InteractStore:
         return None
 
     def list_votes(self, poll_id: str) -> list[VoteRecord]:
-        project_id = index.get_choice_project(poll_id) or index.get_poll_project(poll_id)
+        project_id = (
+            index.get_choice_project(poll_id, workspace=self._workspace)
+            or index.get_poll_project(poll_id, workspace=self._workspace)
+        )
         if project_id:
             plot_votes = self._repo(project_id).list_plot_votes(poll_id)
             if plot_votes:

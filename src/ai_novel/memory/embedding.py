@@ -29,7 +29,7 @@ def _get_local_model():
     if _LOCAL_MODEL is None:
         from sentence_transformers import SentenceTransformer
 
-        model_name = os.environ.get("EMBEDDING_LOCAL_MODEL", DEFAULT_LOCAL_MODEL)
+        model_name = os.environ.get("EMBEDDING_LOCAL_MODEL") or DEFAULT_LOCAL_MODEL
         logger.info("Loading local embedding model: %s", model_name)
         _LOCAL_MODEL = SentenceTransformer(model_name)
     return _LOCAL_MODEL
