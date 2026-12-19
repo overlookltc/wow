@@ -628,10 +628,11 @@ class NovelOrchestrator:
                 def _ensure_character(raw_id: str, char_type: str = "supporting", tier: str = "B"):
                     raw = raw_id.strip()
                     node = cg.get_node(raw) or cg.find_node_by_name(raw)
-                    if node is None:
+                    created = node is None
+                    if created:
                         cid = raw if raw.startswith(("PROTAG", "CHAR_")) else cg.allocate_char_id()
                         node = cg.get_or_create_node(cid, name=raw, char_type=char_type, tier=tier)
-                    return node
+                    return node, created
 
                 # Auto-register new characters from Agent 3 detection first so
                 # relationship targets can resolve to their real char_ids.
@@ -657,7 +658,7 @@ class NovelOrchestrator:
                         logger.info("Auto-registered new character: %s (tier=%s, role=%s)", raw_name, tier, role)
 
                 for delta in chapter_summary.state_changes.character_deltas:
-                    node = _ensure_character(delta.id)
+                    node, _ = _ensure_character(delta.id)
                     resolved_char_ids[id(delta)] = node.char_id
                     cg.add_appearance(node.char_id, chapter_id, role=node.type or "supporting", key_action=delta.arc_stage_progress or "")
                     if delta.location_change:
@@ -669,7 +670,19 @@ class NovelOrchestrator:
                             target_name = parts[0].strip()
                             new_rel = parts[1].strip()
                             if target_name:
-                                target_node = _ensure_character(target_name)
+                                target_node, target_created = _ensure_character(target_name)
+                                if target_created:
+                                    already_logged = any(
+                                        item.char_id == target_node.char_id and item.chapter == chapter_id
+                                        for item in cg.appearance_log
+                                    )
+                                    if not already_logged:
+                                        cg.add_appearance(
+                                            target_node.char_id,
+                                            chapter_id,
+                                            role=target_node.type or "supporting",
+                                            key_action=f"关系变更: {node.name}→{target_node.name} ({new_rel})",
+                                        )
                                 cg.add_edge(node.char_id, target_node.char_id, relation_type=new_rel)
                 cg.update_metrics()
                 validator = GraphValidator(cg)

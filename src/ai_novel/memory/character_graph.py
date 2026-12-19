@@ -118,41 +118,30 @@ class CharacterGraph:
         return (from_id, to_id) if from_id <= to_id else (to_id, from_id)
 
     @staticmethod
-    def _merge_edge_metadata(primary: RelationshipEdge, duplicate: RelationshipEdge) -> None:
-        """Merge metadata from a duplicate edge into the canonical edge."""
-        # Relationship attributes follow the later/duplicate edge.
-        primary.relation_type = duplicate.relation_type
-        primary.intensity = duplicate.intensity
-        primary.direction = duplicate.direction
-
-        # Preserve metadata; only fill values the primary edge does not have.
+    def _merge_edge_metadata(canonical: RelationshipEdge, earlier: RelationshipEdge) -> None:
+        """Fill missing metadata on the later canonical edge from an earlier duplicate."""
+        # Only fill empty string fields; never overwrite canonical metadata.
         for field in ("since_chapter", "last_affected", "affecting_event", "resolution_hint"):
-            if not getattr(primary, field) and getattr(duplicate, field):
-                setattr(primary, field, getattr(duplicate, field))
-        if primary.status == "active" and duplicate.status != "active":
-            primary.status = duplicate.status
+            if not getattr(canonical, field) and getattr(earlier, field):
+                setattr(canonical, field, getattr(earlier, field))
         default_sentiment = {"from_perspective": 0.0, "to_perspective": 0.0}
-        if primary.sentiment == default_sentiment and duplicate.sentiment != default_sentiment:
-            primary.sentiment = dict(duplicate.sentiment)
-        elif duplicate.sentiment != default_sentiment:
-            merged = dict(primary.sentiment)
-            for key, value in duplicate.sentiment.items():
-                if not merged.get(key) and value:
-                    merged[key] = value
-            primary.sentiment = merged
+        if canonical.sentiment == default_sentiment and earlier.sentiment != default_sentiment:
+            canonical.sentiment = dict(earlier.sentiment)
 
     def _dedupe_edges(self) -> None:
-        """Collapse historical duplicate edges for the same unordered node pair."""
+        """Collapse historical duplicates; the last edge in the list is canonical."""
         merged: list[RelationshipEdge] = []
-        by_pair: dict[tuple[str, str], RelationshipEdge] = {}
+        by_pair: dict[tuple[str, str], int] = {}
         for edge in self.edges:
             key = self._edge_pair_key(edge.from_id, edge.to_id)
-            primary = by_pair.get(key)
-            if primary is None:
-                by_pair[key] = edge
+            index = by_pair.get(key)
+            if index is None:
+                by_pair[key] = len(merged)
                 merged.append(edge)
             else:
-                self._merge_edge_metadata(primary, edge)
+                canonical = edge
+                self._merge_edge_metadata(canonical, merged[index])
+                merged[index] = canonical
         self.edges = merged
 
     def get_edge_between(self, from_id: str, to_id: str) -> RelationshipEdge | None:

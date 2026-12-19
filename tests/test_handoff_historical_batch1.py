@@ -140,18 +140,98 @@ def test_historical_duplicate_edges_are_merged_for_unordered_pair():
     })
     assert len(cg.edges) == 1
     edge = cg.edges[0]
-    assert edge.edge_id == "EDGE_001"
-    assert (edge.from_id, edge.to_id) == ("CHAR_A", "CHAR_B")
+    # The later duplicate is canonical for IDs, endpoints and relation attributes.
+    assert edge.edge_id == "EDGE_002"
+    assert (edge.from_id, edge.to_id) == ("CHAR_B", "CHAR_A")
     assert (edge.relation_type, edge.intensity, edge.direction) == ("rival", 0.8, "hostile")
-    assert edge.since_chapter == "CH_001"
     assert edge.last_affected == "CH_009"
+    # Missing fields on the canonical edge are filled from the earlier duplicate.
+    assert edge.since_chapter == "CH_001"
     assert edge.resolution_hint == "hint"
 
     # add_edge also cleans duplicates introduced directly into the edge list.
     cg.edges.append(edge.model_copy(update={"edge_id": "EDGE_003"}))
     cg.add_edge("CHAR_B", "CHAR_A", relation_type="ally")
     assert len(cg.edges) == 1
-    assert cg.edges[0].edge_id == "EDGE_001"
+    assert cg.edges[0].edge_id == "EDGE_003"
+    assert cg.edges[0].relation_type == "ally"
+
+
+def test_historical_duplicate_edge_canonical_values_not_overwritten_by_earlier():
+    cg = CharacterGraph({
+        "edges": [
+            {
+                "edge_id": "EDGE_001",
+                "from_id": "CHAR_A",
+                "to_id": "CHAR_B",
+                "relation_type": "ally",
+                "intensity": 0.2,
+                "direction": "friendly",
+                "status": "paused",
+                "since_chapter": "CH_001",
+                "last_affected": "CH_002",
+                "affecting_event": "EVT_OLD",
+                "resolution_hint": "old hint",
+                "sentiment": {"from_perspective": 0.5, "to_perspective": -0.5},
+            },
+            {
+                "edge_id": "EDGE_002",
+                "from_id": "CHAR_B",
+                "to_id": "CHAR_A",
+                "relation_type": "rival",
+                "intensity": 0.9,
+                "direction": "hostile",
+                "status": "active",
+                "since_chapter": "CH_005",
+                "last_affected": "CH_009",
+                "affecting_event": "EVT_NEW",
+                "resolution_hint": "new hint",
+                "sentiment": {"from_perspective": -0.4, "to_perspective": 0.7},
+            },
+        ],
+    })
+    assert len(cg.edges) == 1
+    edge = cg.edges[0]
+    assert edge.edge_id == "EDGE_002"
+    assert (edge.from_id, edge.to_id) == ("CHAR_B", "CHAR_A")
+    assert (edge.relation_type, edge.intensity, edge.direction) == ("rival", 0.9, "hostile")
+    assert edge.status == "active"  # earlier non-active status must not override
+    assert edge.since_chapter == "CH_005"
+    assert edge.last_affected == "CH_009"
+    assert edge.affecting_event == "EVT_NEW"
+    assert edge.resolution_hint == "new hint"
+    assert edge.sentiment == {"from_perspective": -0.4, "to_perspective": 0.7}
+
+
+def test_historical_duplicate_edge_canonical_fills_only_missing_metadata():
+    cg = CharacterGraph({
+        "edges": [
+            {
+                "edge_id": "EDGE_001",
+                "from_id": "CHAR_A",
+                "to_id": "CHAR_B",
+                "status": "paused",
+                "since_chapter": "CH_001",
+                "last_affected": "CH_002",
+                "affecting_event": "EVT_001",
+                "sentiment": {"from_perspective": 0.5, "to_perspective": 0.25},
+            },
+            {
+                "edge_id": "EDGE_002",
+                "from_id": "CHAR_B",
+                "to_id": "CHAR_A",
+                "since_chapter": "CH_005",
+            },
+        ],
+    })
+    assert len(cg.edges) == 1
+    edge = cg.edges[0]
+    assert edge.edge_id == "EDGE_002"
+    assert edge.since_chapter == "CH_005"
+    assert edge.last_affected == "CH_002"
+    assert edge.affecting_event == "EVT_001"
+    assert edge.status == "active"
+    assert edge.sentiment == {"from_perspective": 0.5, "to_perspective": 0.25}
 
 
 # ── 2. BeatSheet.tension_profile normalization ──────────────────────────────
@@ -212,6 +292,8 @@ def test_relationship_target_and_timeline_snapshot_use_real_char_ids(tmp_path):
     assert snapshot is not None
     assert "PROTAG" in snapshot["characters"]
     assert "Lin" not in snapshot["characters"]
+    # Already logged by new_characters_detected; relationship path must not duplicate.
+    assert len([a for a in cg.appearance_log if a.char_id == newbie.char_id]) == 1
 
 
 def test_relationship_target_created_when_not_registered(tmp_path):
@@ -237,6 +319,62 @@ def test_relationship_target_created_when_not_registered(tmp_path):
     assert edge is not None and edge.to_id != "MysteryFigure"
     node_ids = {n.char_id for n in cg.nodes}
     assert all(e.from_id in node_ids and e.to_id in node_ids for e in cg.edges)
+    target_entries = [a for a in cg.appearance_log if a.char_id == target.char_id]
+    assert len(target_entries) == 1
+    assert target_entries[0].chapter == "CH_001"
+    assert target_entries[0].role_in_chapter == "supporting"
+    assert "关系变更" in target_entries[0].key_action
+
+
+def test_unregistered_relationship_target_appearance_not_duplicated(tmp_path):
+    orch, pid = _init_project(tmp_path, "char create dedupe")
+    orch.confirm_project(pid)
+    summary = ChapterSummary(
+        chapter_id="CH_001",
+        state_changes=StateChanges(
+            character_deltas=[
+                CharacterDelta(id="Lin", relationship_change="MysteryFigure: rival"),
+                CharacterDelta(id="Lin", relationship_change="MysteryFigure: ally"),
+                CharacterDelta(id="Ghost", relationship_change="MysteryFigure: wary"),
+            ]
+        ),
+    )
+    _commit(orch, pid, {
+        "chapter_summary": summary,
+        "n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),
+        "n7_prose": "MysteryFigure appears.",
+    })
+    cg = CharacterGraph(L2Store(tmp_path / pid).read_payload("Character_Graph"))
+    target = cg.find_node_by_name("MysteryFigure")
+    assert target is not None
+    target_entries = [a for a in cg.appearance_log if a.char_id == target.char_id]
+    assert len(target_entries) == 1
+    assert target_entries[0].chapter == "CH_001"
+    assert target_entries[0].role_in_chapter == "supporting"
+
+
+def test_relationship_target_already_logged_by_delta_not_duplicated(tmp_path):
+    orch, pid = _init_project(tmp_path, "char delta precedence")
+    orch.confirm_project(pid)
+    summary = ChapterSummary(
+        chapter_id="CH_001",
+        state_changes=StateChanges(
+            character_deltas=[
+                CharacterDelta(id="MysteryFigure", arc_stage_progress="first appearance"),
+                CharacterDelta(id="Lin", relationship_change="MysteryFigure: rival"),
+            ]
+        ),
+    )
+    _commit(orch, pid, {
+        "chapter_summary": summary,
+        "n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),
+        "n7_prose": "MysteryFigure appears.",
+    })
+    cg = CharacterGraph(L2Store(tmp_path / pid).read_payload("Character_Graph"))
+    target = cg.find_node_by_name("MysteryFigure")
+    assert target is not None
+    target_entries = [a for a in cg.appearance_log if a.char_id == target.char_id]
+    assert len(target_entries) == 1
 
 
 # ── 4. Tension commit logic + tracker volume ────────────────────────────────
