@@ -1,0 +1,89 @@
+#!/bin/bash
+set -e
+
+# =============================================================================
+# 本地预生产环境初始化脚本
+# 创建独立 workspace + 日志目录 + 自动同步 .env 中的凭据
+# =============================================================================
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+PROJECT_ROOT="$(cd "$SCRIPT_DIR/.." && pwd)"
+ENV_FILE="$PROJECT_ROOT/.env.prod.local"
+DEV_ENV="$PROJECT_ROOT/.env"
+WORKSPACE_DIR="$PROJECT_ROOT/workspace_prod_test"
+LOGS_DIR="$PROJECT_ROOT/logs"
+
+load_env_var() {
+    local key="$1"
+    grep "^${key}=" "$DEV_ENV" 2>/dev/null | head -1 | cut -d= -f2-
+}
+
+echo "=== AI Novel DeepAgents - 本地预生产环境初始化 ==="
+echo "项目根目录: $PROJECT_ROOT"
+
+# 1. 创建隔离 workspace
+if [ -d "$WORKSPACE_DIR" ]; then
+    echo "[SKIP] workspace_prod_test/ 已存在"
+else
+    mkdir -p "$WORKSPACE_DIR"
+    echo "[OK] 创建 workspace_prod_test/"
+fi
+
+# 2. 创建日志目录
+if [ -d "$LOGS_DIR" ]; then
+    echo "[SKIP] logs/ 已存在"
+else
+    mkdir -p "$LOGS_DIR"
+    echo "[OK] 创建 logs/"
+fi
+
+# 3. 创建 .env.prod.local（自动同步 .env 中的凭据）
+if [ -f "$ENV_FILE" ] && grep -q "DEEPSEEK_API_KEY=sk-" "$ENV_FILE" 2>/dev/null; then
+    echo "[SKIP] .env.prod.local 已存在且包含 API Key"
+else
+    # Try to load from existing .env
+    EXISTING_KEY=""
+    EXISTING_MODEL="deepseek-chat"
+
+    if [ -f "$DEV_ENV" ]; then
+        EXISTING_KEY="$(load_env_var "DEEPSEEK_API_KEY")"
+        EXISTING_MODEL="$(load_env_var "DEEPSEEK_MODEL")"
+        [ -n "$EXISTING_KEY" ] && echo "[OK] 从 .env 同步 DEEPSEEK_API_KEY"
+    fi
+
+    cat > "$ENV_FILE" << EOF
+# =============================================================================
+# 本地预生产环境变量
+# workspace、日志、端口均与开发环境独立
+# 凭据从 .env 自动同步（运行 setup_local_prod_env.sh 即可更新）
+# =============================================================================
+
+# LLM
+DEEPSEEK_API_KEY=${EXISTING_KEY}
+DEEPSEEK_MODEL=${EXISTING_MODEL:-deepseek-chat}
+
+# Workspace —— 核心隔离点
+AI_NOVEL_WORKSPACE=workspace_prod_test
+EOF
+
+    if [ -n "$EXISTING_KEY" ]; then
+        echo "[OK] 创建 .env.prod.local（已自动配置 API Key）"
+    else
+        echo "[OK] 创建 .env.prod.local（请手动填写 DEEPSEEK_API_KEY）"
+    fi
+fi
+
+echo ""
+echo "=== 环境初始化完成 ==="
+echo ""
+echo "后续步骤："
+echo ""
+echo "1. 启动 API（独立端口 8001）："
+echo "   set -a && source .env.prod.local && set +a"
+echo "   uvicorn ai_novel.api.server:app --app-dir src --host 127.0.0.1 --port 8001 --log-level info 2>&1 | tee logs/api.log"
+echo ""
+echo "2. 运行 Shell 冒烟测试："
+echo "   BASE_URL=http://127.0.0.1:8001 PROJECT_ID=<id> bash scripts/run_local_prod_smoke.sh"
+echo ""
+echo "3. 检查节点回退日志（应为空）："
+echo "   grep 'using defaults' logs/api.log"

@@ -1,0 +1,364 @@
+import json
+import logging
+from pathlib import Path
+from typing import Any
+
+from ai_novel.memory.l2_store import L2Store
+from ai_novel.memory.context_assembly import assemble_context
+from ai_novel.agents.prompts import get_prompt
+from ai_novel.utils import extract_json
+
+logger = logging.getLogger(__name__)
+
+LLMType = Any
+
+
+class InitPhaseError(RuntimeError):
+    """A core init step produced unusable output; the project must not be created."""
+
+
+def _parse_core_output(raw: str, step: str) -> dict[str, Any]:
+    """Parse a core init step's JSON. Unparseable output aborts initialization
+    instead of silently creating a project built on empty defaults."""
+    try:
+        data = json.loads(extract_json(raw or ""))
+    except (json.JSONDecodeError, TypeError):
+        data = None
+    if not isinstance(data, dict):
+        logger.error("%s output unparseable during init (first 200 chars): %r", step, (raw or "")[:200])
+        raise InitPhaseError(f"{step} 输出无法解析为 JSON 对象，项目初始化已中止")
+    return data
+
+
+class InitPhaseRunner:
+    def __init__(self, project_dir: Path, llm: LLMType):
+        self.project_dir = project_dir
+        self.llm = llm
+        self.l2 = L2Store(project_dir)
+
+    def _write_l2_payload(self, module_name: str, payload: dict[str, Any]) -> None:
+        doc = self.l2.read(module_name)
+        if doc:
+            doc.payload = payload
+            doc.updated_by = "init-phase"
+            self.l2.write(doc)
+
+    def _invoke_llm(self, ctx: str) -> str:
+        # Support both callable and object with .invoke()
+        if callable(self.llm) and not hasattr(self.llm, "invoke"):
+            return str(self.llm(ctx))
+        return str(self.llm.invoke(ctx))
+
+    def run_genre_specialist(self, direction: str) -> dict[str, Any]:
+        ctx = assemble_context(
+            "genre-specialist",
+            self.l2,
+            None,
+            None,
+            task_input={"direction": direction},
+            system_instruction=get_prompt("genre-specialist"),
+        )
+        raw = self._invoke_llm(ctx)
+        logger.debug("genre-specialist raw output (first 200 chars): %s", raw[:200])
+        data = _parse_core_output(raw, "genre-specialist")
+        data["direction"] = direction
+        self._write_l2_payload("Genre_Engine", data)
+        return data
+
+    def run_world_builder(self, direction: str, genre_engine: dict[str, Any]) -> dict[str, Any]:
+        ctx = assemble_context(
+            "world-builder",
+            self.l2,
+            None,
+            None,
+            task_input={"direction": direction, "genre_engine": genre_engine},
+            system_instruction=get_prompt("world-builder"),
+        )
+        raw = self._invoke_llm(ctx)
+        logger.debug("world-builder raw (first 300 chars): %s", raw[:300])
+        data = _parse_core_output(raw, "world-builder")
+
+        # Ensure required fields exist (match Agent 1 prompt output schema)
+        data.setdefault("setting", data.get("setting") or "")
+        data.setdefault("geography_ecology", data.get("geography_ecology") or "")
+        data.setdefault("core_mechanism", data.get("core_mechanism") or {})
+        data.setdefault("society_power_structure", data.get("society_power_structure") or "")
+        data.setdefault("historical_echoes", data.get("historical_echoes") or "")
+        data.setdefault("spatial_topology", data.get("spatial_topology") or {})
+        data.setdefault("dynamic_ecology", data.get("dynamic_ecology") or {})
+        data.setdefault("eras", data.get("eras") or [])
+        data.setdefault("factions", data.get("factions") or [])
+        data.setdefault("magic_system_or_tech_level", data.get("magic_system_or_tech_level") or "")
+        data.setdefault("threats", data.get("threats") or [])
+        data.setdefault("active_locations", [])
+
+        self._write_l2_payload("World_Codex", data)
+        return data
+
+    def run_narrative_designer(self, direction: str, world_codex: dict[str, Any]) -> dict[str, Any]:
+        ctx = assemble_context(
+            "narrative-designer-init",
+            self.l2,
+            None,
+            None,
+            task_input={"direction": direction, "world_codex": world_codex},
+            system_instruction=get_prompt("narrative-designer-init"),
+        )
+        raw = self._invoke_llm(ctx)
+        logger.debug("narrative-designer-init raw output (first 200 chars): %s", raw[:200])
+        data = _parse_core_output(raw, "narrative-designer-init")
+        self._write_l2_payload("Story_Graph", data)
+        return data
+
+    def run_character_psychologist(self, direction: str, story_graph: dict[str, Any], world_codex: dict[str, Any], genre_engine: dict[str, Any]) -> dict[str, Any]:
+        ctx = assemble_context(
+            "character-psychologist-init",
+            self.l2,
+            None,
+            None,
+            task_input={
+                "direction": direction,
+                "story_graph": story_graph,
+                "world_codex": world_codex,
+                "genre_engine": genre_engine,
+            },
+            system_instruction=get_prompt("character-psychologist-init"),
+        )
+        raw = self._invoke_llm(ctx)
+        logger.debug("character-psychologist-init raw (first 300 chars): %s", raw[:300])
+        data = _parse_core_output(raw, "character-psychologist-init")
+
+        data.setdefault("protagonist", data.get("protagonist") or {})
+        data.setdefault("supporting", data.get("supporting") or [])
+        data.setdefault("relationship_web", data.get("relationship_web") or "")
+
+        self._write_l2_payload("Psycho_Matrix", data)
+        return data
+
+    def _init_character_graph(self, psycho: dict[str, Any]) -> None:
+        from ai_novel.memory.character_graph import CharacterGraph
+
+        cg = CharacterGraph()
+        protagonist = psycho.get("protagonist", {})
+
+        # Build name → ID map and ID list
+        node_ids: list[str] = []
+        if protagonist and protagonist.get("name"):
+            cg.get_or_create_node(
+                "PROTAG",
+                name=protagonist.get("name", "主角"),
+                char_type="protagonist",
+                tier="S",
+            )
+            node_ids.append("PROTAG")
+        for i, char in enumerate(psycho.get("supporting", [])):
+            if char.get("name"):
+                cid = f"CHAR_{chr(65 + i)}"
+                tier = "A" if i < 2 else "B"
+                cg.get_or_create_node(cid, name=char.get("name", f"角色{i}"), char_type="supporting", tier=tier)
+                node_ids.append(cid)
+
+        # Directly create edges from node list — PROTAG ↔ every supporting, supporting ↔ supporting
+        if "PROTAG" in node_ids:
+            for cid in node_ids:
+                if cid != "PROTAG":
+                    cg.add_edge(from_id="PROTAG", to_id=cid, relation_type="ally", direction="friendly")
+        for i, a in enumerate(node_ids):
+            for b in node_ids[i + 1:]:
+                if a != "PROTAG" and b != "PROTAG":
+                    cg.add_edge(from_id=a, to_id=b, relation_type="ally", direction="friendly")
+
+        cg.update_metrics()
+        payload = cg.to_payload()
+        self._write_l2_payload("Character_Graph", payload)
+
+    def generate_proposal(self, direction: str) -> str:
+        genre = self.l2.read_payload("Genre_Engine")
+        world = self.l2.read_payload("World_Codex")
+        story = self.l2.read_payload("Story_Graph")
+        psycho = self.l2.read_payload("Psycho_Matrix")
+
+        title_candidates = list(genre.get("title_candidates", [])) if isinstance(genre.get("title_candidates"), (list, tuple)) else []
+        while len(title_candidates) < 3:
+            title_candidates.append("待定")
+
+        volume_structure = story.get("volume_structure") or []
+        if not isinstance(volume_structure, (list, tuple)):
+            volume_structure = []
+        first_volume = volume_structure[0] if volume_structure else {"chapters": 10, "summary": "待定"}
+
+        proposal = f"""# 《创作方案确认书》
+
+## 创作方向
+{direction}
+
+## 书名建议（3 个候选）
+- {title_candidates[0]}
+- {title_candidates[1]}
+- {title_candidates[2]}
+
+## 一句话卖点
+{genre.get('logline', '待定')}
+
+## 世界观核心设定
+{json.dumps(world, ensure_ascii=False, indent=2)}
+
+## 主角人设卡
+{json.dumps(psycho.get('protagonist', {}), ensure_ascii=False, indent=2)}
+
+## 第一卷粗纲（{first_volume.get('chapters', 10)} 章）
+{first_volume.get('summary', '待定')}
+
+## 风格定位
+- POV: {genre.get('pov', '第三人称')}
+- 文学调性: {genre.get('tone', '待定')}
+
+---
+**状态**: 待确认 | 回复「确认」即可开工
+"""
+        path = self.project_dir / "project_proposal.md"
+        path.write_text(proposal, encoding="utf-8")
+        return str(path)
+
+    def run(self, direction: str) -> str:
+        self.l2.init_defaults(self.project_dir.name)
+        genre = self.run_genre_specialist(direction)
+        world = self.run_world_builder(direction, genre)
+        story = self.run_narrative_designer(direction, world)
+        psycho = self.run_character_psychologist(direction, story, world, genre)
+
+        self._init_voice_fingerprints(psycho)
+        self._init_prose_style_guide(genre)
+        self._init_visual_dna(genre, world)
+        self._init_thematic_anchor(story)
+        self._init_character_graph(psycho)
+        self._init_timeline_engine(story)
+        self._init_pov_registry()
+        self._init_seed_pool(story)
+        self._init_qa_thresholds()
+
+        # Init Tension_Architecture (Phase 6)
+        try:
+            from ai_novel.memory.tension_tracker import TensionTracker
+            TensionTracker(self.project_dir)
+        except Exception:
+            logger.warning("Tension_Architecture init failed", exc_info=True)
+
+        return self.generate_proposal(direction)
+
+    def _init_voice_fingerprints(self, psycho: dict[str, Any]) -> None:
+        fingerprints = {}
+        protagonist = psycho.get("protagonist", {})
+        if protagonist and "linguistic_fingerprint" in protagonist:
+            fingerprints[protagonist.get("name", "protagonist")] = protagonist["linguistic_fingerprint"]
+        for char in psycho.get("supporting", []):
+            if "linguistic_fingerprint" in char:
+                fingerprints[char.get("name", "unknown")] = char["linguistic_fingerprint"]
+        self._write_l2_payload("Voice_Fingerprints", {"fingerprints": fingerprints, "updates": []})
+
+    def _init_prose_style_guide(self, genre: dict[str, Any]) -> None:
+        payload = {
+            "tone": genre.get("tone", ""),
+            "pov": genre.get("pov", "third"),
+            "sentence_rhythm": "default",
+            "dialog_density": "medium",
+        }
+        self._write_l2_payload("Prose_Style_Guide", payload)
+
+    def _init_visual_dna(self, genre: dict[str, Any], world: dict[str, Any]) -> None:
+        tone = genre.get("tone", "")
+        setting = world.get("setting", "")
+        payload = {
+            "art_style": f"{genre.get('genre', '')} - {genre.get('sub_genre', '')}",
+            "color_palette": _derive_color_palette(tone, setting),
+            "lighting_mood": tone if tone else "",
+            "compositional_rules": "默认构图规则：三分法、引导线、前景元素、动态对角线",
+        }
+        self._write_l2_payload("Visual_DNA", payload)
+
+    def _init_thematic_anchor(self, story: dict[str, Any]) -> None:
+        payload = {
+            "themes": story.get("themes", []),
+            "golden_lines_archive": [],
+            "last_re_anchor指令": "",
+        }
+        self._write_l2_payload("Thematic_Anchor", payload)
+
+    def _init_timeline_engine(self, _story: dict[str, Any]) -> None:
+        world = self.l2.read_payload("World_Codex")
+        eras = world.get("eras", [])
+        current_era = eras[0] if eras else ""
+        self._write_l2_payload("Timeline_Engine", {
+            "calendar": {
+                "era_name": current_era,
+                "current_date": f"{current_era} 元年" if current_era else "",
+                "epoch_start": "CH_001",
+                "elapsed_absolute": "0年",
+            },
+            "events": [],
+            "time_jumps": [],
+            "flashback_registry": [],
+        })
+
+    def _init_pov_registry(self) -> None:
+        self._write_l2_payload("POV_Registry", {
+            "pov_characters": [{"char_id": "PROTAG", "introduced_pov": "CH_001", "narrative_voice": {"distance": "close", "tense": "present_within_past"}, "knowledge_model": {"known_events": [], "unknown_events": [], "misconceptions": []}, "timeline_deviation": 0}],
+            "chapter_assignments": [],
+            "balance_rules": {"protagonist_min_ratio": 0.25, "max_consecutive_non_protag": 8, "max_active_povs": 12, "per_char_max_consecutive": 4, "new_pov_cooldown": 5},
+            "cross_pov_consistency": [],
+        })
+
+    def _init_seed_pool(self, story: dict[str, Any]) -> None:
+        sg_doc = self.l2.read("Story_Graph")
+        if sg_doc:
+            sg_doc.payload.setdefault("seed_pool", {"seeds": [], "sub_lines": [], "health": {}, "convergence_protocol": {}})
+            sg_doc.payload.setdefault("active_seeds", [])
+
+            # Migrate old seeds[] to seed_pool.seeds[] as structured seeds
+            legacy_seeds = sg_doc.payload.get("seeds", [])
+            if legacy_seeds and not sg_doc.payload["seed_pool"]["seeds"]:
+                from ai_novel.models import Seed
+                for i, seed_title in enumerate(legacy_seeds):
+                    seed = Seed(
+                        seed_id=f"SED_{i + 1:03d}",
+                        title=str(seed_title)[:80],
+                        content=str(seed_title),
+                        type="main",
+                        priority="B",
+                    )
+                    sg_doc.payload["seed_pool"]["seeds"].append(seed.model_dump())
+                    sg_doc.payload["active_seeds"].append(str(seed_title))
+
+            # Per-volume convergence gates come from a fixed template, not the LLM.
+            from ai_novel.memory.seed_manager import build_volume_gates
+            conv = sg_doc.payload["seed_pool"].setdefault("convergence_protocol", {})
+            if not conv.get("per_volume_gates"):
+                conv["per_volume_gates"] = build_volume_gates(story.get("volume_structure"))
+
+            self.l2.write(sg_doc)
+
+    def _init_qa_thresholds(self) -> None:
+        self._write_l2_payload("QA_Thresholds", {
+            "logic_consistency_min": 7,
+            "plot_progression_min": 7,
+            "pacing_hook_min": 6,
+            "information_density_min": 6,
+            "thematic_alignment_min": 6,
+            "reject_threshold": "any_dimension_below_7_or_Fatal_Error",
+            "revise_threshold": "any_dimension_below_6_or_Warning",
+            "max_revise_loops": 3,
+            "circuit_breaker_max_rejects": 5,
+        })
+
+
+def _derive_color_palette(tone: str, setting: str) -> str:
+    combined = (tone + " " + setting).lower()
+    if any(w in combined for w in ("grim", "dark", "noir", "悲壮", "暗黑", "黑暗", "沉重")):
+        return "暗沉大地色系：石墨灰、锈铁红、深黑、暗巷蓝，高光点缀灰银与琥珀色"
+    if any(w in combined for w in ("mystery", "suspense", "侦探", "悬疑", "推理")):
+        return "冷调城市色系：深灰蓝、水泥灰、雨夜黑、霓虹紫，高光点缀玻璃冷白与血迹暗红"
+    if any(w in combined for w in ("epic", "fantasy", "史诗", "奇幻", "魔幻")):
+        return "史诗暖色系：暗金、深褐、森林绿、石板灰，高光点缀银白与淡金"
+    if any(w in combined for w in ("warm", "hopeful", "温暖", "希望")):
+        return "温暖柔和色系：琥珀金、浅苔藓绿、奶油白、柔灰棕，高光点缀蜜色与淡蓝"
+    return "暗调中性色系：石板灰、墨绿、土褐色，高光点缀象牙白与银灰"

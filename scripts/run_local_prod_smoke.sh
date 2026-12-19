@@ -1,0 +1,95 @@
+#!/bin/bash
+set -e
+
+# =============================================================================
+# 本地生产冒烟测试
+# 运行前需确保 API 已启动
+# 用法: BASE_URL=http://127.0.0.1:8001 PROJECT_ID=<id> bash scripts/run_local_prod_smoke.sh
+# =============================================================================
+
+BASE_URL="${BASE_URL:-http://127.0.0.1:8001}"
+PROJECT_ID="${PROJECT_ID:-}"
+USER_ID=""  # assigned by POST /api/users below
+PASS=0
+FAIL=0
+
+RED='\033[0;31m'
+GREEN='\033[0;32m'
+NC='\033[0m'
+
+check() {
+    local label="$1"; shift
+    if "$@" > /dev/null 2>&1; then
+        echo -e "${GREEN}[PASS]${NC} $label"
+        PASS=$((PASS + 1))
+    else
+        echo -e "${RED}[FAIL]${NC} $label"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+check_status() {
+    local label="$1"; shift
+    local expected="$1"; shift
+    local actual
+    actual=$("$@" 2>/dev/null | python3 -c "import sys,json; print(json.load(sys.stdin).get('code','?'))" 2>/dev/null || echo "error")
+    if [ "$actual" = "$expected" ]; then
+        echo -e "${GREEN}[PASS]${NC} $label"
+        PASS=$((PASS + 1))
+    else
+        echo -e "${RED}[FAIL]${NC} $label (expected code=$expected, got=$actual)"
+        FAIL=$((FAIL + 1))
+    fi
+}
+
+echo "=== AI Novel DeepAgents 本地生产冒烟测试 ==="
+echo "BASE_URL: $BASE_URL"
+echo "PROJECT_ID: ${PROJECT_ID:-(未设置，跳过项目相关测试)}"
+echo ""
+
+# ---- 基础设施 ----
+check "health" curl -sf "$BASE_URL/health"
+
+# ---- 用户 ----
+check_status "create user (POST /api/users)" 0 curl -sf -X POST "$BASE_URL/api/users" -H "Content-Type: application/json" -d '{}'
+# The server assigns user ids; use the one it returns for the remaining checks.
+USER_ID=$(curl -sf -X POST "$BASE_URL/api/users" -H "Content-Type: application/json" -d '{}' \
+    | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['user_id'])" 2>/dev/null || echo "missing_user")
+echo "USER_ID: $USER_ID"
+check_status "get user (GET /api/users/$USER_ID)" 0 curl -sf "$BASE_URL/api/users/$USER_ID"
+
+# ---- 需要 PROJECT_ID 的测试 ----
+if [ -n "$PROJECT_ID" ]; then
+    PROFILE="$BASE_URL/api/novels/$PROJECT_ID/profile"
+    CHAPTERS="$BASE_URL/api/novels/$PROJECT_ID/chapters"
+    LATEST="$BASE_URL/api/novels/$PROJECT_ID/chapters/latest"
+    CHOICE="$BASE_URL/api/novels/$PROJECT_ID/choices/current"
+    POLL="$BASE_URL/api/novels/$PROJECT_ID/polls/current"
+    PROGRESS="$BASE_URL/api/users/$USER_ID/progress/$PROJECT_ID"
+
+    check_status "novel profile" 0 curl -sf "$PROFILE"
+    check_status "chapters list" 0 curl -sf "$CHAPTERS"
+    check_status "latest chapter" 0 curl -sf "$LATEST"
+    check_status "current choice" 0 curl -sf "$CHOICE"
+    check_status "current poll" 0 curl -sf "$POLL"
+    check_status "user progress (GET)" 0 curl -sf "$PROGRESS"
+
+    # 写入阅读进度
+    check_status "update progress (POST)" 0 curl -sf -X POST "$BASE_URL/api/users/$USER_ID/progress" \
+        -H "Content-Type: application/json" \
+        -d "{\"project_id\":\"$PROJECT_ID\",\"chapter_seq\":1,\"chapter_title\":\"测试章\",\"percent\":50}"
+
+    # 再次读取进度
+    check_status "read progress after write" 0 curl -sf "$PROGRESS"
+
+    # 互动记录
+    check_status "user interactions" 0 curl -sf "$BASE_URL/api/users/$USER_ID/interactions"
+fi
+
+echo ""
+echo "=== 结果: $PASS passed, $FAIL failed ==="
+
+if [ "$FAIL" -gt 0 ]; then
+    exit 1
+fi
+exit 0

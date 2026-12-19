@@ -1,0 +1,34 @@
+.worktrees/
+.DS_Store
+
+# Environment & local secrets
+.env
+.env.*
+!.env.example
+
+# Python
+__pycache__/
+.venv/
+*.pyc
+*.pyo
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/
+.coverage
+htmlcov/
+*.egg-info/
+dist/
+build/
+
+# Runtime workspace, databases & logs
+workspace/
+workspace_prod_test/
+logs/
+*.db
+*.db-shm
+*.db-wal
+*.lock
+
+# Local agent tooling and review trails
+.agents/
+.audit/

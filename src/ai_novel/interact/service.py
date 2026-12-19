@@ -1,0 +1,154 @@
+from __future__ import annotations
+import uuid
+from datetime import datetime, timezone, timedelta
+from pathlib import Path
+from typing import Any
+
+from ai_novel.interact.models import PlotChoice, PlotOption, CharacterPoll, CharacterCandidate, VoteRecord
+from ai_novel.interact.store import InteractStore
+
+
+class InteractService:
+    def __init__(self, project_dir: Path | str):
+        self.store = InteractStore(project_dir)
+
+    def create_plot_choice(
+        self,
+        project_id: str,
+        chapter_seq: int,
+        chapter_title: str,
+        question: str,
+        description: str,
+        options: list[PlotOption],
+        deadline_days: int = 7,
+        deadline: datetime | None = None,
+    ) -> PlotChoice:
+        choice = PlotChoice(
+            choice_id=f"pc_{uuid.uuid4().hex[:8]}",
+            project_id=project_id,
+            chapter_seq=chapter_seq,
+            chapter_title=chapter_title,
+            question=question,
+            description=description,
+            deadline=deadline or datetime.now(timezone.utc) + timedelta(days=deadline_days),
+            options=options,
+        )
+        self.store.save_plot_choice(choice)
+        return choice
+
+    def get_plot_choice(self, choice_id: str) -> PlotChoice | None:
+        return self.store.get_plot_choice(choice_id)
+
+    def list_plot_choices(self, project_id: str) -> list[PlotChoice]:
+        return self.store.list_plot_choices(project_id)
+
+    def _require_plot_option(self, choice: PlotChoice, option_id: str) -> None:
+        if not any(opt.option_id == option_id for opt in choice.options):
+            raise ValueError("Plot choice option not found")
+
+    def vote_plot_choice(self, user_id: str, choice_id: str, option_id: str) -> PlotChoice:
+        choice = self.store.get_plot_choice(choice_id)
+        if choice is None or choice.status != "active":
+            raise ValueError("Plot choice not found or not active")
+        if choice.deadline and choice.deadline <= datetime.now(timezone.utc):
+            raise ValueError("Plot choice voting has closed")
+        self._require_plot_option(choice, option_id)
+        existing = self.store.get_user_vote(user_id, choice_id)
+        if existing and existing.option_id == option_id:
+            return choice
+        # The vote record (one per user per choice, upserted) is the source of truth;
+        # counts are recomputed from the records rather than incremented in place.
+        self.store.record_vote(VoteRecord(
+            vote_id=f"v_{uuid.uuid4().hex[:8]}",
+            user_id=user_id,
+            poll_type="plot_choice",
+            poll_id=choice_id,
+            option_id=option_id,
+        ))
+        self.store.recompute_counts("plot_choice", choice_id)
+        return self.store.get_plot_choice(choice_id)
+
+    def close_plot_choice(self, choice_id: str, winner_option_id: str | None = None) -> PlotChoice:
+        """Resolve a plot choice.
+
+        If ``winner_option_id`` is given (e.g. from the weighted-vote rule) it is
+        used as-is; otherwise the option with the most raw votes wins.
+        """
+        choice = self.store.get_plot_choice(choice_id)
+        if choice is None:
+            raise ValueError("Plot choice not found")
+        if choice.status != "active":
+            return choice
+        if winner_option_id is not None:
+            self._require_plot_option(choice, winner_option_id)
+            winner = winner_option_id
+        else:
+            winner = None
+            max_votes = -1
+            for opt in choice.options:
+                if opt.vote_count > max_votes:
+                    max_votes = opt.vote_count
+                    winner = opt.option_id
+        choice.status = "resolved"
+        choice.winner_option_id = winner
+        self.store.save_plot_choice(choice)
+        return choice
+
+    def create_character_poll(
+        self,
+        project_id: str,
+        week_label: str,
+        question: str,
+        candidates: list[CharacterCandidate],
+    ) -> CharacterPoll:
+        poll = CharacterPoll(
+            poll_id=f"cp_{uuid.uuid4().hex[:8]}",
+            project_id=project_id,
+            week_label=week_label,
+            question=question,
+            description="",
+            candidates=candidates,
+        )
+        for existing in self.store.list_character_polls(project_id):
+            if existing.status == "active" and existing.poll_id != poll.poll_id:
+                existing.status = "closed"
+                existing.closed_at = datetime.now(timezone.utc)
+                self.store.save_character_poll(existing)
+        self.store.save_character_poll(poll)
+        return poll
+
+    def get_character_poll(self, poll_id: str) -> CharacterPoll | None:
+        return self.store.get_character_poll(poll_id)
+
+    def list_character_polls(self, project_id: str) -> list[CharacterPoll]:
+        return self.store.list_character_polls(project_id)
+
+    def _require_poll_candidate(self, poll: CharacterPoll, candidate_id: str) -> None:
+        if not any(c.candidate_id == candidate_id for c in poll.candidates):
+            raise ValueError("Character poll candidate not found")
+
+    def vote_character_poll(self, user_id: str, poll_id: str, candidate_id: str) -> CharacterPoll:
+        poll = self.store.get_character_poll(poll_id)
+        if poll is None or poll.status != "active":
+            raise ValueError("Character poll not found or not active")
+        self._require_poll_candidate(poll, candidate_id)
+        existing = self.store.get_user_vote(user_id, poll_id)
+        if existing and existing.candidate_id == candidate_id:
+            return poll
+        self.store.record_vote(VoteRecord(
+            vote_id=f"v_{uuid.uuid4().hex[:8]}",
+            user_id=user_id,
+            poll_type="character_poll",
+            poll_id=poll_id,
+            candidate_id=candidate_id,
+        ))
+        self.store.recompute_counts("character_poll", poll_id)
+        return self.store.get_character_poll(poll_id)
+
+    def get_heat_ranking(self, project_id: str) -> list[dict[str, Any]]:
+        all_votes: dict[str, int] = {}
+        for poll in self.store.list_character_polls(project_id):
+            for c in poll.candidates:
+                all_votes[c.candidate_id] = all_votes.get(c.candidate_id, 0) + c.vote_count
+        ranking = sorted(all_votes.items(), key=lambda x: x[1], reverse=True)
+        return [{"candidate_id": cid, "heat": heat} for cid, heat in ranking]

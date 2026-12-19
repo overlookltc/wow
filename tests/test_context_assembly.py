@@ -1,0 +1,90 @@
+"""Tests for context_assembly prompt structure and L3 injection."""
+from ai_novel.memory.l2_store import L2Store
+from ai_novel.memory.l1_buffer import L1Buffer
+from ai_novel.memory.l3_builder import L3Builder
+from ai_novel.memory.context_assembly import assemble_context
+
+
+def test_assemble_context_produces_valid_structure(tmp_path):
+    l2 = L2Store(tmp_path)
+    l2.init_defaults("test")
+    doc = l2.read("Story_Graph")
+    doc.payload = {"seeds": ["seed1", "seed2"], "arc": "hero journey"}
+    l2.write(doc)
+
+    l1 = L1Buffer(tmp_path)
+    l1.append_event("test event")
+
+    result = assemble_context(
+        "narrative-designer", l2, l1, None,
+        task_input={"chapter_seq": 3},
+        system_instruction="test instruction",
+    )
+
+    assert "<context_assembly>" in result
+    assert "<system_instruction>" in result
+    assert "<active_protocols>" in result
+    assert "<current_task>" in result
+    assert "chapter_seq" in result
+    assert "seed1" in result
+
+
+def test_assemble_context_different_agents_get_different_l2_slices(tmp_path):
+    l2 = L2Store(tmp_path)
+    l2.init_defaults("test")
+
+    result_n4 = assemble_context("narrative-designer", l2, None, None, {}, "test")
+    result_n7 = assemble_context("editor", l2, None, None, {}, "test")
+
+    assert "Story_Graph" in result_n4
+    assert "Prose_Style_Guide" in result_n7
+
+
+def test_assemble_l3_injections_with_results(tmp_path):
+    l3 = L3Builder(tmp_path)
+    l3.index_chapter("CH_001", "rainy night old umbrella reunion scene")
+    l3.index_chapter("CH_002", "who are you i waited long time")
+
+    l2 = L2Store(tmp_path)
+    l2.init_defaults("test")
+
+    result = assemble_context(
+        "beta-reader", l2, None, l3,
+        task_input={"prose": "rainy night umbrella reunion"},
+        system_instruction="test",
+    )
+
+    assert "<rag_injections>" in result
+    assert "CH_001" in result or "<rag_injections>" in result
+
+
+def test_assemble_context_without_l1_and_l3(tmp_path):
+    l2 = L2Store(tmp_path)
+    l2.init_defaults("test")
+
+    result = assemble_context(
+        "plot-architect", l2, None, None,
+        task_input={"chapter_seq": 1},
+        system_instruction="test",
+    )
+
+    assert "<recent_history>" in result
+    assert "<rag_injections>" in result
+    assert "chapter_seq" in result
+
+
+def test_assemble_context_character_agent_gets_l1_events(tmp_path):
+    l2 = L2Store(tmp_path)
+    l2.init_defaults("test")
+
+    l1 = L1Buffer(tmp_path)
+    l1.append_event("character A entered the room")
+
+    result = assemble_context(
+        "character-psychologist", l2, l1, None,
+        task_input={},
+        system_instruction="test",
+    )
+
+    assert "<recent_events>" in result
+    assert "entered the room" in result

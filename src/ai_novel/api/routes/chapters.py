@@ -1,0 +1,96 @@
+from pathlib import Path
+from fastapi import APIRouter, HTTPException
+
+from ai_novel.api.dependencies import get_project_dir_or_400, require_novel
+
+router = APIRouter()
+
+
+from ai_novel.utils import parse_frontmatter
+
+
+def _seq_from_stem(stem: str) -> int | None:
+    try:
+        return int(stem.split("_")[1])
+    except (IndexError, ValueError):
+        return None
+
+
+def _chapter_dir(project_id: str) -> Path:
+    return get_project_dir_or_400(project_id) / "chapters"
+
+
+def _build_chapter_response(md_path: Path, seq: int) -> dict:
+    text = md_path.read_text(encoding="utf-8")
+    meta, body = parse_frontmatter(text)
+    return {
+        "chapter_id": meta.get("chapter_id", md_path.stem),
+        "seq": seq,
+        "title": meta.get("title", f"第 {seq} 章"),
+        "word_count": int(meta.get("word_count", 0)) or len(body),
+        "published_at": meta.get("published_at", ""),
+        "body": body,
+    }
+
+
+@router.get("/api/novels/{project_id}/chapters")
+async def list_chapters(project_id: str):
+    chapters_dir = require_novel(project_id) / "chapters"
+    chapters = []
+    paths = []
+    if chapters_dir.is_dir():
+        paths = sorted(
+            chapters_dir.glob("CH_*.md"),
+            key=lambda path: (_seq_from_stem(path.stem) is None, _seq_from_stem(path.stem) or 0),
+        )
+    for md_path in paths:
+        seq = _seq_from_stem(md_path.stem) or (len(chapters) + 1)
+        chapters.append(_build_chapter_summary(md_path, seq))
+    return {"code": 0, "data": {"chapters": chapters}, "message": "success"}
+
+
+def _build_chapter_summary(md_path: Path, seq: int) -> dict:
+    text = md_path.read_text(encoding="utf-8")
+    meta, body = parse_frontmatter(text)
+    return {
+        "chapter_id": md_path.stem,
+        "seq": seq,
+        "title": meta.get("title", f"第 {seq} 章"),
+        "word_count": int(meta.get("word_count", 0)) or len(body),
+        "published_at": meta.get("published_at", ""),
+    }
+
+
+@router.get("/api/novels/{project_id}/chapters/latest")
+async def get_latest_chapter(project_id: str):
+    chapters_dir = _chapter_dir(project_id)
+    if not chapters_dir.exists():
+        raise HTTPException(status_code=404, detail="Novel not found")
+    md_paths = list(chapters_dir.glob("CH_*.md"))
+    if not md_paths:
+        raise HTTPException(status_code=404, detail="No chapters found")
+    latest_path = None
+    latest_seq = -1
+    for p in md_paths:
+        seq = _seq_from_stem(p.stem)
+        if seq is not None and seq > latest_seq:
+            latest_seq = seq
+            latest_path = p
+    if latest_path is None:
+        raise HTTPException(status_code=404, detail="No chapters found")
+    return {"code": 0, "data": _build_chapter_response(latest_path, latest_seq), "message": "success"}
+
+
+@router.get("/api/novels/{project_id}/chapters/{chapter_seq}")
+async def get_chapter(project_id: str, chapter_seq: int):
+    chapters_dir = _chapter_dir(project_id)
+    if not chapters_dir.exists():
+        raise HTTPException(status_code=404, detail="Novel not found")
+    md_path = None
+    for p in chapters_dir.glob("CH_*.md"):
+        if _seq_from_stem(p.stem) == chapter_seq:
+            md_path = p
+            break
+    if md_path is None:
+        raise HTTPException(status_code=404, detail="Chapter not found")
+    return {"code": 0, "data": _build_chapter_response(md_path, chapter_seq), "message": "success"}

@@ -1,0 +1,228 @@
+import json
+from typing import Any
+
+
+from ai_novel.memory.l2_store import L2Store
+from ai_novel.memory.l1_buffer import L1Buffer
+from ai_novel.memory.l3_builder import L3Builder
+from ai_novel.memory.l1_compressor import L1Compressor
+from ai_novel.memory.selector import L0Selector
+
+
+def _format_world_codex(payload: dict[str, Any]) -> str:
+    parts = []
+    setting = payload.get("setting", "")
+    if setting:
+        parts.append(f"The world: {setting}")
+    factions = payload.get("factions", [])
+    if factions:
+        parts.append(f"Factions you can reference: {'; '.join(factions[:4])}")
+    mechanism = payload.get("core_mechanism", {})
+    if isinstance(mechanism, dict):
+        src = mechanism.get("source", "")
+        lim = mechanism.get("limitation", "")
+        cost = mechanism.get("cost", "")
+        rarity = mechanism.get("rarity", "")
+        if any([src, lim, cost, rarity]):
+            parts.append(f"Power system: source={src}, limitation={lim}, cost={cost}, rarity={rarity}")
+    return " | ".join(parts) if parts else str(payload)
+
+
+def _format_genre_engine(payload: dict[str, Any]) -> str:
+    parts = []
+    genre = payload.get("genre", "")
+    sub = payload.get("sub_genre", "")
+    if genre:
+        parts.append(f"Genre: {genre}" + (f" / {sub}" if sub else ""))
+    tropes = payload.get("tropes", [])
+    if tropes:
+        parts.append(f"Key tropes to honor: {', '.join(tropes[:4])}")
+    tone = payload.get("tone", "")
+    if tone:
+        parts.append(f"Tone: {tone}")
+    logline = payload.get("logline", "")
+    if logline:
+        parts.append(f"Logline: {logline}")
+    return " | ".join(parts) if parts else str(payload)
+
+
+def _format_l2_slice(name: str, payload: dict[str, Any]) -> str:
+    if name == "World_Codex":
+        return f"    <{name}>{_format_world_codex(payload)}</{name}>"
+    elif name == "Genre_Engine":
+        return f"    <{name}>{_format_genre_engine(payload)}</{name}>"
+    else:
+        return f"    <{name}>{payload}</{name}>"
+
+
+def assemble_context(
+    agent_id: str,
+    l2_store: L2Store,
+    l1_buffer: L1Buffer | None,
+    l3_builder: L3Builder | None,
+    task_input: dict[str, Any],
+    system_instruction: str,
+) -> str:
+    l1_compressor = L1Compressor(l1_buffer.root) if l1_buffer else None
+    is_l3builder = isinstance(l3_builder, L3Builder)
+    selector = L0Selector(l2_store, l1_compressor, l3_builder) if l1_compressor and is_l3builder else None
+
+    l1_sections = ""
+    l2_sections = ""
+    l3_sections = ""
+
+    if selector:
+        ws = selector.get_working_set(agent_id, task_input)
+
+        l1 = ws.get("l1_history", {})
+        l1_parts = []
+        for key, val in l1.items():
+            l1_parts.append(f"    <{key}>{val}</{key}>")
+        l1_sections = "\n".join(l1_parts)
+
+        slices = ws.get("l2_slices", {})
+        l2_parts = []
+        for name, payload in slices.items():
+            l2_parts.append(_format_l2_slice(name, payload))
+        l2_sections = "\n".join(l2_parts)
+
+        injections = ws.get("l3_injections", [])
+        if injections:
+            l3_parts = []
+            for doc in injections:
+                part = doc.get("partition", "unknown")
+                cid = doc.get("chapter_id", "")
+                text = doc.get("text", "")
+                l3_parts.append(f'    <doc partition="{part}" chapter_id="{cid}">{text}</doc>')
+            l3_sections = "\n".join(l3_parts)
+    else:
+        l1_sections = _legacy_l1(agent_id, l1_buffer)
+        l2_sections = _legacy_l2(agent_id, l2_store)
+        l3_sections = _legacy_l3(agent_id, l1_buffer, task_input)
+
+    xml = f"""<context_assembly>
+  <system_instruction>
+{system_instruction}
+  </system_instruction>
+  <active_protocols>
+{l2_sections}
+  </active_protocols>
+  <recent_history>
+{l1_sections}
+  </recent_history>
+  <rag_injections>
+{l3_sections}
+  </rag_injections>
+  <current_task>
+{json.dumps(task_input, ensure_ascii=False, sort_keys=True)}
+  </current_task>
+</context_assembly>"""
+    return xml
+
+
+_AGENT_HINTS = {
+    "editor": "prose",
+    "dialog-specialist": "dialog",
+    "book-critic": "theme",
+    "beta-reader": "prose",
+    "plot-architect": "plot",
+    "narrative-designer": "plot",
+    "character-psychologist": "character",
+    "cover-designer": "visual",
+    "genre-specialist": "genre",
+    "world-builder": "world",
+    "narrative-designer-init": "plot",
+    "character-psychologist-init": "character",
+}
+
+
+def _legacy_l2(agent_id: str, l2_store: L2Store) -> str:
+    mapping = {
+        "plot-architect": ["World_Codex", "Genre_Engine", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds"],
+        "narrative-designer": ["Story_Graph", "Thematic_Anchor", "QA_Thresholds"],
+        "character-psychologist": ["Psycho_Matrix", "Voice_Fingerprints", "Story_Graph"],
+        "dialog-specialist": ["Voice_Fingerprints", "Psycho_Matrix", "Story_Graph"],
+        "editor": ["Prose_Style_Guide", "Voice_Fingerprints", "Visual_DNA", "World_Codex", "Genre_Engine"],
+        "beta-reader": ["World_Codex", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds"],
+        "book-critic": ["Thematic_Anchor", "Genre_Engine", "Story_Graph"],
+        "cover-designer": ["Genre_Engine", "World_Codex", "Psycho_Matrix", "Visual_DNA"],
+    }
+    modules = mapping.get(agent_id, ["World_Codex"])
+    parts = []
+    for mod in modules:
+        payload = l2_store.read_payload(mod)
+        parts.append(_format_l2_slice(mod, payload))
+    return "\n".join(parts)
+
+
+def _legacy_l1(agent_id: str, l1_buffer: L1Buffer | None) -> str:
+    if l1_buffer is None:
+        return ""
+    parts: list[str] = []
+    if agent_id in {
+        "plot-architect", "narrative-designer", "character-psychologist",
+        "dialog-specialist", "beta-reader", "book-critic", "editor",
+    }:
+        beats = l1_buffer.get_recent_beat_sheets(limit=3)
+        parts.append(f"    <recent_beats>{beats}</recent_beats>")
+    if agent_id in {"character-psychologist", "dialog-specialist", "beta-reader", "editor"}:
+        events = l1_buffer.get_recent_events(limit=5)
+        parts.append(f"    <recent_events>{events}</recent_events>")
+    if agent_id in {"beta-reader", "book-critic", "editor"}:
+        prose = l1_buffer.get_recent_prose(limit=2)
+        parts.append(f"    <recent_prose>{prose}</recent_prose>")
+    return "\n".join(parts)
+
+
+def _legacy_l3(agent_id: str, l1_buffer: L1Buffer | None, task_input: dict[str, Any]) -> str:
+    if l1_buffer is None:
+        return ""
+    try:
+        from ai_novel.memory.l3_index import L3Index
+    except ImportError:
+        return ""
+
+    hint = _AGENT_HINTS.get(agent_id, "")
+    terms: list[str] = [hint]
+
+    def _flatten(v: Any) -> list[str]:
+        if isinstance(v, str):
+            return [v]
+        if isinstance(v, (int, float)):
+            return [str(v)]
+        if isinstance(v, list):
+            out: list[str] = []
+            for item in v:
+                out.extend(_flatten(item))
+            return out
+        if isinstance(v, dict):
+            out: list[str] = []
+            for val in v.values():
+                out.extend(_flatten(val))
+            return out
+        return []
+
+    terms.extend(_flatten(task_input))
+    query = " ".join(terms).strip()
+
+    l3_index = L3Index(l1_buffer.root)
+    prose_results = l3_index.search("prose_archive", query, top_k=3)
+    dialog_results = l3_index.search("dialog_archive", query, top_k=3)
+    seen_ids: set[str] = set()
+    docs: list[dict[str, Any]] = []
+    for doc in prose_results + dialog_results:
+        doc_id = doc.get("doc_id")
+        if doc_id and doc_id not in seen_ids:
+            seen_ids.add(doc_id)
+            docs.append(doc)
+        if len(docs) >= 3:
+            break
+    if not docs:
+        return ""
+    parts = []
+    for doc in docs:
+        partition = doc.get("partition", "unknown")
+        doc_id = doc.get("doc_id", "")
+        text = doc.get("text", "")
+        parts.append(f'    <doc partition="{partition}" doc_id="{doc_id}">{text}</doc>')
+    return "\n".join(parts)

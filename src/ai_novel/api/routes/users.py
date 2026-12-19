@@ -1,0 +1,119 @@
+import uuid
+from fastapi import APIRouter, HTTPException
+from pydantic import BaseModel, Field
+
+from ai_novel.api.dependencies import get_workspace_root
+from ai_novel.user.store import UserStore
+from ai_novel.user.models import User, ReadingProgress
+from ai_novel.utils import validate_path_segment
+
+router = APIRouter()
+
+
+def _get_user_store() -> UserStore:
+    return UserStore(get_workspace_root())
+
+
+def _call_store(fn, *args, **kwargs):
+    try:
+        return fn(*args, **kwargs)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+
+@router.post("/api/users")
+async def create_user():
+    user_store = _get_user_store()
+    user = User(user_id=f"u_{uuid.uuid4().hex[:8]}")
+    user_store.save_user(user)
+    return {"code": 0, "data": {"user_id": user.user_id, "nickname": user.nickname}, "message": "success"}
+
+
+@router.get("/api/users/{user_id}")
+async def get_user(user_id: str):
+    user_store = _get_user_store()
+    user = _call_store(user_store.get_user, user_id)
+    if not user:
+        raise HTTPException(status_code=404, detail="User not found")
+    return {
+        "code": 0,
+        "data": {
+            "user_id": user.user_id,
+            "nickname": user.nickname,
+            "joined_at": user.joined_at.isoformat(),
+        },
+        "message": "success",
+    }
+
+
+class ProgressRequest(BaseModel):
+    project_id: str
+    chapter_seq: int = Field(ge=0)
+    chapter_title: str = ""
+    percent: int = Field(default=0, ge=0, le=100)
+
+
+@router.post("/api/users/{user_id}/progress")
+async def update_progress(user_id: str, req: ProgressRequest):
+    user_store = _get_user_store()
+    try:
+        validate_path_segment(req.project_id, field_name="project_id")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if _call_store(user_store.get_user, user_id) is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    progress = ReadingProgress(
+        user_id=user_id,
+        project_id=req.project_id,
+        current_chapter_seq=req.chapter_seq,
+        current_chapter_title=req.chapter_title,
+        percent=req.percent,
+    )
+    _call_store(user_store.save_progress, progress)
+    return {"code": 0, "data": None, "message": "success"}
+
+
+@router.get("/api/users/{user_id}/progress/{project_id}")
+async def get_progress(user_id: str, project_id: str):
+    user_store = _get_user_store()
+    try:
+        validate_path_segment(project_id, field_name="project_id")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if _call_store(user_store.get_user, user_id) is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    progress = _call_store(user_store.get_progress, user_id, project_id)
+    if not progress:
+        return {"code": 0, "data": None, "message": "success"}
+    return {
+        "code": 0,
+        "data": {
+            "current_chapter_seq": progress.current_chapter_seq,
+            "current_chapter_title": progress.current_chapter_title,
+            "percent": progress.percent,
+            "last_read_at": progress.last_read_at.isoformat(),
+        },
+        "message": "success",
+    }
+
+
+@router.get("/api/users/{user_id}/interactions")
+async def get_interactions(user_id: str):
+    user_store = _get_user_store()
+    if _call_store(user_store.get_user, user_id) is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    interactions = _call_store(user_store.list_interactions, user_id)
+    return {
+        "code": 0,
+        "data": [
+            {
+                "type": i.interaction_type,
+                "project_id": i.project_id,
+                "chapter_seq": i.chapter_seq,
+                "status": i.status,
+                "created_at": i.created_at.isoformat(),
+            }
+            for i in interactions
+        ],
+        "message": "success",
+    }

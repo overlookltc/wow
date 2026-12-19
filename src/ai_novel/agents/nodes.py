@@ -1,0 +1,376 @@
+import json
+import logging
+from typing import Any, Callable
+
+from ai_novel.agents.prompts import get_prompt
+from ai_novel.memory.context_assembly import assemble_context
+from ai_novel.memory.l2_store import L2Store
+from ai_novel.models import BeatSheet, ChapterState
+from ai_novel.utils import extract_json
+
+logger = logging.getLogger(__name__)
+
+LLMType = Callable[[str], str]
+
+VALID_VERDICTS = ("Pass", "Revise", "Reject")
+
+
+def _normalize_verdict(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    for v in VALID_VERDICTS:
+        if value.strip().lower() == v.lower():
+            return v
+    return None
+
+
+def _parse_review(raw: str) -> dict[str, Any] | None:
+    try:
+        data = json.loads(extract_json(raw))
+    except (json.JSONDecodeError, TypeError):
+        return None
+    return data if isinstance(data, dict) else None
+
+
+def _parse_node_output(raw: str, node: str, chapter_seq: int) -> dict[str, Any] | None:
+    """Parse a non-gate node's JSON output; log and return None when unusable."""
+    try:
+        data = json.loads(extract_json(raw or ""))
+    except (json.JSONDecodeError, TypeError):
+        data = None
+    if not isinstance(data, dict):
+        logger.warning("%s output unparseable for chapter %s; using defaults", node, chapter_seq)
+        return None
+    return data
+
+
+def _mark_fallback(state: ChapterState, node: str, reason: str | None) -> dict[str, str]:
+    """Return the updated fallbacks map: set this node's reason, or clear it on success."""
+    fallbacks = {k: v for k, v in state.fallbacks.items() if k != node}
+    if reason:
+        fallbacks[node] = reason
+    return fallbacks
+
+
+def character_veto(audit: dict[str, Any]) -> bool:
+    """True when N3 vetoed beats: the explicit flag, or any listed vetoed_beats."""
+    flag = audit.get("veto_power_exercised")
+    if isinstance(flag, str):
+        flag = flag.strip().lower() in ("true", "yes", "1")
+    beats = audit.get("vetoed_beats")
+    return flag is True or bool(isinstance(beats, list) and beats)
+
+
+def veto_reason(audit: dict[str, Any], limit: int = 600) -> str:
+    """One-line summary of an N3 veto, used as a revision note for N5."""
+    parts: list[str] = []
+    for beat in audit.get("vetoed_beats") or []:
+        parts.append(json.dumps(beat, ensure_ascii=False) if isinstance(beat, (dict, list)) else str(beat))
+    for key in ("corrected_beat", "修正建议"):
+        value = audit.get(key)
+        if value:
+            text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
+            parts.append(f"{key}: {text}")
+    reason = "; ".join(parts) or "角色行为与人设不符（未给出具体节拍）"
+    return reason[:limit]
+
+
+def _run_review(llm: LLMType, ctx: str, verdict_key: str, reviewer: str) -> dict[str, Any]:
+    """Run a QA reviewer (N8/N9) and fail closed.
+
+    An unparseable report, or one without a valid verdict, gets one retry.
+    If it is still unusable the verdict becomes "Revise" — never "Pass" — so a
+    chapter can't be published without an actual review.
+    """
+    for _ in range(2):
+        report = _parse_review(llm(ctx))
+        if report is not None:
+            verdict = _normalize_verdict(report.get(verdict_key))
+            if verdict is not None:
+                report[verdict_key] = verdict
+                return report
+    logger.warning("%s returned no usable verdict after retry; failing closed with Revise", reviewer)
+    return {
+        verdict_key: "Revise",
+        "review_unavailable": True,
+        "scores": {},
+    }
+
+
+def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+    def n4(state: ChapterState) -> dict[str, Any]:
+        # Reader votes injected by the orchestrator before the graph runs.
+        reader_context = (state.n4_narrative_decision or {}).get("reader_context") or {}
+        ctx = assemble_context(
+            "narrative-designer",
+            l2_store,
+            l1_buffer,
+            l3_builder,
+            task_input={
+                "chapter_seq": state.chapter_seq,
+                "revise_notes": state.revise_notes,
+                "reader_context": reader_context,
+            },
+            system_instruction=get_prompt("narrative-designer"),
+        )
+        parsed = _parse_node_output(llm(ctx), "N4", state.chapter_seq)
+        default = {
+            "branch_type": "conservative",
+            "selected_path": "conservative_path",
+            "path_previews": {
+                "conservative_path": {"summary": "", "narrative_entropy": 3, "convergence_risk": 2},
+                "aggressive_path": {"summary": "", "narrative_entropy": 6, "convergence_risk": 5},
+                "chaotic_path": {"summary": "", "narrative_entropy": 9, "convergence_risk": 8},
+            },
+            "seeds_to_plant": [],
+            "seeds_to_resolve": [],
+            "mandatory_recovery_command": None,
+            "cliffhanger_type": "悬念",
+            "cliffhanger_precision": "",
+            "decision_matrix": {"logic_fit_score": 7, "emotional_impact_score": 6},
+            "reasoning": "default",
+        }
+        decision = parsed if parsed is not None else default
+        if reader_context:
+            decision["reader_context"] = reader_context  # keep it for N5 and the commit
+        return {"n4_narrative_decision": decision,
+                "fallbacks": _mark_fallback(state, "N4", None if parsed is not None else "unparseable output")}
+
+    return n4
+
+
+def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+    def n5(state: ChapterState) -> dict[str, Any]:
+        ctx = assemble_context(
+            "plot-architect",
+            l2_store,
+            l1_buffer,
+            l3_builder,
+            task_input={
+                "n4_decision": state.n4_narrative_decision,
+                "chapter_seq": state.chapter_seq,
+                "revise_notes": state.revise_notes,
+            },
+            system_instruction=get_prompt("plot-architect"),
+        )
+        parsed = _parse_node_output(llm(ctx), "N5", state.chapter_seq)
+        default_data = {
+            "chapter_id": f"CH_{state.chapter_seq:03d}",
+            "structural_role": "setup",
+            "five_components": {},
+            "atomic_beats": [],
+            "scene_id": f"SC_{state.chapter_seq:03d}",
+            "narrative_function": "advance_plot",
+            "key_beats": [],
+            "subtext_instruction": "",
+            "mandatory_elements": [],
+            "causal_chain_validation": "",
+            "new_revelations_count": 0,
+            "character_assets_used": [],
+            "state_deltas": {},
+            "estimated_word_count": 2000,
+            "has_plot_choice": False,
+            "plot_choice_hint": "",
+        }
+        reason = None
+        if parsed is None:
+            reason = "unparseable output"
+        elif BeatSheet.is_template_regurgitation(parsed):
+            logger.warning("N5 echoed the prompt template for chapter %s; using default skeleton", state.chapter_seq)
+            reason = "template regurgitation"
+        if reason is None:
+            try:
+                beat_sheet = BeatSheet(**parsed)
+            except Exception:
+                logger.warning("N5 beat sheet invalid for chapter %s; using default skeleton", state.chapter_seq, exc_info=True)
+                reason = "invalid beat sheet"
+        if reason is not None:
+            beat_sheet = BeatSheet(**default_data)
+        return {"n5_beat_sheet": beat_sheet, "fallbacks": _mark_fallback(state, "N5", reason)}
+
+    return n5
+
+
+def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+    def n3(state: ChapterState) -> dict[str, Any]:
+        task_input: dict[str, Any] = {
+            "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+            "revise_notes": state.revise_notes,
+        }
+
+        # Inject snapshot data if flashback is enabled
+        n4 = state.n4_narrative_decision or {}
+        fb_annotation = n4.get("pov_decision", {}).get("flashback_annotation") or n4.get("flashback_annotation")
+        if fb_annotation and fb_annotation.get("enabled"):
+            target_chapter = fb_annotation.get("target_chapter", "")
+            if target_chapter:
+                from ai_novel.memory.timeline_engine import TimelineEngine
+                tl_root = l1_buffer.root if l1_buffer else None
+                if tl_root:
+                    tl = TimelineEngine(tl_root)
+                    snap = tl.get_snapshot(target_chapter)
+                    if snap:
+                        task_input["snapshot_data"] = snap
+                        task_input["flashback_target"] = target_chapter
+
+        ctx = assemble_context(
+            "character-psychologist",
+            l2_store,
+            l1_buffer,
+            l3_builder,
+            task_input=task_input,
+            system_instruction=get_prompt("character-psychologist"),
+        )
+        parsed = _parse_node_output(llm(ctx), "N3", state.chapter_seq)
+        default = {
+            "consistency_score": 8,
+            "veto_power_exercised": False,
+            "vetoed_beats": [],
+            "character_states": {},
+            "motivation_trace": "",
+            "修正建议": "",
+        }
+        audit = parsed if parsed is not None else default
+        return {"n3_character_audit": audit,
+                "fallbacks": _mark_fallback(state, "N3", None if parsed is not None else "unparseable output")}
+    return n3
+
+
+def make_n6_dialog(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+    def n6(state: ChapterState) -> dict[str, Any]:
+        ctx = assemble_context(
+            "dialog-specialist",
+            l2_store,
+            l1_buffer,
+            l3_builder,
+            task_input={
+                "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+                "audit": state.n3_character_audit,
+            },
+            system_instruction=get_prompt("dialog-specialist"),
+        )
+        parsed = _parse_node_output(llm(ctx), "N6", state.chapter_seq)
+        default = {
+            "scenes": [],
+            "voice_validation": {},
+            "emotional_residue_for_n3": "",
+        }
+        dialog = parsed if parsed is not None else default
+        return {"n6_dialog_scene": dialog,
+                "fallbacks": _mark_fallback(state, "N6", None if parsed is not None else "unparseable output")}
+    return n6
+
+
+def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+    def n7(state: ChapterState) -> dict[str, Any]:
+        ctx = assemble_context(
+            "editor",
+            l2_store,
+            l1_buffer,
+            l3_builder,
+            task_input={
+                "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+                "dialog": state.n6_dialog_scene,
+                "audit": state.n3_character_audit,
+            },
+            system_instruction=get_prompt("editor"),
+        )
+        prose = llm(ctx)
+        result: dict[str, Any] = {"n7_prose": prose}
+
+        marker = "[SUMMARY_JSON]"
+        if marker in prose:
+            parts = prose.split(marker, 1)
+            result["n7_prose"] = parts[0].rstrip()
+            summary_data = _parse_node_output(parts[1], "N7 [SUMMARY_JSON]", state.chapter_seq)
+            if summary_data:
+                from ai_novel.agents.summary_parser import coerce_chapter_summary
+                summary, dropped = coerce_chapter_summary(summary_data, f"CH_{state.chapter_seq:03d}")
+                if dropped:
+                    logger.warning("N7 [SUMMARY_JSON] for chapter %s: dropped %d malformed item(s): %s",
+                                   state.chapter_seq, len(dropped), ", ".join(dropped))
+                result["chapter_summary"] = summary
+
+        return result
+    return n7
+
+
+def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+    def n8(state: ChapterState) -> dict[str, Any]:
+        ctx = assemble_context(
+            "beta-reader",
+            l2_store,
+            l1_buffer,
+            l3_builder,
+            task_input={
+                "prose": state.n7_prose,
+                "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+            },
+            system_instruction=get_prompt("beta-reader"),
+        )
+        report = _run_review(llm, ctx, "verdict", "BetaReader(N8)")
+
+        # Feed-forward: if Revise/Reject, append notes for N5
+        updates: dict[str, Any] = {"n8_beta_report": report}
+        if report.get("verdict") in ("Revise", "Reject"):
+            notes = report.get("revision_notes", "")
+            if notes:
+                updates["revise_notes"] = state.revise_notes + [f"BetaReader: {notes}"]
+        return updates
+    return n8
+
+
+def make_n9_critic(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+    def n9(state: ChapterState) -> dict[str, Any]:
+        ctx = assemble_context(
+            "book-critic",
+            l2_store,
+            l1_buffer,
+            l3_builder,
+            task_input={
+                "prose": state.n7_prose,
+                "beta_report": state.n8_beta_report,
+            },
+            system_instruction=get_prompt("book-critic"),
+        )
+        report = _run_review(llm, ctx, "overall_verdict", "BookCritic(N9)")
+
+        # Feed-forward: if Revise/Reject, append re-anchor instruction for N5
+        updates: dict[str, Any] = {"n9_critic_report": report}
+        if report.get("overall_verdict") in ("Revise", "Reject"):
+            notes = report.get("theme_re_anchor指令", "")
+            if notes:
+                updates["revise_notes"] = state.revise_notes + [f"BookCritic: {notes}"]
+        return updates
+    return n9
+
+
+def make_n10_cover(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+    def n10(state: ChapterState) -> dict[str, Any]:
+        ctx = assemble_context(
+            "cover-designer",
+            l2_store,
+            l1_buffer,
+            l3_builder,
+            task_input={
+                "chapter_seq": state.chapter_seq,
+                "prose": state.n7_prose,
+            },
+            system_instruction=get_prompt("cover-designer"),
+        )
+        parsed = _parse_node_output(llm(ctx), "N10", state.chapter_seq)
+        default = {
+            "cover_image_prompt": "",
+            "chapter_title_page_prompt": "",
+            "character_cards": [],
+            "visual_style_dna": {
+                "art_style": "",
+                "color_palette": "",
+                "lighting_mood": "",
+                "compositional_rules": "",
+            },
+        }
+        output = parsed if parsed is not None else default
+        return {"n10_cover_output": output,
+                "fallbacks": _mark_fallback(state, "N10", None if parsed is not None else "unparseable output")}
+    return n10

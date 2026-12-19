@@ -1,0 +1,66 @@
+import logging
+from fastapi import APIRouter, HTTPException
+
+from ai_novel.api.dependencies import get_project_dir_or_400, get_workspace_root
+from ai_novel.models import ProjectManifest
+
+logger = logging.getLogger(__name__)
+
+router = APIRouter()
+
+
+@router.get("/api/novels")
+async def list_novels():
+    """List all available novels in the workspace."""
+    workspace = get_workspace_root()
+    novels: list[dict] = []
+    if not workspace.exists():
+        return {"code": 0, "data": {"novels": novels}, "message": "success"}
+    for d in sorted(workspace.iterdir()):
+        if not d.is_dir():
+            continue
+        mf = d / "manifest.json"
+        if not mf.exists():
+            continue
+        try:
+            manifest = ProjectManifest.model_validate_json(mf.read_text(encoding="utf-8"))
+        except Exception:
+            logger.warning("skipping project with invalid manifest: %s", d.name, exc_info=True)
+            continue
+        novels.append({
+            "project_id": manifest.project_id,
+            "title": manifest.title,
+            "synopsis": manifest.synopsis,
+            "tags": manifest.tags,
+            "season": manifest.season,
+            "update_schedule": manifest.update_schedule,
+            "status": manifest.status,
+            "total_chapters": manifest.progress.get("current_chapter", 0),
+            "total_words": manifest.progress.get("total_published_words", 0),
+            "created_at": manifest.created_at.isoformat() if manifest.created_at else None,
+        })
+    return {"code": 0, "data": {"novels": novels}, "message": "success"}
+
+
+@router.get("/api/novels/{project_id}/profile")
+async def get_novel_profile(project_id: str):
+    project_dir = get_project_dir_or_400(project_id)
+    manifest_path = project_dir / "manifest.json"
+    if not manifest_path.exists():
+        raise HTTPException(status_code=404, detail="Novel not found")
+    manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    return {
+        "code": 0,
+        "data": {
+            "novel_id": manifest.project_id,
+            "title": manifest.title,
+            "synopsis": manifest.synopsis,
+            "tags": manifest.tags,
+            "season": manifest.season,
+            "update_schedule": manifest.update_schedule,
+            "status": manifest.status,
+            "total_chapters": manifest.progress.get("current_chapter", 0),
+            "total_words": manifest.progress.get("total_published_words", 0),
+        },
+        "message": "success",
+    }

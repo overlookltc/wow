@@ -1,0 +1,205 @@
+from pathlib import Path
+
+from ai_novel.db.connection import DBManager
+
+PLATFORM_SCHEMA = """
+-- 用户主表
+CREATE TABLE IF NOT EXISTS users (
+    user_id TEXT PRIMARY KEY,
+    openid TEXT UNIQUE,
+    nickname TEXT,
+    avatar_url TEXT,
+    settings_json TEXT DEFAULT '{}',
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 阅读进度
+CREATE TABLE IF NOT EXISTS reading_progress (
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    chapter_seq INTEGER DEFAULT 0,
+    chapter_title TEXT DEFAULT '',
+    percent INTEGER DEFAULT 0,
+    last_read_at TIMESTAMP,
+    PRIMARY KEY (user_id, project_id),
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+-- 剧情抉择投票（一人一抉择一票）
+CREATE TABLE IF NOT EXISTS plot_votes (
+    vote_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    choice_id TEXT NOT NULL,
+    option_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    voted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(user_id, choice_id),
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+-- 角色投票（一人一 poll 一票）
+CREATE TABLE IF NOT EXISTS character_votes (
+    vote_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    poll_id TEXT NOT NULL,
+    candidate_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    voted_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    UNIQUE(user_id, poll_id),
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+-- 订阅关系
+CREATE TABLE IF NOT EXISTS subscriptions (
+    user_id TEXT NOT NULL,
+    project_id TEXT NOT NULL,
+    enabled INTEGER DEFAULT 1,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    PRIMARY KEY (user_id, project_id),
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+-- 用户反馈
+CREATE TABLE IF NOT EXISTS feedbacks (
+    feedback_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    project_id TEXT,
+    content TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+-- 互动记录（通用事件流）
+CREATE TABLE IF NOT EXISTS user_interactions (
+    interaction_id INTEGER PRIMARY KEY AUTOINCREMENT,
+    user_id TEXT NOT NULL,
+    type TEXT NOT NULL,
+    data TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    FOREIGN KEY (user_id) REFERENCES users(user_id) ON DELETE CASCADE
+);
+
+-- 索引
+CREATE INDEX IF NOT EXISTS idx_plot_votes_choice ON plot_votes(choice_id);
+CREATE INDEX IF NOT EXISTS idx_plot_votes_project ON plot_votes(project_id);
+CREATE INDEX IF NOT EXISTS idx_char_votes_poll ON character_votes(poll_id);
+CREATE INDEX IF NOT EXISTS idx_char_votes_project ON character_votes(project_id);
+CREATE INDEX IF NOT EXISTS idx_interactions_user ON user_interactions(user_id);
+CREATE INDEX IF NOT EXISTS idx_feedbacks_user ON feedbacks(user_id);
+
+-- 自动更新 updated_at 触发器
+CREATE TRIGGER IF NOT EXISTS trg_users_updated_at
+AFTER UPDATE ON users
+BEGIN
+    UPDATE users SET updated_at = CURRENT_TIMESTAMP WHERE user_id = NEW.user_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_reading_progress_updated_at
+AFTER UPDATE ON reading_progress
+BEGIN
+    UPDATE reading_progress SET last_read_at = CURRENT_TIMESTAMP
+    WHERE user_id = NEW.user_id AND project_id = NEW.project_id;
+END;
+
+CREATE TRIGGER IF NOT EXISTS trg_subscriptions_updated_at
+AFTER UPDATE ON subscriptions
+BEGIN
+    UPDATE subscriptions SET updated_at = CURRENT_TIMESTAMP
+    WHERE user_id = NEW.user_id AND project_id = NEW.project_id;
+END;
+"""
+
+PROJECT_SCHEMA = """
+-- 剧情抉择
+CREATE TABLE IF NOT EXISTS plot_choices (
+    choice_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    chapter_seq INTEGER NOT NULL,
+    chapter_title TEXT,
+    question TEXT NOT NULL,
+    description TEXT,
+    status TEXT DEFAULT 'active',
+    deadline TIMESTAMP,
+    total_votes INTEGER DEFAULT 0,
+    winner_option_id TEXT,
+    options_json TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 角色投票
+CREATE TABLE IF NOT EXISTS character_polls (
+    poll_id TEXT PRIMARY KEY,
+    project_id TEXT NOT NULL,
+    week_label TEXT NOT NULL,
+    question TEXT NOT NULL,
+    description TEXT,
+    status TEXT DEFAULT 'active',
+    total_votes INTEGER DEFAULT 0,
+    closed_at TIMESTAMP,
+    candidates_json TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 发布队列
+CREATE TABLE IF NOT EXISTS publishing_queue (
+    project_id TEXT PRIMARY KEY,
+    scheduled_at TIMESTAMP NOT NULL,
+    status TEXT DEFAULT 'pending',
+    updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
+    last_run_at TIMESTAMP,
+    last_chapter_seq INTEGER,
+    chapters_today INTEGER DEFAULT 0,
+    today_date TEXT
+);
+
+-- 检查点
+CREATE TABLE IF NOT EXISTS checkpoints (
+    chapter_seq INTEGER PRIMARY KEY,
+    state_json TEXT NOT NULL,
+    created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
+);
+
+-- 索引
+CREATE INDEX IF NOT EXISTS idx_choices_status ON plot_choices(status);
+CREATE INDEX IF NOT EXISTS idx_choices_chapter ON plot_choices(chapter_seq);
+CREATE INDEX IF NOT EXISTS idx_polls_week ON character_polls(week_label);
+CREATE INDEX IF NOT EXISTS idx_queue_scheduled ON publishing_queue(scheduled_at) WHERE status = 'pending';
+
+-- 自动更新 updated_at 触发器
+CREATE TRIGGER IF NOT EXISTS trg_publishing_queue_updated_at
+AFTER UPDATE ON publishing_queue
+BEGIN
+    UPDATE publishing_queue SET updated_at = CURRENT_TIMESTAMP WHERE project_id = NEW.project_id;
+END;
+"""
+
+
+def init_platform_db(db_path: Path | str) -> None:
+    conn = DBManager.get(db_path)
+    conn.executescript(PLATFORM_SCHEMA)
+    conn.commit()
+
+
+def init_project_db(db_path: Path | str) -> None:
+    conn = DBManager.get(db_path)
+    conn.executescript(PROJECT_SCHEMA)
+    _migrate_publishing_queue(conn)
+    conn.commit()
+
+
+def _migrate_publishing_queue(conn) -> None:
+    """Add missing columns to publishing_queue for time-slotted scheduler (safe on existing DBs)."""
+    import sqlite3
+    migrations = [
+        "ALTER TABLE publishing_queue ADD COLUMN last_run_at TIMESTAMP",
+        "ALTER TABLE publishing_queue ADD COLUMN last_chapter_seq INTEGER",
+        "ALTER TABLE publishing_queue ADD COLUMN chapters_today INTEGER DEFAULT 0",
+        "ALTER TABLE publishing_queue ADD COLUMN today_date TEXT",
+    ]
+    for sql in migrations:
+        try:
+            conn.execute(sql)
+        except sqlite3.OperationalError:
+            pass  # column already exists
