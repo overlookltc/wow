@@ -4,6 +4,8 @@ from datetime import datetime, timezone, timedelta
 from pathlib import Path
 from typing import Any
 
+from filelock import FileLock
+
 from ai_novel.interact.models import PlotChoice, PlotOption, CharacterPoll, CharacterCandidate, VoteRecord
 from ai_novel.interact.store import InteractStore
 
@@ -11,6 +13,10 @@ from ai_novel.interact.store import InteractStore
 class InteractService:
     def __init__(self, project_dir: Path | str):
         self.store = InteractStore(project_dir)
+
+    def _choice_lock(self, choice_id: str) -> FileLock:
+        workspace = Path(getattr(self.store, "_workspace", self.store.root))
+        return FileLock(str(workspace / f".choice_{choice_id}.lock"))
 
     def create_plot_choice(
         self,
@@ -47,26 +53,31 @@ class InteractService:
             raise ValueError("Plot choice option not found")
 
     def vote_plot_choice(self, user_id: str, choice_id: str, option_id: str) -> PlotChoice:
-        choice = self.store.get_plot_choice(choice_id)
-        if choice is None or choice.status != "active":
-            raise ValueError("Plot choice not found or not active")
-        if choice.deadline and choice.deadline <= datetime.now(timezone.utc):
-            raise ValueError("Plot choice voting has closed")
-        self._require_plot_option(choice, option_id)
-        existing = self.store.get_user_vote(user_id, choice_id)
-        if existing and existing.option_id == option_id:
-            return choice
-        # The vote record (one per user per choice, upserted) is the source of truth;
-        # counts are recomputed from the records rather than incremented in place.
-        self.store.record_vote(VoteRecord(
-            vote_id=f"v_{uuid.uuid4().hex[:8]}",
-            user_id=user_id,
-            poll_type="plot_choice",
-            poll_id=choice_id,
-            option_id=option_id,
-        ))
-        self.store.recompute_counts("plot_choice", choice_id)
-        return self.store.get_plot_choice(choice_id)
+        with self._choice_lock(choice_id):
+            choice = self.store.get_plot_choice(choice_id)
+            if choice is None or choice.status != "active":
+                raise ValueError("Plot choice not found or not active")
+            deadline = choice.deadline
+            if deadline is not None:
+                if deadline.tzinfo is None:
+                    deadline = deadline.replace(tzinfo=timezone.utc)
+                if deadline <= datetime.now(timezone.utc):
+                    raise ValueError("Plot choice voting has closed")
+            self._require_plot_option(choice, option_id)
+            existing = self.store.get_user_vote(user_id, choice_id)
+            if existing and existing.option_id == option_id:
+                return choice
+            # The vote record (one per user per choice, upserted) is the source of truth;
+            # counts are recomputed from the records rather than incremented in place.
+            self.store.record_vote(VoteRecord(
+                vote_id=f"v_{uuid.uuid4().hex[:8]}",
+                user_id=user_id,
+                poll_type="plot_choice",
+                poll_id=choice_id,
+                option_id=option_id,
+            ))
+            self.store.recompute_counts("plot_choice", choice_id)
+            return self.store.get_plot_choice(choice_id)
 
     def close_plot_choice(self, choice_id: str, winner_option_id: str | None = None) -> PlotChoice:
         """Resolve a plot choice.
@@ -74,25 +85,26 @@ class InteractService:
         If ``winner_option_id`` is given (e.g. from the weighted-vote rule) it is
         used as-is; otherwise the option with the most raw votes wins.
         """
-        choice = self.store.get_plot_choice(choice_id)
-        if choice is None:
-            raise ValueError("Plot choice not found")
-        if choice.status != "active":
+        with self._choice_lock(choice_id):
+            choice = self.store.get_plot_choice(choice_id)
+            if choice is None:
+                raise ValueError("Plot choice not found")
+            if choice.status != "active":
+                return choice
+            if winner_option_id is not None:
+                self._require_plot_option(choice, winner_option_id)
+                winner = winner_option_id
+            else:
+                winner = None
+                max_votes = -1
+                for opt in choice.options:
+                    if opt.vote_count > max_votes:
+                        max_votes = opt.vote_count
+                        winner = opt.option_id
+            choice.status = "resolved"
+            choice.winner_option_id = winner
+            self.store.save_plot_choice(choice)
             return choice
-        if winner_option_id is not None:
-            self._require_plot_option(choice, winner_option_id)
-            winner = winner_option_id
-        else:
-            winner = None
-            max_votes = -1
-            for opt in choice.options:
-                if opt.vote_count > max_votes:
-                    max_votes = opt.vote_count
-                    winner = opt.option_id
-        choice.status = "resolved"
-        choice.winner_option_id = winner
-        self.store.save_plot_choice(choice)
-        return choice
 
     def create_character_poll(
         self,

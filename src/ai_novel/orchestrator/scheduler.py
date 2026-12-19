@@ -628,8 +628,15 @@ class TimeSlottedScheduler:
             max_ch = manifest.schedule.get("max_chapters_per_day", 1)
 
             novel_db = proj_dir / "novel.db"
-            repo = QueueRepository(novel_db)
-            chapters_today = repo.get_chapters_today(pid, day=self.local_day())
+            has_novel_db = novel_db.exists()
+            if has_novel_db:
+                repo = QueueRepository(novel_db)
+                chapters_today = repo.get_chapters_today(pid, day=self.local_day())
+                entry = repo.get(pid)
+            else:
+                repo = None
+                chapters_today = 0
+                entry = None
             progress_str = f"{chapters_today}/{max_ch}"
 
             total_chapters = manifest.progress.get("current_chapter", 0)
@@ -642,7 +649,7 @@ class TimeSlottedScheduler:
             try:
                 import sqlite3
                 platform_db = self.workspace / "platform.db"
-                if platform_db.exists():
+                if platform_db.exists() and has_novel_db:
                     pdb = sqlite3.connect(str(platform_db))
                     try:
                         novel_conn = sqlite3.connect(str(novel_db))
@@ -688,7 +695,6 @@ class TimeSlottedScheduler:
 
             # last run
             last_run = ""
-            entry = repo.get(pid)
             if entry and entry.get("last_run_at"):
                 last_run = str(entry["last_run_at"])[:16].replace("T", " ")
             else:

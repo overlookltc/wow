@@ -23,7 +23,15 @@ def get_current_choice(project_id: str):
     interact = get_interact_service(project_id)
     choices = interact.list_plot_choices(project_id)
     now = datetime.now(timezone.utc)
-    active = [c for c in choices if c.status == "active" and c.deadline >= now]
+    active = []
+    for c in choices:
+        if c.status != "active" or c.deadline is None:
+            continue
+        deadline = c.deadline
+        if deadline.tzinfo is None:
+            deadline = deadline.replace(tzinfo=timezone.utc)
+        if deadline >= now:
+            active.append(c)
     if not active:
         return {"code": 0, "data": None, "message": "success"}
     choice = active[-1]

@@ -216,7 +216,7 @@ def _main():
                     pid = novels[idx - 1].project_id
                 else:
                     print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
-                    return
+                    sys.exit(1)
             except ValueError:
                 pid = arg
                 if _resolve_project_dir(workspace, pid) is None:
@@ -244,11 +244,15 @@ def _main():
         )
         if result.get("status") == "conflict":
             _print_conflict_result(result)
+            sys.exit(1)
         elif result.get("status") == "confirmed":
             w = window or "None (no window)"
             print(f"Project '{pid}' confirmed — window: {w}, max chapters/day: {max_ch}")
         elif result.get("status") == "error":
             print(f"Error: {result.get('message', 'Unknown error')}")
+            sys.exit(1)
+        elif result.get("status") == "locked":
+            print(f"Error: {result.get('message', 'Another cycle is running (locked).')}")
             sys.exit(1)
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -421,7 +425,7 @@ def _main():
         serializing = [n for n in novels_data if n["status"] in ("serializing", "suspended")]
         if not serializing:
             print("No serializing novels found.")
-            return
+            sys.exit(1)
 
         # if argument given, resolve to project_id
         pid: str | None = None
@@ -434,12 +438,12 @@ def _main():
                     pid = serializing[idx - 1]["project_id"]
                 else:
                     print(f"Invalid index: {idx} (valid: 1-{len(serializing)})")
-                    return
+                    sys.exit(1)
             except ValueError:
                 # try project_id
                 pid = arg
                 if _resolve_project_dir(workspace, pid) is None:
-                    return
+                    sys.exit(1)
 
         # interactive selection
         if pid is None:
@@ -466,7 +470,7 @@ def _main():
         # generate chapter
         project_dir = _resolve_project_dir(workspace, pid)
         if project_dir is None:
-            return
+            sys.exit(1)
         manifest_path = project_dir / "manifest.json"
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
@@ -501,6 +505,8 @@ def _main():
         from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
         import shutil
 
+        from ai_novel.utils import safe_join
+
         sched = TimeSlottedScheduler(workspace)
         all_novels: list[dict] = []
         for manifest, proj_dir in sched.discover_projects():
@@ -513,23 +519,25 @@ def _main():
                 "dir": str(proj_dir),
             })
 
-        if not all_novels:
-            print("No novels found.")
-            return
-
         pid: str | None = None
         has_pos_arg = len(sys.argv) >= 3 and not sys.argv[2].startswith("--")
         if has_pos_arg:
             arg = sys.argv[2]
             try:
                 idx = int(arg)
+                if not all_novels:
+                    print("No novels found.")
+                    sys.exit(1)
                 if 1 <= idx <= len(all_novels):
                     pid = all_novels[idx - 1]["project_id"]
                 else:
                     print(f"Invalid index: {idx} (valid: 1-{len(all_novels)})")
-                    return
+                    sys.exit(1)
             except ValueError:
                 pid = arg
+        elif not all_novels:
+            print("No novels found.")
+            sys.exit(1)
 
         # interactive selection
         novel: dict | None = None
@@ -563,8 +571,23 @@ def _main():
         else:
             novel = next((n for n in all_novels if n["project_id"] == pid), None)
             if novel is None:
-                print(f"Project '{pid}' not found.")
-                return
+                try:
+                    fallback_dir = safe_join(workspace, pid)
+                except ValueError as e:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
+                if fallback_dir.is_dir():
+                    novel = {
+                        "project_id": pid,
+                        "title": pid,
+                        "status": "unknown",
+                        "current_chapter": 0,
+                        "total_words": 0,
+                        "dir": str(fallback_dir),
+                    }
+                else:
+                    print(f"Error: Project '{pid}' not found.", file=sys.stderr)
+                    sys.exit(1)
 
         # compute size and stats
         proj_dir = Path(novel["dir"])
@@ -603,7 +626,7 @@ def _main():
                 print(f"\n  ✓ 已删除项目目录: {novel['title']}")
             except Exception as e:
                 print(f"\n  ✗ 删除目录失败: {e}")
-                return
+                sys.exit(1)
 
             # clean platform.db references
             try:
@@ -784,7 +807,11 @@ def _main():
                 print("Error: Choice not found.")
                 return
             interact = InteractService(workspace / choice_pid)
-            interact.vote_plot_choice(sys.argv[3], choice_id, sys.argv[5])
+            try:
+                interact.vote_plot_choice(sys.argv[3], choice_id, sys.argv[5])
+            except ValueError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                sys.exit(1)
             print("Vote recorded.")
         elif sub == "close" and len(sys.argv) >= 4:
             from ai_novel.interact.service import InteractService
@@ -795,7 +822,11 @@ def _main():
                 print("Error: Choice not found.")
                 return
             interact = InteractService(workspace / choice_pid)
-            interact.close_plot_choice(choice_id)
+            try:
+                interact.close_plot_choice(choice_id)
+            except ValueError as e:
+                print(f"Error: {e}", file=sys.stderr)
+                sys.exit(1)
             print("Choice closed.")
         elif sub == "polls" and len(sys.argv) >= 4:
             from ai_novel.interact.service import InteractService

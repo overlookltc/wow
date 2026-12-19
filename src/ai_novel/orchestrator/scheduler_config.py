@@ -20,11 +20,15 @@ class SchedulerConfig:
         self._cache: dict[str, Any] | None = None
 
     @classmethod
-    def load(cls, workspace_root: Path) -> "SchedulerConfig":
+    def load(cls, workspace_root: Path, create_if_missing: bool = False) -> "SchedulerConfig":
         path = workspace_root / "scheduler_config.json"
         cfg = cls(path)
         if not path.exists():
-            cfg.save(DEFAULT_CONFIG)
+            if create_if_missing:
+                cfg.save(DEFAULT_CONFIG)
+            else:
+                cfg._cache = dict(DEFAULT_CONFIG)
+                return cfg
         cfg._cache = cfg.read()
         return cfg
 

@@ -1116,7 +1116,12 @@ status: published
             if (project_dir / "novel.db").exists():
                 interact = InteractService(project_dir)
                 for choice in interact.store.list_plot_choices(pid):
-                    if choice.status == "active" and choice.deadline < datetime.now(timezone.utc):
+                    if choice.status != "active" or choice.deadline is None:
+                        continue
+                    deadline = choice.deadline
+                    if deadline.tzinfo is None:
+                        deadline = deadline.replace(tzinfo=timezone.utc)
+                    if deadline < datetime.now(timezone.utc):
                         self._close_choice(interact, choice)
 
             # 2. 仅为连载中项目创建本周角色投票（若本周尚未创建，无需卡死在周一）
