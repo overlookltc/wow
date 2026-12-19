@@ -139,6 +139,7 @@ class SeedManager:
         seed.status = op.new_status
         seed.status_since = op.chapter
         seed.dormancy_counter = 0
+        seed.recovery = None
         seed.last_advanced = op.chapter
 
         seed.status_history.append({
@@ -181,16 +182,16 @@ class SeedManager:
         # Rebuild alerts from current state instead of appending forever.
         alerts: list[dict[str, Any]] = []
         for seed in self.seeds:
-            if seed.status == "resolved":
-                continue
             limit = _DORMANCY_LIMITS.get(seed.type, 15)
-            if seed.dormancy_counter >= limit:
-                alerts.append({
-                    "severity": "critical" if seed.priority in ("S", "A") else "warning",
-                    "seed_id": seed.seed_id,
-                    "reason": f"超过休眠限制 ({seed.dormancy_counter}/{limit})",
-                    "action": "mandatory_recovery_in_next_chapter",
-                })
+            if seed.status == "resolved" or seed.dormancy_counter < limit:
+                seed.recovery = None
+                continue
+            alerts.append({
+                "severity": "critical" if seed.priority in ("S", "A") else "warning",
+                "seed_id": seed.seed_id,
+                "reason": f"超过休眠限制 ({seed.dormancy_counter}/{limit})",
+                "action": "mandatory_recovery_in_next_chapter",
+            })
         self.health.alerts = alerts
 
     def convergence_check(self, volume: int, chapter_in_volume: int) -> dict[str, Any]:

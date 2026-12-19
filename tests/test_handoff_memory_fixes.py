@@ -37,6 +37,29 @@ class TestSeedManagerHandoffFixes:
         assert sm.get_seed("SED_001").dormancy_counter == 1
         assert sm.get_seed("SED_002").dormancy_counter == 0
 
+    def test_advancing_seed_clears_stale_recovery(self):
+        sm = SeedManager()
+        sm.plant_seed("SED_001", "旧种子", seed_type="main", chapter="CH_001")
+        for _ in range(5):
+            sm.increment_dormancy()
+        assert sm.get_seed("SED_001").recovery is not None
+        sm.apply_operation(SeedOperation(
+            seed_id="SED_001", new_status="advanced", reason="推进", chapter="CH_006",
+        ))
+        assert sm.get_seed("SED_001").recovery is None
+        sm.increment_dormancy()
+        assert sm.get_seed("SED_001").recovery is None
+
+    def test_resolved_seed_clears_recovery_on_dormancy_rebuild(self):
+        sm = SeedManager()
+        sm.plant_seed("SED_001", "旧种子", seed_type="main", chapter="CH_001")
+        for _ in range(5):
+            sm.increment_dormancy()
+        sm.get_seed("SED_001").status = "resolved"
+        sm.increment_dormancy()
+        assert sm.get_seed("SED_001").recovery is None
+        assert sm.health.alerts == []
+
     def test_apply_operation_rejects_invalid_status(self, caplog):
         sm = SeedManager()
         sm.plant_seed("SED_001", "种子", chapter="CH_001")
@@ -66,6 +89,15 @@ class TestSeedManagerHandoffFixes:
 
 
 class TestPOVBalanceHandoffFixes:
+    def test_empty_balance_check_has_full_result_shape(self, tmp_path):
+        pr = POVRegistry(tmp_path)
+        result = pr.balance_check()
+        assert result["within_limits"] is True
+        assert result["hard_constraint_triggered"] is False
+        assert result["new_povs_in_cooldown"] == 0
+        assert result["per_char_consecutive"] == 0
+        assert result["issues"] == []
+
     def test_consecutive_non_protag_hard_constraint(self, tmp_path):
         pr = POVRegistry(tmp_path)
         pr.assign_chapter("CH_001", "PROTAG")

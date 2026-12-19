@@ -521,20 +521,20 @@ def _main():
 
         pid: str | None = None
         has_pos_arg = len(sys.argv) >= 3 and not sys.argv[2].startswith("--")
+        numeric_out_of_range = False
         if has_pos_arg:
             arg = sys.argv[2]
             try:
                 idx = int(arg)
-                if not all_novels:
-                    print("No novels found.")
-                    sys.exit(1)
-                if 1 <= idx <= len(all_novels):
-                    pid = all_novels[idx - 1]["project_id"]
-                else:
-                    print(f"Invalid index: {idx} (valid: 1-{len(all_novels)})")
-                    sys.exit(1)
             except ValueError:
                 pid = arg
+            else:
+                if all_novels and 1 <= idx <= len(all_novels):
+                    pid = all_novels[idx - 1]["project_id"]
+                else:
+                    # Allow deleting a corrupt project whose directory name is numeric.
+                    pid = arg
+                    numeric_out_of_range = True
         elif not all_novels:
             print("No novels found.")
             sys.exit(1)
@@ -576,7 +576,7 @@ def _main():
                 except ValueError as e:
                     print(f"Error: {e}", file=sys.stderr)
                     sys.exit(1)
-                if fallback_dir.is_dir():
+                if fallback_dir.is_dir() and pid in sched.invalid_manifest_ids():
                     novel = {
                         "project_id": pid,
                         "title": pid,
@@ -585,6 +585,9 @@ def _main():
                         "total_words": 0,
                         "dir": str(fallback_dir),
                     }
+                elif numeric_out_of_range:
+                    print(f"Invalid index: {pid} (valid: 1-{len(all_novels)})")
+                    sys.exit(1)
                 else:
                     print(f"Error: Project '{pid}' not found.", file=sys.stderr)
                     sys.exit(1)
@@ -618,7 +621,7 @@ def _main():
 
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
-            return
+            sys.exit(1)
         try:
             # delete project directory
             try:
@@ -820,7 +823,7 @@ def _main():
             choice_pid = index.get_choice_project(choice_id, workspace=workspace)
             if choice_pid is None or not (workspace / choice_pid).is_dir():
                 print("Error: Choice not found.")
-                return
+                sys.exit(1)
             interact = InteractService(workspace / choice_pid)
             try:
                 interact.close_plot_choice(choice_id)
@@ -857,7 +860,7 @@ def _main():
                         pid = novels[idx - 1].project_id
                     else:
                         print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
-                        return
+                        sys.exit(1)
                 except ValueError:
                     pid = arg
 

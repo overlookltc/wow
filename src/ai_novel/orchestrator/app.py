@@ -51,7 +51,10 @@ def locate_volume(volume_structure: Any, chapter_seq: int) -> tuple[int, int]:
 
 def _low_scores(report: dict[str, Any]) -> list[str]:
     scores = report.get("scores") or {}
-    return [f"{k}={v}" for k, v in scores.items() if isinstance(v, (int, float)) and v < 6]
+    return [
+        f"{k}={v}" for k, v in scores.items()
+        if isinstance(v, (int, float)) and not isinstance(v, bool) and v < 6
+    ]
 
 
 def _scores_below_thresholds(report: dict[str, Any], thresholds: dict[str, Any] | None) -> list[str]:
@@ -61,7 +64,11 @@ def _scores_below_thresholds(report: dict[str, Any], thresholds: dict[str, Any] 
     misses = []
     for key, value in scores.items():
         minimum = thresholds.get(f"{key}_min")
-        if isinstance(minimum, (int, float)) and isinstance(value, (int, float)) and value < minimum:
+        if (
+            isinstance(minimum, (int, float)) and not isinstance(minimum, bool)
+            and isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value < minimum
+        ):
             misses.append(f"{key}={value}")
     return misses
 
@@ -206,6 +213,7 @@ class NovelOrchestrator:
             project_dir = safe_join(self.workspace, project_id)
         except ValueError as e:
             return {"status": "error", "message": str(e)}
+        self._scheduler.ensure_config_file()
         if max_chapters_per_day < 1:
             return {"status": "error", "message": "max_chapters_per_day must be at least 1"}
         if preferred_time_window:
@@ -289,6 +297,7 @@ class NovelOrchestrator:
             project_dir = safe_join(self.workspace, project_id)
         except ValueError as e:
             return {"status": "error", "message": str(e)}
+        self._scheduler.ensure_config_file()
         if max_chapters_per_day is not None and max_chapters_per_day < 1:
             return {"status": "error", "message": "max_chapters_per_day must be at least 1"}
 
@@ -411,7 +420,14 @@ class NovelOrchestrator:
             pov_reg = POVRegistry(project_dir)
             balance = pov_reg.balance_check()
             if balance.get("hard_constraint_triggered"):
-                revise_notes.append("HARD CONSTRAINT: protagonist POV required — protagonist ratio below minimum")
+                rules = pov_reg.get_balance_rules()
+                if balance.get("protag_ratio", 1.0) < rules.protagonist_min_ratio:
+                    revise_notes.append("HARD CONSTRAINT: protagonist POV required — protagonist ratio below minimum")
+                else:
+                    revise_notes.append(
+                        f"HARD CONSTRAINT: protagonist POV required — {balance.get('consecutive_non_protag', 0)} "
+                        f"consecutive non-protagonist chapters (limit {rules.max_consecutive_non_protag})"
+                    )
         except Exception:
             logger.warning("POV balance check failed for %s ch%s", project_id, chapter_seq, exc_info=True)
 

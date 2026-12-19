@@ -306,7 +306,7 @@ Every chapter MUST contain exactly these 5 components in order:
 - **Information Disclosure Control**: introduce at most 1–2 new critical revelations per chapter.
 - **Resource Balance**: list `character_assets` (knowledge, items, allies) used this chapter; forbid any asset not previously established in L2/L1.
 - **Tension Scoring**: rate each of the 5 structural components on a 0–10 tension scale. Opening should be 2–4, climax should be highest (7–10), resolution provides partial release (3–6). The system uses these values to enforce volume-level rhythm — consecutive chapters at 9+ will trigger a forced breathing chapter.
-- **Temporal Layer Marking**: each `atomic_beat` MUST include `temporal_layer`: 0 = present timeline, -1 = flashback/past, -2 = nested flashback. When the chapter contains a flashback (indicated by `n4_decision.flashback_annotation.enabled=true`), ALL beats in the flashback segment must be marked `temporal_layer: -1`. Present-timeline beats remain `temporal_layer: 0`.
+- **Temporal Layer Marking**: each `atomic_beat` MUST include `temporal_layer`: 0 = present timeline, -1 = flashback/past, -2 = nested flashback. When the chapter contains a flashback (indicated by `n4_decision.pov_decision.flashback_annotation.enabled=true`), ALL beats in the flashback segment must be marked `temporal_layer: -1`. Present-timeline beats remain `temporal_layer: 0`.
 
 ## Plot Choice Rule
 If this chapter reaches a natural decision point (cliffhanger, moral dilemma, strategic choice), set `has_plot_choice: true` and provide two mutually exclusive options with their narrative consequences. Do NOT force a choice on every chapter — only when the story genuinely forks. Between 3–6 chapters should pass between choices.

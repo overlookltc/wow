@@ -155,3 +155,13 @@ def test_n3_forwards_character_popularity_as_heat_ranking_only_when_present(tmp_
         ChapterState(project_id="p1", chapter_seq=2, n4_narrative_decision={})
     )
     assert "heat_ranking" not in _current_task(llm_empty.prompts[0])
+
+    llm_blank = _CaptureLLM()
+    make_n3_character(llm_blank, l2, l1, None)(
+        ChapterState(
+            project_id="p1",
+            chapter_seq=2,
+            n4_narrative_decision={"reader_context": {"character_popularity": {}}},
+        )
+    )
+    assert _current_task(llm_blank.prompts[0])["heat_ranking"] == {}

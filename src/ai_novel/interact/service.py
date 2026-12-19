@@ -8,11 +8,19 @@ from filelock import FileLock
 
 from ai_novel.interact.models import PlotChoice, PlotOption, CharacterPoll, CharacterCandidate, VoteRecord
 from ai_novel.interact.store import InteractStore
+from ai_novel.utils import validate_path_segment
 
 
 class InteractService:
     def __init__(self, project_dir: Path | str):
         self.store = InteractStore(project_dir)
+
+    @staticmethod
+    def _validate_choice_id(choice_id: str, message: str) -> None:
+        try:
+            validate_path_segment(choice_id, field_name="choice_id")
+        except ValueError:
+            raise ValueError(message) from None
 
     def _choice_lock(self, choice_id: str) -> FileLock:
         workspace = Path(getattr(self.store, "_workspace", self.store.root))
@@ -53,6 +61,9 @@ class InteractService:
             raise ValueError("Plot choice option not found")
 
     def vote_plot_choice(self, user_id: str, choice_id: str, option_id: str) -> PlotChoice:
+        self._validate_choice_id(choice_id, "Plot choice not found or not active")
+        if self.store.get_plot_choice(choice_id) is None:
+            raise ValueError("Plot choice not found or not active")
         with self._choice_lock(choice_id):
             choice = self.store.get_plot_choice(choice_id)
             if choice is None or choice.status != "active":
@@ -85,6 +96,9 @@ class InteractService:
         If ``winner_option_id`` is given (e.g. from the weighted-vote rule) it is
         used as-is; otherwise the option with the most raw votes wins.
         """
+        self._validate_choice_id(choice_id, "Plot choice not found")
+        if self.store.get_plot_choice(choice_id) is None:
+            raise ValueError("Plot choice not found")
         with self._choice_lock(choice_id):
             choice = self.store.get_plot_choice(choice_id)
             if choice is None:

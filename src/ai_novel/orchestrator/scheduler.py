@@ -302,6 +302,11 @@ class TimeSlottedScheduler:
         self.config = SchedulerConfig.load(self.workspace)
         self._lock_path = self.workspace / ".scheduler.lock"
 
+    def ensure_config_file(self) -> None:
+        """Persist default scheduler config for mutating entrypoints only."""
+        if not self.config.path.exists():
+            self.config = SchedulerConfig.load(self.workspace, create_if_missing=True)
+
     # ── project discovery ──────────────────────────────────────────
 
     def discover_projects(self) -> list[tuple[ProjectManifest, Path]]:
@@ -318,7 +323,7 @@ class TimeSlottedScheduler:
             try:
                 manifest = ProjectManifest.model_validate_json(mf.read_text(encoding="utf-8"))
             except Exception:
-                logger.warning("skipping project with invalid manifest: %s", d.name, exc_info=True)
+                logger.warning("skipping project with invalid manifest: %s", d.name)
                 continue
             results.append((manifest, d))
         return results
@@ -458,6 +463,8 @@ class TimeSlottedScheduler:
             dict with keys: status, project_id, chapter_seq, message
         """
         from ai_novel.orchestrator.app import NovelOrchestrator
+
+        self.ensure_config_file()
 
         # 1. acquire lock (timeout from config, in seconds)
         lock_timeout = self.config.lock_timeout_seconds

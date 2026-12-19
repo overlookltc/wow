@@ -63,6 +63,13 @@ def test_status_table_preserves_existing_novel_db_behavior(tmp_path):
     assert "待确认小说" in table
 
 
+def test_run_cycle_persists_scheduler_config_for_mutating_command(tmp_path):
+    sched = TimeSlottedScheduler(tmp_path)
+    assert not (tmp_path / "scheduler_config.json").exists()
+    sched.run_cycle(None)
+    assert (tmp_path / "scheduler_config.json").exists()
+
+
 def test_delete_explicit_corrupt_project_directory(tmp_path, monkeypatch, capsys):
     workspace = tmp_path / "workspace"
     corrupt = workspace / "broken_proj"
@@ -86,6 +93,42 @@ def test_delete_missing_project_exits_nonzero(tmp_path, monkeypatch):
     with pytest.raises(SystemExit) as exited:
         main()
     assert exited.value.code == 1
+
+
+def test_delete_rejects_unrelated_workspace_directory(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    notes = workspace / "notes"
+    notes.mkdir(parents=True)
+    (notes / "private.txt").write_text("keep", encoding="utf-8")
+    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(workspace))
+    monkeypatch.setattr("sys.argv", ["ai-novel", "delete", "notes", "--force"])
+    with pytest.raises(SystemExit) as exited:
+        main()
+    assert exited.value.code == 1
+    assert (notes / "private.txt").exists()
+
+
+def test_delete_rejects_symlink_to_workspace_root(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    workspace.mkdir()
+    (workspace / "self_link").symlink_to(workspace, target_is_directory=True)
+    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(workspace))
+    monkeypatch.setattr("sys.argv", ["ai-novel", "delete", "self_link", "--force"])
+    with pytest.raises(SystemExit) as exited:
+        main()
+    assert exited.value.code == 1
+    assert workspace.exists()
+
+
+def test_delete_numeric_corrupt_project_directory(tmp_path, monkeypatch):
+    workspace = tmp_path / "workspace"
+    corrupt = workspace / "123"
+    corrupt.mkdir(parents=True)
+    (corrupt / "manifest.json").write_text("{corrupt", encoding="utf-8")
+    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(workspace))
+    monkeypatch.setattr("sys.argv", ["ai-novel", "delete", "123", "--force"])
+    main()
+    assert not corrupt.exists()
 
 
 def test_continue_missing_project_exits_nonzero(tmp_path, monkeypatch):
@@ -124,6 +167,17 @@ def test_naive_deadline_vote_does_not_raise_type_error(tmp_path):
     ))
     with pytest.raises(ValueError, match="closed"):
         svc.vote_plot_choice("u1", expired.choice_id, "a")
+
+
+def test_invalid_or_missing_choice_id_does_not_create_lock_file(tmp_path):
+    svc, _choice = _service_and_choice(tmp_path)
+    with pytest.raises(ValueError, match="not found"):
+        svc.vote_plot_choice("u1", "pc_missing", "a")
+    with pytest.raises(ValueError, match="not found"):
+        svc.vote_plot_choice("u1", "../escape", "a")
+    with pytest.raises(ValueError, match="not found"):
+        svc.close_plot_choice("pc_missing")
+    assert not list(tmp_path.glob(".choice_*.lock"))
 
 
 def test_plot_vote_and_close_share_choice_lock(tmp_path):

@@ -21,7 +21,7 @@ def safe_join(root: Path, *segments: str) -> Path:
         path = path / validated
     resolved_root = root.resolve()
     resolved_path = path.resolve()
-    if resolved_path != resolved_root and resolved_root not in resolved_path.parents:
+    if resolved_path == resolved_root or resolved_root not in resolved_path.parents:
         raise ValueError("resolved path escapes root")
     return resolved_path
 

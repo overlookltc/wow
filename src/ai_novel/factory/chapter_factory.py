@@ -35,7 +35,11 @@ def _scores_below_thresholds(report: dict[str, Any], thresholds: dict[str, Any] 
     misses = []
     for key, value in scores.items():
         minimum = thresholds.get(f"{key}_min")
-        if isinstance(minimum, (int, float)) and isinstance(value, (int, float)) and value < minimum:
+        if (
+            isinstance(minimum, (int, float)) and not isinstance(minimum, bool)
+            and isinstance(value, (int, float)) and not isinstance(value, bool)
+            and value < minimum
+        ):
             misses.append(f"{key}={value}")
     return misses
 

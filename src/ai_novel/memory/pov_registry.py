@@ -90,7 +90,16 @@ class POVRegistry:
         assignments = data.get("chapter_assignments", [])
         total = len(assignments)
         if total == 0:
-            return {"within_limits": True}
+            return {
+                "protag_ratio": 1.0,
+                "consecutive_non_protag": 0,
+                "active_povs": 0,
+                "per_char_consecutive": 0,
+                "new_povs_in_cooldown": 0,
+                "within_limits": True,
+                "issues": [],
+                "hard_constraint_triggered": False,
+            }
 
         rules_data = data.get("balance_rules", {})
         rules = BalanceRules(**rules_data) if rules_data else BalanceRules()
