@@ -147,7 +147,7 @@ FastAPI 应用在 `src/ai_novel/api/server.py`。路由按小说、章节、抉�
 
 ## LLM 与演示模式
 
-CLI 启动时读取仓库根目录 `.env`。有 `DEEPSEEK_API_KEY` 时，客户端指向 `https://api.deepseek.com`，默认模型 `deepseek-v4-flash`。
+CLI 启动时读取仓库根目录 `.env`。有 `DEEPSEEK_API_KEY` 时，客户端指向 `https://api.deepseek.com`，默认模型 `deepseek-flash`。
 
 没有密钥时，生成命令失败。只有显式设置 `AI_NOVEL_FAKE_LLM=1` 才使用返回 `{}` 的假模型，输出不能当正文。
 

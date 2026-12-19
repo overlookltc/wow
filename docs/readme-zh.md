@@ -30,7 +30,7 @@ cp .env.example .env
 | 变量 | 作用 |
 | --- | --- |
 | `DEEPSEEK_API_KEY` | DeepSeek 密钥。生成章节时必填 |
-| `DEEPSEEK_MODEL` | 模型名。缺省 `deepseek-v4-flash` |
+| `DEEPSEEK_MODEL` | 模型名。缺省 `deepseek-flash` |
 | `AI_NOVEL_WORKSPACE` | 工作区路径。缺省 `workspace` |
 | `EMBEDDING_LOCAL_MODEL` | 本地 embedding 模型。缺省 `BAAI/bge-small-zh-v1.5` |
 | `AI_NOVEL_FAKE_LLM` | 设为 `1` 时启用演示假模型 |

@@ -30,7 +30,7 @@ Without a key, generation commands refuse to write chapter text. Set `AI_NOVEL_F
 | Variable | Role |
 | --- | --- |
 | `DEEPSEEK_API_KEY` | DeepSeek key. Required for generation |
-| `DEEPSEEK_MODEL` | Model name. Default `deepseek-v4-flash` |
+| `DEEPSEEK_MODEL` | Model name. Default `deepseek-flash` |
 | `AI_NOVEL_WORKSPACE` | Workspace path. Default `workspace` |
 | `EMBEDDING_LOCAL_MODEL` | Local embedding model. Default `BAAI/bge-small-zh-v1.5` |
 | `AI_NOVEL_FAKE_LLM` | Set to `1` to use the demo fake LLM |

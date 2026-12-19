@@ -43,7 +43,7 @@ class MissingLLM:
 
 
 def _build_llm():
-    model = os.environ.get("DEEPSEEK_MODEL", "deepseek-v4-flash")
+    model = os.environ.get("DEEPSEEK_MODEL", "deepseek-flash")
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
         if os.environ.get("AI_NOVEL_FAKE_LLM") == "1":
