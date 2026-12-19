@@ -119,6 +119,14 @@ class SeedManager:
         return seed
 
     def apply_operation(self, op: SeedOperation) -> bool:
+        if op.new_status not in _STATUS_RANK:
+            logger.warning(
+                "Invalid seed status %r for seed %s; ignoring operation",
+                op.new_status,
+                op.seed_id,
+            )
+            return False
+
         seed = self.get_seed(op.seed_id)
         if seed is None:
             logger.warning("Seed %s not found", op.seed_id)
@@ -160,19 +168,30 @@ class SeedManager:
                 count += 1
         return count
 
-    def increment_dormancy(self) -> None:
+    def increment_dormancy(self, exclude_ids: set[str] | None = None) -> None:
+        excluded = exclude_ids or set()
         for seed in self.seeds:
-            if seed.status != "resolved":
-                seed.dormancy_counter += 1
-                limit = _DORMANCY_LIMITS.get(seed.type, 15)
-                if seed.dormancy_counter >= limit:
-                    seed.recovery = f"MANDATORY: {seed.seed_id} dormant for {seed.dormancy_counter} chapters (limit: {limit}) — must be advanced in next chapter"
-                    self.health.alerts.append({
-                        "severity": "critical" if seed.priority in ("S", "A") else "warning",
-                        "seed_id": seed.seed_id,
-                        "reason": f"超过休眠限制 ({seed.dormancy_counter}/{limit})",
-                        "action": "mandatory_recovery_in_next_chapter",
-                    })
+            if seed.status == "resolved" or seed.seed_id in excluded:
+                continue
+            seed.dormancy_counter += 1
+            limit = _DORMANCY_LIMITS.get(seed.type, 15)
+            if seed.dormancy_counter >= limit:
+                seed.recovery = f"MANDATORY: {seed.seed_id} dormant for {seed.dormancy_counter} chapters (limit: {limit}) — must be advanced in next chapter"
+
+        # Rebuild alerts from current state instead of appending forever.
+        alerts: list[dict[str, Any]] = []
+        for seed in self.seeds:
+            if seed.status == "resolved":
+                continue
+            limit = _DORMANCY_LIMITS.get(seed.type, 15)
+            if seed.dormancy_counter >= limit:
+                alerts.append({
+                    "severity": "critical" if seed.priority in ("S", "A") else "warning",
+                    "seed_id": seed.seed_id,
+                    "reason": f"超过休眠限制 ({seed.dormancy_counter}/{limit})",
+                    "action": "mandatory_recovery_in_next_chapter",
+                })
+        self.health.alerts = alerts
 
     def convergence_check(self, volume: int, chapter_in_volume: int) -> dict[str, Any]:
         gates = self.convergence_protocol.per_volume_gates
@@ -217,7 +236,7 @@ class SeedManager:
 
         return {"gate": "PASS", "constraint": None}
 
-    def compute_health(self) -> None:
+    def compute_health(self, current_chapter: int | None = None) -> None:
         self.health.total_seeds = len(self.seeds)
         self.health.resolved = sum(1 for s in self.seeds if s.status == "resolved")
         self.health.active = self.health.total_seeds - self.health.resolved
@@ -226,13 +245,17 @@ class SeedManager:
             if s.status != "resolved"
             and s.dormancy_counter >= _DORMANCY_LIMITS.get(s.type, 15)
         )
-        self.health.overdue = sum(
-            1 for s in self.seeds
-            if s.status != "resolved"
-            and s.target_chapter_range
-            and len(s.target_chapter_range) >= 2
-            and s.target_chapter_range[1] > 0
-        )
+        if current_chapter is None:
+            self.health.overdue = 0
+        else:
+            self.health.overdue = sum(
+                1 for s in self.seeds
+                if s.status != "resolved"
+                and s.target_chapter_range
+                and len(s.target_chapter_range) >= 2
+                and s.target_chapter_range[1] > 0
+                and current_chapter > s.target_chapter_range[1]
+            )
         self.health.resolution_rate = f"{self.health.resolved}/{self.health.total_seeds}"
         main_seeds = [s for s in self.seeds if s.type == "main"]
         advanced = sum(1 for s in main_seeds if s.status in ("advanced", "climax", "resolved"))

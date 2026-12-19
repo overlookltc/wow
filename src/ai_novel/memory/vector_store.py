@@ -72,6 +72,8 @@ class VectorStore:
         tmp_meta.replace(self._meta_path)
 
     def add(self, texts: list[str], metadatas: list[dict[str, Any]] | None = None) -> list[int]:
+        if not texts:
+            return []
         if self._index is None:
             self._init_index()
 
@@ -108,6 +110,10 @@ class VectorStore:
 
         encoder = create_encoder()
         query_vector = encoder.encode([query])
+        if query_vector.shape[1] != self._dim:
+            raise ValueError(
+                f"Embedding dimension mismatch: expected {self._dim}, got {query_vector.shape[1]}"
+            )
 
         # With a metadata filter, scan everything (flat index search is O(n) anyway);
         # otherwise strict filters could leave fewer than top_k matches.

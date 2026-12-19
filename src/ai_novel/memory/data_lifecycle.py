@@ -46,7 +46,7 @@ class DataLifecycle:
                 seen.add(key)
         atomic_write_json(archive_path, existing, ensure_ascii=False)
 
-        summary = self._aggregate(to_archive)
+        summary = self._aggregate(existing)
         summary_path = self.archive_dir / f"{module_name}_{array_field}_summary.json"
         atomic_write_json(summary_path, summary, ensure_ascii=False)
 

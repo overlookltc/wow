@@ -88,6 +88,8 @@ class TensionTracker:
                 start = vc.get("target_start_tension", 3)
                 end = vc.get("target_end_tension", 7)
                 total = vc.get("chapter_count", 30)
+                if not total or total <= 0:
+                    total = 30
                 current = curve.get("chapter_in_volume", 1)
                 progress = min(current / total, 1.0)
                 return start + (end - start) * progress

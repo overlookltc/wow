@@ -390,7 +390,7 @@ class NovelOrchestrator:
                 # Projects initialized before gates existed: derive them on the fly.
                 from ai_novel.memory.seed_manager import build_volume_gates
                 sm.convergence_protocol.per_volume_gates = build_volume_gates(sg.get("volume_structure"))
-            sm.compute_health()
+            sm.compute_health(chapter_seq)
             alerts = sm.health.alerts
             if alerts:
                 for alert in alerts[:3]:
@@ -657,8 +657,14 @@ class NovelOrchestrator:
             seed_pool_data = sg.payload.get("seed_pool", {})
             sm = SeedManager(seed_pool_data)
 
+            touched_seed_ids: set[str] = set()
             seed_ops = n4_decision.get("seed_operations", [])
             if seed_ops:
+                touched_seed_ids.update(
+                    str(op.get("seed_id", ""))
+                    for op in seed_ops
+                    if isinstance(op, dict) and op.get("seed_id")
+                )
                 sm.apply_operations(seed_ops, chapter_id)
 
             # Fallback: legacy seeds_to_plant/to_resolve
@@ -675,7 +681,8 @@ class NovelOrchestrator:
                 return f"SED_{highest + 1:03d}"
 
             for seed_title in n4_decision.get("seeds_to_plant", []):
-                sm.plant_seed(next_seed_id(), seed_title, chapter=chapter_id)
+                new_seed = sm.plant_seed(next_seed_id(), seed_title, chapter=chapter_id)
+                touched_seed_ids.add(new_seed.seed_id)
             for seed_title in n4_decision.get("seeds_to_resolve", []):
                 for s in sm.seeds:
                     if s.title == seed_title and s.status != "resolved":
@@ -685,8 +692,8 @@ class NovelOrchestrator:
                         ))
                         break
 
-            sm.increment_dormancy()
-            sm.compute_health()
+            sm.increment_dormancy(exclude_ids=touched_seed_ids)
+            sm.compute_health(seq)
             sg.payload["seed_pool"] = sm.to_payload()
             sg.updated_by = "final-commit"
             l2_store.write(sg)

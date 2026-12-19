@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -106,18 +107,101 @@ class POVRegistry:
 
         active_povs = len({a["pov"] for a in assignments[-20:]})
 
+        # Trailing run of the same non-protagonist POV.
+        trailing_same = 0
+        trailing_pov: str | None = None
+        for a in reversed(assignments):
+            pov = a.get("pov")
+            if pov == protag:
+                break
+            if trailing_pov is None:
+                trailing_pov = pov
+            if pov == trailing_pov:
+                trailing_same += 1
+            else:
+                break
+
+        # New non-protagonist POVs introduced within the recent cooldown window.
+        chapter_nums = [self._chapter_number(a.get("chapter", "")) for a in assignments]
+        last_chapter_num = chapter_nums[-1] if chapter_nums else None
+        cooldown = max(int(rules.new_pov_cooldown or 0), 0)
+        cooldown_start_num = (
+            last_chapter_num - cooldown + 1 if last_chapter_num is not None else None
+        )
+        recent_chapter_strings = {
+            a.get("chapter", "") for a in assignments[-cooldown:]
+        } if cooldown else set()
+
+        def _is_recent(index: int | None = None, chapter: str | None = None) -> bool:
+            if cooldown <= 0:
+                return False
+            if chapter is not None and chapter_nums:
+                num = self._chapter_number(chapter)
+                if num is not None and cooldown_start_num is not None:
+                    return cooldown_start_num <= num <= last_chapter_num
+                return chapter in recent_chapter_strings
+            if index is not None:
+                if index >= 0 and chapter_nums and chapter_nums[index] is not None and cooldown_start_num is not None:
+                    return cooldown_start_num <= chapter_nums[index] <= last_chapter_num
+                return (len(assignments) - 1 - index) < cooldown
+            return False
+
+        first_seen_indices: dict[str, int] = {}
+        for idx, a in enumerate(assignments):
+            pov = a.get("pov")
+            if pov and pov != protag and pov not in first_seen_indices:
+                first_seen_indices[pov] = idx
+
+        new_pov_chars: set[str] = {
+            pov for pov, idx in first_seen_indices.items()
+            if _is_recent(index=idx)
+        }
+        for pc in data.get("pov_characters", []):
+            cid = pc.get("char_id")
+            if not cid or cid == protag or cid in first_seen_indices:
+                continue
+            if _is_recent(chapter=pc.get("introduced_pov", "")):
+                new_pov_chars.add(cid)
+        new_povs_in_cooldown = len(new_pov_chars)
+
         issues = []
         if protag_ratio < rules.protagonist_min_ratio:
             issues.append(f"主角POV占比{protag_ratio:.0%}低于下限{rules.protagonist_min_ratio:.0%}")
+        if consecutive >= rules.max_consecutive_non_protag:
+            issues.append(
+                f"连续非主角POV {consecutive} 章达到上限 {rules.max_consecutive_non_protag}"
+            )
+        if active_povs > rules.max_active_povs:
+            issues.append(f"近期活跃POV数 {active_povs} 超过上限 {rules.max_active_povs}")
+        if trailing_same > rules.per_char_max_consecutive:
+            issues.append(
+                f"末尾连续同一非主角POV({trailing_pov}) {trailing_same} 章超过上限 {rules.per_char_max_consecutive}"
+            )
+        if new_povs_in_cooldown > 1:
+            issues.append(
+                f"最近 {rules.new_pov_cooldown} 章内引入 {new_povs_in_cooldown} 个新POV，超过上限1"
+            )
+
+        hard_constraint = (
+            protag_ratio < rules.protagonist_min_ratio
+            or consecutive >= rules.max_consecutive_non_protag
+        )
 
         return {
             "protag_ratio": protag_ratio,
             "consecutive_non_protag": consecutive,
             "active_povs": active_povs,
+            "per_char_consecutive": trailing_same,
+            "new_povs_in_cooldown": new_povs_in_cooldown,
             "within_limits": len(issues) == 0,
             "issues": issues,
-            "hard_constraint_triggered": protag_ratio < rules.protagonist_min_ratio,
+            "hard_constraint_triggered": hard_constraint,
         }
+
+    @staticmethod
+    def _chapter_number(chapter: Any) -> int | None:
+        match = re.search(r"(\d+)\s*$", str(chapter or ""))
+        return int(match.group(1)) if match else None
 
     def get_balance_rules(self) -> BalanceRules:
         data = self.load()
