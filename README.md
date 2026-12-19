@@ -117,3 +117,7 @@ The first command skips tests that load the real embedding model. The second com
 - [中文文档](docs/readme-zh.md)
 - [Backend API](docs/api.md)
 - [Architecture](docs/architecture.md)
+
+## License
+
+This project is licensed under the [MIT License](LICENSE). Third-party services and models (such as the DeepSeek API and local embedding models) are governed by their own terms.

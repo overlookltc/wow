@@ -163,3 +163,7 @@ pytest -m slow
 - `novel.db` 保存该小说的投票和发布队列
 
 工作区根目录还有 `platform.db`、`scheduler_config.json` 和调度锁。这些运行时文件默认被 git 忽略。
+
+## 开源协议
+
+本项目基于 [MIT 协议](../LICENSE)开源。DeepSeek API 与本地 embedding 模型等第三方服务或资产遵循其各自的使用条款。
