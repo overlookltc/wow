@@ -35,12 +35,9 @@ class SchedulerConfig:
             return dict(DEFAULT_CONFIG)
 
     def save(self, data: dict[str, Any]) -> None:
-        import os
+        from ai_novel.utils import atomic_write_json
         self.path.parent.mkdir(parents=True, exist_ok=True)
-        tmp = str(self.path) + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(data, f, indent=2, ensure_ascii=False)
-        os.replace(tmp, str(self.path))
+        atomic_write_json(self.path, data, indent=2, ensure_ascii=False)
         self._cache = data
 
     @property

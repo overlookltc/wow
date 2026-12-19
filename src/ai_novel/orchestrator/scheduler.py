@@ -96,12 +96,18 @@ def _window_segments(window: tuple[float, float]) -> list[tuple[float, float]]:
     return [(start, end)]
 
 
+def _hours_to_hm(h: float) -> tuple[int, int]:
+    total_minutes = round((h % 24) * 60)
+    hour, minute = divmod(total_minutes, 60)
+    return hour % 24, minute
+
+
 def _format_span(start: float, end: float) -> str:
-    sh = int(start)
-    sm = int((start - sh) * 60)
-    eh = int(end)
-    em = int((end - eh) * 60)
-    return f"{sh % 24:02d}:{sm:02d}-{eh % 24:02d}:{em:02d} ({int(end - start)}h)"
+    sh, sm = _hours_to_hm(start)
+    eh, em = _hours_to_hm(end)
+    dur = round(float(end - start), 2)
+    dur_str = f"{int(dur)}h" if dur.is_integer() else f"{dur:g}h"
+    return f"{sh:02d}:{sm:02d}-{eh:02d}:{em:02d} ({dur_str})"
 
 
 def compute_overlap(w1: tuple[float, float], w2: tuple[float, float]) -> Optional[str]:
@@ -119,9 +125,8 @@ def compute_overlap(w1: tuple[float, float], w2: tuple[float, float]) -> Optiona
 
 
 def format_window_hours(h: float) -> str:
-    h_mod = h % 24
-    m = int((h_mod - int(h_mod)) * 60)
-    return f"{int(h_mod):02d}:{m:02d}"
+    hh, mm = _hours_to_hm(h)
+    return f"{hh:02d}:{mm:02d}"
 
 
 def compute_next_scheduled(
@@ -156,9 +161,8 @@ def compute_next_scheduled(
         return candidate
 
     # snap to next window start
-    next_win = candidate.replace(
-        hour=int(start), minute=int((start - int(start)) * 60), second=0, microsecond=0
-    )
+    sh, sm = _hours_to_hm(start)
+    next_win = candidate.replace(hour=sh, minute=sm, second=0, microsecond=0)
     if next_win <= candidate:
         next_win += timedelta(days=1)
     return next_win
@@ -371,7 +375,12 @@ class TimeSlottedScheduler:
         local = wall_clock(now, self.config.timezone)
         for manifest, proj_dir in projects:
             window = manifest.schedule.get("preferred_time_window")
-            if is_in_window(local, window):
+            try:
+                in_win = is_in_window(local, window)
+            except ValueError:
+                logger.warning("skipping project %s with invalid window %r", manifest.project_id, window)
+                continue
+            if in_win:
                 return manifest, proj_dir
         return None
 
@@ -480,7 +489,12 @@ class TimeSlottedScheduler:
             cooldown = timedelta(minutes=self.config.cooldown_minutes)
             for manifest, proj_dir in projects:
                 window = manifest.schedule.get("preferred_time_window")
-                if not is_in_window(local, window):
+                try:
+                    in_win = is_in_window(local, window)
+                except ValueError:
+                    logger.warning("skipping project %s with invalid window %r", manifest.project_id, window)
+                    continue
+                if not in_win:
                     continue
                 if self.is_project_daily_complete(manifest, day=day):
                     continue
@@ -500,6 +514,7 @@ class TimeSlottedScheduler:
                 break
 
             if found is None:
+                self._run_maintenance(orch, self.workspace, "")
                 if skipped_cooldown:
                     return {
                         "status": "cooldown",
@@ -521,6 +536,7 @@ class TimeSlottedScheduler:
                 repo.record_run(pid, current, next_at, day=day)
                 manifest.schedule["next_scheduled_at"] = next_at.isoformat()
                 orch._write_manifest(proj_dir, manifest)
+                self._run_maintenance(orch, self.workspace, pid)
                 return {
                     "status": "reconciled",
                     "project_id": pid,
@@ -568,6 +584,7 @@ class TimeSlottedScheduler:
             else:
                 # circuit breaker triggered — mark as pending for next window
                 repo.set_idle(pid)
+                self._run_maintenance(orch, self.workspace, pid)
                 return {
                     "status": "suspended",
                     "project_id": pid,

@@ -468,18 +468,18 @@ def _main():
         if project_dir is None:
             return
         manifest_path = project_dir / "manifest.json"
-        manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-        if manifest.status not in ("serializing", "suspended"):
-            print(f"Error: Project '{pid}' is not serializing.")
-            return
-        if orch._scheduler.is_project_daily_complete(manifest):
-            print(f"Project '{pid}' completed daily chapters.")
-            return
-        seq = manifest.progress.get("current_chapter", 0) + 1
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
             return
         try:
+            manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+            if manifest.status not in ("serializing", "suspended"):
+                print(f"Error: Project '{pid}' is not serializing.")
+                sys.exit(1)
+            if orch._scheduler.is_project_daily_complete(manifest):
+                print(f"Project '{pid}' completed daily chapters.")
+                return
+            seq = manifest.progress.get("current_chapter", 0) + 1
             print(f"\nContinuing {manifest.title} — generating chapter {seq}...")
             result = orch.run_chapter_for_project(pid, seq)
             manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
@@ -489,6 +489,9 @@ def _main():
                 print(f"Chapter {seq} generated and committed.")
             else:
                 print(f"Chapter {seq} suspended; not committed.")
+        except ValueError as e:
+            print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
         finally:
             lock.release()
 
@@ -515,7 +518,8 @@ def _main():
             return
 
         pid: str | None = None
-        if len(sys.argv) >= 3:
+        has_pos_arg = len(sys.argv) >= 3 and not sys.argv[2].startswith("--")
+        if has_pos_arg:
             arg = sys.argv[2]
             try:
                 idx = int(arg)
@@ -577,7 +581,7 @@ def _main():
             logger.debug("size scan failed for %s", proj_dir, exc_info=True)
 
         # confirmation
-        kwargs = _parse_cli_args(sys.argv[3:] if len(sys.argv) >= 3 else sys.argv[2:])
+        kwargs = _parse_cli_args(sys.argv[3:] if has_pos_arg else sys.argv[2:])
         force = kwargs.get("force") == "true"
         if not force:
             print(f"\n  ═══ 确认删除: {novel['title']} ═══")
@@ -589,39 +593,45 @@ def _main():
                 print("  已取消。")
                 return
 
-        # delete project directory
-        try:
-            shutil.rmtree(proj_dir)
-            print(f"\n  ✓ 已删除项目目录: {novel['title']}")
-        except Exception as e:
-            print(f"\n  ✗ 删除目录失败: {e}")
+        lock = _acquire_scheduler_lock(orch)
+        if lock is None:
             return
-
-        # clean platform.db references
         try:
-            platform_db = workspace / "platform.db"
-            if platform_db.exists():
-                from ai_novel.db.connection import DBManager
-                with DBManager.transaction(platform_db) as conn:
-                    for table in ["reading_progress", "subscriptions", "feedbacks", "plot_votes", "character_votes"]:
-                        conn.execute(f"DELETE FROM {table} WHERE project_id = ?", (pid,))
-                    conn.execute(
-                        "DELETE FROM user_interactions WHERE json_extract(data, '$.project_id') = ?",
-                        (pid,),
-                    )
-                print("  ✓ 已清理全局引用 (platform.db)")
-        except Exception as e:
-            print(f"  ⚠ 清理全局引用时出现警告: {e}")
+            # delete project directory
+            try:
+                shutil.rmtree(proj_dir)
+                print(f"\n  ✓ 已删除项目目录: {novel['title']}")
+            except Exception as e:
+                print(f"\n  ✗ 删除目录失败: {e}")
+                return
 
-        # clean interact index
-        try:
-            if (workspace / ".interact_index.json").exists():
-                from ai_novel.interact.index import remove_project
-                remove_project(pid, workspace=workspace)
-                print("  ✓ 已清理交互索引")
-        except Exception as e:
-            logger.warning("interact index cleanup failed for %s", pid, exc_info=True)
-            print(f"  ⚠ 清理交互索引失败: {e}")
+            # clean platform.db references
+            try:
+                platform_db = workspace / "platform.db"
+                if platform_db.exists():
+                    from ai_novel.db.connection import DBManager
+                    with DBManager.transaction(platform_db) as conn:
+                        for table in ["reading_progress", "subscriptions", "feedbacks", "plot_votes", "character_votes"]:
+                            conn.execute(f"DELETE FROM {table} WHERE project_id = ?", (pid,))
+                        conn.execute(
+                            "DELETE FROM user_interactions WHERE json_extract(data, '$.project_id') = ?",
+                            (pid,),
+                        )
+                    print("  ✓ 已清理全局引用 (platform.db)")
+            except Exception as e:
+                print(f"  ⚠ 清理全局引用时出现警告: {e}")
+
+            # clean interact index
+            try:
+                if (workspace / ".interact_index.json").exists():
+                    from ai_novel.interact.index import remove_project
+                    remove_project(pid, workspace=workspace)
+                    print("  ✓ 已清理交互索引")
+            except Exception as e:
+                logger.warning("interact index cleanup failed for %s", pid, exc_info=True)
+                print(f"  ⚠ 清理交互索引失败: {e}")
+        finally:
+            lock.release()
 
     # ── maintain (manual daily maintenance) ───────────────────────────
     elif cmd == "maintain":
@@ -635,9 +645,13 @@ def _main():
         if len(sys.argv) >= 3 and not sys.argv[2].startswith("--"):
             arg = sys.argv[2]
             try:
-                int(arg)
-                pid = _interactive_select_novel(workspace, "选择要维护的小说")
-                if not pid:
+                idx = int(arg)
+                from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+                novels = [m for m, _ in TimeSlottedScheduler(workspace).discover_projects()]
+                if 1 <= idx <= len(novels):
+                    pid = novels[idx - 1].project_id
+                else:
+                    print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
                     return
             except ValueError:
                 pid = arg
@@ -672,22 +686,26 @@ def _main():
     # ── run ─────────────────────────────────────────────────────────
     elif cmd == "run" and len(sys.argv) >= 4:
         pid = sys.argv[2]
-        seq = int(sys.argv[3])
+        try:
+            seq = int(sys.argv[3])
+        except ValueError:
+            print(f"Error: invalid chapter_seq: {sys.argv[3]}", file=sys.stderr)
+            sys.exit(1)
         project_dir = _resolve_project_dir(workspace, pid)
         if project_dir is None:
             return
         from ai_novel.models import ProjectManifest
-        manifest = ProjectManifest.model_validate_json((project_dir / "manifest.json").read_text(encoding="utf-8"))
-        if manifest.status not in ("serializing", "suspended"):
-            print(f"Error: Project '{pid}' is not serializing.")
-            return
-        if orch._scheduler.is_project_daily_complete(manifest):
-            print(f"Project '{pid}' completed daily chapters.")
-            return
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
             return
         try:
+            manifest = ProjectManifest.model_validate_json((project_dir / "manifest.json").read_text(encoding="utf-8"))
+            if manifest.status not in ("serializing", "suspended"):
+                print(f"Error: Project '{pid}' is not serializing.")
+                sys.exit(1)
+            if orch._scheduler.is_project_daily_complete(manifest):
+                print(f"Project '{pid}' completed daily chapters.")
+                return
             result = orch.run_chapter_for_project(pid, seq)
             manifest = ProjectManifest.model_validate_json((project_dir / "manifest.json").read_text(encoding="utf-8"))
             if manifest.status == "serializing":
@@ -698,6 +716,7 @@ def _main():
                 print(f"Chapter {seq} suspended; not committed.")
         except ValueError as e:
             print(f"Error: {e}", file=sys.stderr)
+            sys.exit(1)
         finally:
             lock.release()
 
@@ -800,9 +819,13 @@ def _main():
             if len(sys.argv) >= 5 and not sys.argv[4].startswith("--"):
                 arg = sys.argv[4]
                 try:
-                    int(arg)
-                    pid = _interactive_select_novel(workspace, "选择要创建角色投票的小说")
-                    if not pid:
+                    idx = int(arg)
+                    from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+                    novels = [m for m, _ in TimeSlottedScheduler(workspace).discover_projects()]
+                    if 1 <= idx <= len(novels):
+                        pid = novels[idx - 1].project_id
+                    else:
+                        print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
                         return
                 except ValueError:
                     pid = arg

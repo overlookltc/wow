@@ -200,7 +200,7 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
 
         # Inject snapshot data if flashback is enabled
         n4 = state.n4_narrative_decision or {}
-        fb_annotation = n4.get("pov_decision", {}).get("flashback_annotation") or n4.get("flashback_annotation")
+        fb_annotation = (n4.get("pov_decision") or {}).get("flashback_annotation") or n4.get("flashback_annotation")
         if fb_annotation and fb_annotation.get("enabled"):
             target_chapter = fb_annotation.get("target_chapter", "")
             if target_chapter:
@@ -276,7 +276,7 @@ def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
             system_instruction=get_prompt("editor"),
         )
         prose = llm(ctx)
-        result: dict[str, Any] = {"n7_prose": prose}
+        result: dict[str, Any] = {"n7_prose": prose, "chapter_summary": None}
 
         marker = "[SUMMARY_JSON]"
         if marker in prose:

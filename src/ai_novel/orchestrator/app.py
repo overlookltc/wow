@@ -1,6 +1,7 @@
 import logging
 import os
 import shutil
+import tempfile
 logger = logging.getLogger(__name__)
 from datetime import datetime, timezone, timedelta
 from pathlib import Path
@@ -13,9 +14,10 @@ from ai_novel.memory.commit_guard import CommitGuard
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.factory.chapter_factory import build_chapter_factory
-from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+from ai_novel.orchestrator.scheduler import TimeSlottedScheduler, parse_window
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.models import PlotOption, CharacterCandidate
+from ai_novel.utils import atomic_write_json, safe_join
 
 
 class ProjectAlreadyExists(Exception):
@@ -202,45 +204,66 @@ class NovelOrchestrator:
         Returns:
             dict with keys: status, conflicts (if any), suggestions (if any)
         """
-        project_dir = self.workspace / project_id
-        manifest_path = project_dir / "manifest.json"
-        if not manifest_path.exists():
-            return {"status": "error", "message": f"Project {project_id} not found"}
-        manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-
-        now = datetime.now(timezone.utc)
-
-        # conflict detection
-        if preferred_time_window and not force:
+        try:
+            project_dir = safe_join(self.workspace, project_id)
+        except ValueError as e:
+            return {"status": "error", "message": str(e)}
+        if max_chapters_per_day < 1:
+            return {"status": "error", "message": "max_chapters_per_day must be at least 1"}
+        if preferred_time_window:
             try:
-                conflicts = self._scheduler.detect_conflicts(project_id, preferred_time_window)
+                parse_window(preferred_time_window)
             except ValueError as e:
                 return {"status": "error", "message": str(e)}
-            if conflicts:
-                suggestions = self._scheduler.suggest_alternatives()
-                return {
-                    "status": "conflict",
-                    "conflicts": conflicts,
-                    "suggestions": suggestions,
-                    "message": "Time window conflict detected. Use --force to override.",
-                }
 
-        # Register the queue row before advertising serializing, so a crash
-        # cannot leave a live project with no publishing_queue entry.
-        from ai_novel.db.queue_repo import QueueRepository
-        novel_db = project_dir / "novel.db"
-        repo = QueueRepository(novel_db)
-        repo.upsert(project_id, now)
+        from filelock import FileLock, Timeout
 
-        manifest.status = "serializing"
-        manifest.confirmed_at = now
-        manifest.schedule = {
-            "frequency_hours": 24,
-            "preferred_time_window": preferred_time_window,
-            "max_chapters_per_day": max_chapters_per_day,
-            "next_scheduled_at": (now + timedelta(hours=24)).isoformat(),
-        }
-        self._write_manifest(project_dir, manifest)
+        lock = FileLock(str(self._scheduler._lock_path))
+        try:
+            lock.acquire(timeout=self._scheduler.config.lock_timeout_seconds)
+        except Timeout:
+            return {"status": "locked", "message": "Another cycle is running"}
+        try:
+            manifest_path = project_dir / "manifest.json"
+            if not manifest_path.exists():
+                return {"status": "error", "message": f"Project {project_id} not found"}
+            manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+
+            now = datetime.now(timezone.utc)
+
+            # conflict detection
+            if preferred_time_window and not force:
+                try:
+                    conflicts = self._scheduler.detect_conflicts(project_id, preferred_time_window)
+                except ValueError as e:
+                    return {"status": "error", "message": str(e)}
+                if conflicts:
+                    suggestions = self._scheduler.suggest_alternatives()
+                    return {
+                        "status": "conflict",
+                        "conflicts": conflicts,
+                        "suggestions": suggestions,
+                        "message": "Time window conflict detected. Use --force to override.",
+                    }
+
+            # Register the queue row before advertising serializing, so a crash
+            # cannot leave a live project with no publishing_queue entry.
+            from ai_novel.db.queue_repo import QueueRepository
+            novel_db = project_dir / "novel.db"
+            repo = QueueRepository(novel_db)
+            repo.upsert(project_id, now)
+
+            manifest.status = "serializing"
+            manifest.confirmed_at = now
+            manifest.schedule = {
+                "frequency_hours": 24,
+                "preferred_time_window": preferred_time_window,
+                "max_chapters_per_day": max_chapters_per_day,
+                "next_scheduled_at": (now + timedelta(hours=24)).isoformat(),
+            }
+            self._write_manifest(project_dir, manifest)
+        finally:
+            lock.release()
 
         return {"status": "confirmed", "project_id": project_id}
 
@@ -264,38 +287,12 @@ class NovelOrchestrator:
         Returns:
             dict with status and optional conflict info.
         """
-        project_dir = self.workspace / project_id
-        manifest_path = project_dir / "manifest.json"
-        if not manifest_path.exists():
-            return {"status": "error", "message": f"Project {project_id} not found"}
-
-        requested = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-
-        # resolve new values from the call, not from a manifest we are about to overwrite
-        new_window = preferred_time_window
-        if new_window == "":
-            new_window = None
-        elif new_window is None:
-            new_window = requested.schedule.get("preferred_time_window")
-
-        new_max = max_chapters_per_day
-        if new_max is None:
-            new_max = requested.schedule.get("max_chapters_per_day", 1)
-
-        # conflict detection
-        if new_window and not force:
-            try:
-                conflicts = self._scheduler.detect_conflicts(project_id, new_window)
-            except ValueError as e:
-                return {"status": "error", "message": str(e)}
-            if conflicts:
-                suggestions = self._scheduler.suggest_alternatives()
-                return {
-                    "status": "conflict",
-                    "conflicts": conflicts,
-                    "suggestions": suggestions,
-                    "message": "Time window conflict detected. Use --force to override.",
-                }
+        try:
+            project_dir = safe_join(self.workspace, project_id)
+        except ValueError as e:
+            return {"status": "error", "message": str(e)}
+        if max_chapters_per_day is not None and max_chapters_per_day < 1:
+            return {"status": "error", "message": "max_chapters_per_day must be at least 1"}
 
         from filelock import FileLock, Timeout
 
@@ -305,9 +302,45 @@ class NovelOrchestrator:
         except Timeout:
             return {"status": "locked", "message": "Another cycle is running"}
         try:
-            # Re-read under the scheduler lock so a commit that landed after the
-            # first read keeps its chapter progress.
+            manifest_path = project_dir / "manifest.json"
+            if not manifest_path.exists():
+                return {"status": "error", "message": f"Project {project_id} not found"}
+
+            # Read under the scheduler lock so a commit that landed concurrently
+            # keeps its chapter progress and defaults resolve from live state.
             manifest = self._load_manifest(project_dir)
+
+            new_window = preferred_time_window
+            if new_window == "":
+                new_window = None
+            elif new_window is None:
+                new_window = manifest.schedule.get("preferred_time_window")
+
+            new_max = max_chapters_per_day
+            if new_max is None:
+                new_max = manifest.schedule.get("max_chapters_per_day", 1)
+
+            if new_window:
+                try:
+                    parse_window(new_window)
+                except ValueError as e:
+                    return {"status": "error", "message": str(e)}
+
+            # conflict detection
+            if new_window and not force:
+                try:
+                    conflicts = self._scheduler.detect_conflicts(project_id, new_window)
+                except ValueError as e:
+                    return {"status": "error", "message": str(e)}
+                if conflicts:
+                    suggestions = self._scheduler.suggest_alternatives()
+                    return {
+                        "status": "conflict",
+                        "conflicts": conflicts,
+                        "suggestions": suggestions,
+                        "message": "Time window conflict detected. Use --force to override.",
+                    }
+
             manifest.schedule["preferred_time_window"] = new_window
             manifest.schedule["max_chapters_per_day"] = new_max
             if title is not None:
@@ -489,9 +522,7 @@ class NovelOrchestrator:
     @staticmethod
     def _write_manifest(project_dir: Path, manifest: ProjectManifest) -> None:
         path = project_dir / "manifest.json"
-        tmp = path.with_suffix(".json.tmp")
-        tmp.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
-        os.replace(tmp, path)
+        atomic_write_json(path, manifest.model_dump(mode="json"), indent=2, ensure_ascii=False)
 
     def _commit_chapter(self, project_id: str, result: dict[str, Any]) -> ProjectManifest:
         project_dir = self.workspace / project_id
@@ -696,8 +727,8 @@ class NovelOrchestrator:
         try:
             from ai_novel.memory.pov_registry import POVRegistry
             pov_reg = POVRegistry(project_dir)
-            n4 = result.get("n4_narrative_decision", {})
-            pov_decision = n4.get("pov_decision", {})
+            n4 = result.get("n4_narrative_decision") or {}
+            pov_decision = n4.get("pov_decision") or {}
             selected_pov = pov_decision.get("selected_pov") or "PROTAG"
             pov_reg.assign_chapter(chapter_id, selected_pov)
 
@@ -880,9 +911,17 @@ status: published
 
 {prose}
 """
-        tmp_md = md_path.with_suffix(".md.tmp")
-        tmp_md.write_text(md_content, encoding="utf-8")
-        os.replace(tmp_md, md_path)
+        fd, tmp_md_name = tempfile.mkstemp(prefix=f"{md_path.name}.", suffix=".tmp", dir=chapters_dir)
+        try:
+            with os.fdopen(fd, "w", encoding="utf-8") as handle:
+                handle.write(md_content)
+            os.replace(tmp_md_name, md_path)
+        except Exception:
+            try:
+                os.unlink(tmp_md_name)
+            except OSError:
+                pass
+            raise
 
         # Update manifest
         manifest.progress["current_chapter"] = seq
@@ -1051,23 +1090,32 @@ status: published
                 continue
             if not (project_dir / "manifest.json").exists():
                 continue
-            project_id = project_dir.name
-            interact = InteractService(project_dir)
+            try:
+                manifest = self._load_manifest(project_dir)
+            except Exception:
+                logger.warning("skipping maintenance for project with invalid manifest: %s", project_dir.name, exc_info=True)
+                continue
+            pid = project_dir.name
 
-            # 1. 截止过期抉择（含加权判定）
-            for choice in interact.store.list_plot_choices(project_id):
-                if choice.status == "active" and choice.deadline < datetime.now(timezone.utc):
-                    self._close_choice(interact, choice)
+            interact: InteractService | None = None
+            # 1. 截止过期抉择（含加权判定）；仅在已有 novel.db 时打开，避免给未确认项目建库
+            if (project_dir / "novel.db").exists():
+                interact = InteractService(project_dir)
+                for choice in interact.store.list_plot_choices(pid):
+                    if choice.status == "active" and choice.deadline < datetime.now(timezone.utc):
+                        self._close_choice(interact, choice)
 
-            # 2. 创建角色投票（配置时区的周一自动创建，或未创建过时立刻创建首个投票）
-            from ai_novel.orchestrator.scheduler import wall_clock
-            today = wall_clock(datetime.now(timezone.utc), self._scheduler.config.timezone)
-            all_polls = interact.store.list_character_polls(project_id)
-            if today.weekday() == 0 or len(all_polls) == 0:
+            # 2. 仅为连载中项目创建本周角色投票（若本周尚未创建，无需卡死在周一）
+            if manifest.status == "serializing":
+                from ai_novel.orchestrator.scheduler import wall_clock
+                today = wall_clock(datetime.now(timezone.utc), self._scheduler.config.timezone)
                 week_label = today.strftime("%Y-W%W")
+                if interact is None:
+                    interact = InteractService(project_dir)
+                all_polls = interact.store.list_character_polls(pid)
                 existing = [p for p in all_polls if p.week_label == week_label]
                 if not existing:
-                    self._create_character_poll(project_dir, project_id, week_label, interact)
+                    self._create_character_poll(project_dir, pid, week_label, interact)
 
     def _create_character_poll(self, project_dir: Path, project_id: str, week_label: str, interact: InteractService) -> None:
         """从 Psycho_Matrix (L2) 读取角色，创建本周角色人气投票。"""
