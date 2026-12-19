@@ -1,4 +1,5 @@
 import json
+import logging
 import uuid
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -7,6 +8,8 @@ from ai_novel.api.dependencies import get_workspace_root, require_user
 from ai_novel.user.store import UserStore
 from ai_novel.user.models import User, ReadingProgress
 from ai_novel.utils import validate_path_segment
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
@@ -74,10 +77,22 @@ def update_progress(
     if manifest_path.is_file():
         try:
             manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            current_chapter = int((manifest_data.get("progress") or {}).get("current_chapter", 0) or 0)
         except Exception:
-            current_chapter = None
-        if current_chapter is not None and req.chapter_seq > current_chapter:
+            logger.warning("invalid manifest for project %s", req.project_id, exc_info=True)
+            raise HTTPException(status_code=500, detail="Invalid project manifest")
+        if not isinstance(manifest_data, dict):
+            logger.warning("manifest for project %s is not a JSON object", req.project_id)
+            raise HTTPException(status_code=500, detail="Invalid project manifest")
+        progress_data = manifest_data.get("progress", {})
+        if not isinstance(progress_data, dict):
+            logger.warning("manifest progress for project %s is invalid", req.project_id)
+            raise HTTPException(status_code=500, detail="Invalid project manifest")
+        try:
+            current_chapter = int(progress_data.get("current_chapter", 0) or 0)
+        except (TypeError, ValueError):
+            logger.warning("manifest current_chapter for project %s is invalid", req.project_id)
+            raise HTTPException(status_code=500, detail="Invalid project manifest")
+        if req.chapter_seq > current_chapter:
             raise HTTPException(
                 status_code=400,
                 detail=f"chapter_seq {req.chapter_seq} exceeds published chapters ({current_chapter})",

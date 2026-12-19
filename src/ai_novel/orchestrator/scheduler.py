@@ -62,7 +62,7 @@ def parse_window(window_spec: str) -> tuple[float, float]:
 
     Cross-midnight windows (e.g. '22:00-02:00') return end > 24.
     """
-    if not window_spec or "-" not in window_spec:
+    if not isinstance(window_spec, str) or not window_spec or "-" not in window_spec:
         raise ValueError(f"Invalid window spec: {window_spec}")
     start_str, end_str = window_spec.split("-", 1)
     start = _parse_time(start_str)

@@ -216,10 +216,12 @@ class NovelOrchestrator:
         self._scheduler.ensure_config_file()
         if max_chapters_per_day < 1:
             return {"status": "error", "message": "max_chapters_per_day must be at least 1"}
+        if preferred_time_window == "":
+            preferred_time_window = None
         if preferred_time_window:
             try:
                 parse_window(preferred_time_window)
-            except ValueError as e:
+            except (ValueError, TypeError) as e:
                 return {"status": "error", "message": str(e)}
 
         from filelock import FileLock, Timeout
@@ -496,7 +498,14 @@ class NovelOrchestrator:
         local = wall_clock(datetime.now(timezone.utc), self._scheduler.config.timezone)
         freq = manifest.schedule.get("frequency_hours", 24)
         window = manifest.schedule.get("preferred_time_window")
-        next_at = as_utc(compute_next_scheduled(local, freq, window))
+        try:
+            next_at = as_utc(compute_next_scheduled(local, freq, window))
+        except (ValueError, TypeError):
+            logger.warning(
+                "invalid preferred_time_window %r for %s; scheduling without window",
+                window, project_id,
+            )
+            next_at = as_utc(compute_next_scheduled(local, freq, None))
         repo.record_run(project_id, current, next_at, day=self._scheduler.local_day())
         manifest.schedule["next_scheduled_at"] = next_at.isoformat()
         self._write_manifest(project_dir, manifest)
@@ -588,17 +597,48 @@ class NovelOrchestrator:
         l3_builder.index_chapter(chapter_id, prose)
 
         # Character_Graph update from chapter summary (Phase 3)
+        resolved_char_ids: dict[int, str] = {}
         try:
             if chapter_summary is not None:
                 from ai_novel.memory.character_graph import CharacterGraph
                 from ai_novel.memory.graph_validator import GraphValidator
                 cg_doc = l2_store.read("Character_Graph")
                 cg = CharacterGraph(cg_doc.payload if cg_doc else {})
-                for delta in chapter_summary.state_changes.character_deltas:
-                    node = cg.get_node(delta.id) or cg.find_node_by_name(delta.id)
+
+                def _ensure_character(raw_id: str, char_type: str = "supporting", tier: str = "B"):
+                    raw = raw_id.strip()
+                    node = cg.get_node(raw) or cg.find_node_by_name(raw)
                     if node is None:
-                        cid = delta.id if delta.id.startswith(("PROTAG", "CHAR_")) else cg.allocate_char_id()
-                        node = cg.get_or_create_node(cid, name=delta.id)
+                        cid = raw if raw.startswith(("PROTAG", "CHAR_")) else cg.allocate_char_id()
+                        node = cg.get_or_create_node(cid, name=raw, char_type=char_type, tier=tier)
+                    return node
+
+                # Auto-register new characters from Agent 3 detection first so
+                # relationship targets can resolve to their real char_ids.
+                n3_audit = result.get("n3_character_audit")
+                if not isinstance(n3_audit, dict):
+                    n3_audit = {}
+                new_chars = n3_audit.get("new_characters_detected", [])
+                if not isinstance(new_chars, list):
+                    new_chars = []
+                for nc in new_chars:
+                    if isinstance(nc, dict) and nc.get("name"):
+                        raw_name = nc["name"]
+                        if not isinstance(raw_name, str) or not raw_name.strip():
+                            continue
+                        if cg.find_node_by_name(raw_name) is not None:
+                            # Already registered (earlier chapter or init) — not actually new.
+                            continue
+                        cid = cg.allocate_char_id()
+                        role = nc.get("role", "cameo")
+                        tier = {"core_supporting": "A", "supporting": "B", "recurring": "B", "cameo": "C"}.get(role, "C")
+                        cg.get_or_create_node(cid, name=raw_name, char_type=role, tier=tier)
+                        cg.add_appearance(cid, chapter_id, role=role, key_action=f"初次登场: {nc.get('relationship_to_protagonist', '')}")
+                        logger.info("Auto-registered new character: %s (tier=%s, role=%s)", raw_name, tier, role)
+
+                for delta in chapter_summary.state_changes.character_deltas:
+                    node = _ensure_character(delta.id)
+                    resolved_char_ids[id(delta)] = node.char_id
                     cg.add_appearance(node.char_id, chapter_id, role=node.type or "supporting", key_action=delta.arc_stage_progress or "")
                     if delta.location_change:
                         parts = delta.location_change.split("→")
@@ -606,25 +646,11 @@ class NovelOrchestrator:
                     if delta.relationship_change:
                         parts = delta.relationship_change.split(": ")
                         if len(parts) >= 2:
-                            target_id = parts[0].strip()
-                            target_node = cg.get_node(target_id) or cg.find_node_by_name(target_id)
-                            resolved_target = target_node.char_id if target_node else target_id
+                            target_name = parts[0].strip()
                             new_rel = parts[1].strip()
-                            cg.add_edge(node.char_id, resolved_target, relation_type=new_rel)
-                # Auto-register new characters from Agent 3 detection
-                n3_audit = result.get("n3_character_audit", {})
-                new_chars = n3_audit.get("new_characters_detected", [])
-                for nc in new_chars:
-                    if isinstance(nc, dict) and nc.get("name"):
-                        if cg.find_node_by_name(nc["name"]) is not None:
-                            # Already registered (earlier chapter or init) — not actually new.
-                            continue
-                        cid = cg.allocate_char_id()
-                        role = nc.get("role", "cameo")
-                        tier = {"core_supporting": "A", "supporting": "B", "recurring": "B", "cameo": "C"}.get(role, "C")
-                        cg.get_or_create_node(cid, name=nc["name"], char_type=role, tier=tier)
-                        cg.add_appearance(cid, chapter_id, role=role, key_action=f"初次登场: {nc.get('relationship_to_protagonist', '')}")
-                        logger.info("Auto-registered new character: %s (tier=%s, role=%s)", nc["name"], tier, role)
+                            if target_name:
+                                target_node = _ensure_character(target_name)
+                                cg.add_edge(node.char_id, target_node.char_id, relation_type=new_rel)
                 cg.update_metrics()
                 validator = GraphValidator(cg)
                 orphan_alerts = validator.check_orphan_nodes()
@@ -665,7 +691,8 @@ class NovelOrchestrator:
 
         # N4 -> Story_Graph: seed state machine (Phase 4)
         from ai_novel.memory.seed_manager import SeedManager
-        n4_decision = result.get("n4_narrative_decision", {})
+        raw_n4_decision = result.get("n4_narrative_decision")
+        n4_decision = raw_n4_decision if isinstance(raw_n4_decision, dict) else {}
         sg = l2_store.read("Story_Graph")
         if sg:
             seed_pool_data = sg.payload.get("seed_pool", {})
@@ -729,12 +756,21 @@ class NovelOrchestrator:
                     chapter_event_ids.append(event_id)
                 char_states = {}
                 for delta in chapter_summary.state_changes.character_deltas:
-                    char_states[delta.id] = {"arc_stage_progress": delta.arc_stage_progress}
+                    cid = resolved_char_ids.get(id(delta))
+                    if cid is None:
+                        node = cg.get_node(delta.id) or cg.find_node_by_name(delta.id)
+                        cid = node.char_id if node is not None else delta.id
+                    char_states[cid] = {"arc_stage_progress": delta.arc_stage_progress}
                 tl.store_snapshot(chapter_id, "", char_states, {}, [])
 
                 # Register flashback if present (Wave 5)
-                fb = (n4_decision.get("pov_decision") or {}).get("flashback_annotation") or n4_decision.get("flashback_annotation")
-                if fb and fb.get("enabled"):
+                pov_decision_for_fb = n4_decision.get("pov_decision")
+                if not isinstance(pov_decision_for_fb, dict):
+                    pov_decision_for_fb = {}
+                fb = pov_decision_for_fb.get("flashback_annotation") or n4_decision.get("flashback_annotation")
+                if not isinstance(fb, dict):
+                    fb = {}
+                if fb.get("enabled"):
                     tl.add_flashback(
                         present_chapter=chapter_id,
                         story_time=fb.get("story_time", ""),
@@ -751,8 +787,9 @@ class NovelOrchestrator:
         try:
             from ai_novel.memory.pov_registry import POVRegistry
             pov_reg = POVRegistry(project_dir)
-            n4 = result.get("n4_narrative_decision") or {}
-            pov_decision = n4.get("pov_decision") or {}
+            pov_decision = n4_decision.get("pov_decision")
+            if not isinstance(pov_decision, dict):
+                pov_decision = {}
             selected_pov = pov_decision.get("selected_pov") or "PROTAG"
             pov_reg.assign_chapter(chapter_id, selected_pov)
 
@@ -771,7 +808,9 @@ class NovelOrchestrator:
         # Tension tracking (Phase 6)
         try:
             beat_sheet_data = beat_sheet_dict if beat_sheet_dict else {}
-            tension_profile = beat_sheet_data.get("tension_profile") or {}
+            tension_profile = beat_sheet_data.get("tension_profile")
+            if not isinstance(tension_profile, dict):
+                tension_profile = {}
             tension_slots = [
                 ("opening_beat_tension",),
                 ("inciting_incident_tension",),
@@ -788,10 +827,16 @@ class NovelOrchestrator:
                             tension_values.append(val)
                             break
 
-            if not tension_values:
+            if not tension_values or all(v == 0 for v in tension_values):
                 avg_val = tension_profile.get("chapter_average")
-                if isinstance(avg_val, (int, float)) and not isinstance(avg_val, bool):
+                if (
+                    isinstance(avg_val, (int, float))
+                    and not isinstance(avg_val, bool)
+                    and avg_val != 0
+                ):
                     tension_values = [avg_val]
+                else:
+                    tension_values = []
 
             # Fallback: derive from structural_role if profile absent
             if not tension_values:
@@ -805,13 +850,13 @@ class NovelOrchestrator:
                 tension_values = defaults.get(role, [3, 5, 7, 8, 5])
 
             avg_tension = sum(tension_values) / len(tension_values) if tension_values else 3
-            _, chapter_in_vol = locate_volume(
+            volume, chapter_in_vol = locate_volume(
                 (l2_store.read_payload("Story_Graph") or {}).get("volume_structure"),
                 seq,
             )
             from ai_novel.memory.tension_tracker import TensionTracker
             tt = TensionTracker(project_dir)
-            verdict = tt.update(avg_tension, chapter_in_vol)
+            verdict = tt.update(avg_tension, chapter_in_vol, volume=volume)
 
             # Enforce breathing time for next chapter
             if verdict.get("verdict") == "FORCE_BREATHE":
@@ -1013,6 +1058,8 @@ status: published
         except Exception:
             logger.warning("loading character popularity failed for %s", project_id, exc_info=True)
 
+        if not isinstance(state.n4_narrative_decision, dict):
+            state.n4_narrative_decision = {}
         if reader_context:
             state.n4_narrative_decision["reader_context"] = reader_context
 
@@ -1025,7 +1072,12 @@ status: published
         try:
             published = int(self._load_manifest(self.workspace / choice.project_id).progress.get("current_chapter", 0) or 0)
         except Exception:
-            published = None
+            logger.warning(
+                "failed to read published progress for %s; failing closed with published=0",
+                choice.project_id,
+                exc_info=True,
+            )
+            published = 0
         try:
             conn = DBManager.get(platform_db)
             rows = conn.execute(
@@ -1039,9 +1091,11 @@ status: published
                 (choice.project_id, choice.choice_id),
             ).fetchall()
             for row in rows:
-                chapter_seq = row["chapter_seq"] or 0
-                if published is not None and published >= 3:
-                    chapter_seq = min(chapter_seq, published)
+                try:
+                    chapter_seq = int(row["chapter_seq"] or 0)
+                except (TypeError, ValueError):
+                    chapter_seq = 0
+                chapter_seq = min(chapter_seq, published)
                 if chapter_seq < 3:
                     continue
                 weight = min(chapter_seq / 10.0, 1.0)
@@ -1101,7 +1155,14 @@ status: published
         window = manifest.schedule.get("preferred_time_window")
         now = datetime.now(timezone.utc)
         local = wall_clock(now, self._scheduler.config.timezone)
-        return as_utc(compute_next_scheduled(local, freq, window))
+        try:
+            return as_utc(compute_next_scheduled(local, freq, window))
+        except (ValueError, TypeError):
+            logger.warning(
+                "invalid preferred_time_window %r for %s; treating as no window",
+                window, project_id,
+            )
+            return as_utc(compute_next_scheduled(local, freq, None))
 
     def _close_choice(self, interact: InteractService, choice: Any) -> None:
         """Resolve a plot choice by the weighted rule; default to option A when it isn't decisive."""

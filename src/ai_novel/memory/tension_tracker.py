@@ -32,9 +32,11 @@ class TensionTracker:
         self._path.parent.mkdir(parents=True, exist_ok=True)
         atomic_write_json(self._path, data, ensure_ascii=False)
 
-    def update(self, chapter_tension_avg: float, chapter_in_volume: int) -> dict[str, Any]:
+    def update(self, chapter_tension_avg: float, chapter_in_volume: int, volume: int | None = None) -> dict[str, Any]:
         data = self.load()
         curve = data["current_curve"]
+        if volume is not None:
+            curve["volume"] = volume
         curve["chapter_in_volume"] = chapter_in_volume
         recent = list(curve.get("recent_tension", []))[-10:]
         recent.append(chapter_tension_avg)

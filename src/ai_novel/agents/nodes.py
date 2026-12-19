@@ -100,7 +100,10 @@ def _run_review(llm: LLMType, ctx: str, verdict_key: str, reviewer: str) -> dict
 def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
     def n4(state: ChapterState) -> dict[str, Any]:
         # Reader votes injected by the orchestrator before the graph runs.
-        reader_context = (state.n4_narrative_decision or {}).get("reader_context") or {}
+        n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
+        reader_context = n4_state.get("reader_context")
+        if not isinstance(reader_context, dict):
+            reader_context = {}
         ctx = assemble_context(
             "narrative-designer",
             l2_store,
@@ -141,13 +144,14 @@ def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
 
 def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
     def n5(state: ChapterState) -> dict[str, Any]:
+        n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
         ctx = assemble_context(
             "plot-architect",
             l2_store,
             l1_buffer,
             l3_builder,
             task_input={
-                "n4_decision": state.n4_narrative_decision,
+                "n4_decision": n4_state,
                 "chapter_seq": state.chapter_seq,
                 "revise_notes": state.revise_notes,
             },
@@ -197,15 +201,22 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
             "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             "revise_notes": state.revise_notes,
         }
-        reader_context = (state.n4_narrative_decision or {}).get("reader_context") or {}
-        popularity = reader_context.get("character_popularity") if isinstance(reader_context, dict) else None
+        n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
+        reader_context = n4_state.get("reader_context")
+        if not isinstance(reader_context, dict):
+            reader_context = {}
+        popularity = reader_context.get("character_popularity")
         if popularity is not None:
             task_input["heat_ranking"] = popularity
 
         # Inject snapshot data if flashback is enabled
-        n4 = state.n4_narrative_decision or {}
-        fb_annotation = (n4.get("pov_decision") or {}).get("flashback_annotation") or n4.get("flashback_annotation")
-        if fb_annotation and fb_annotation.get("enabled"):
+        pov_decision = n4_state.get("pov_decision")
+        if not isinstance(pov_decision, dict):
+            pov_decision = {}
+        fb_annotation = pov_decision.get("flashback_annotation") or n4_state.get("flashback_annotation")
+        if not isinstance(fb_annotation, dict):
+            fb_annotation = {}
+        if fb_annotation.get("enabled"):
             target_chapter = fb_annotation.get("target_chapter", "")
             if target_chapter:
                 from ai_novel.memory.timeline_engine import TimelineEngine

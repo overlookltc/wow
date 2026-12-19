@@ -21,8 +21,15 @@ def get_stats(project_id: str):
     except Exception:
         logger.warning("invalid manifest for project %s", project_id, exc_info=True)
         raise HTTPException(status_code=500, detail="Invalid project manifest")
-    total_chapters = data.get("progress", {}).get("current_chapter", 0)
-    total_words = data.get("progress", {}).get("total_published_words", 0)
+    if not isinstance(data, dict):
+        logger.warning("invalid manifest for project %s: not a JSON object", project_id)
+        raise HTTPException(status_code=500, detail="Invalid project manifest")
+    progress = data.get("progress", {})
+    if not isinstance(progress, dict):
+        logger.warning("invalid manifest progress for project %s", project_id)
+        raise HTTPException(status_code=500, detail="Invalid project manifest")
+    total_chapters = progress.get("current_chapter", 0)
+    total_words = progress.get("total_published_words", 0)
 
     store = InteractStore(project_dir)
     plot_choices = store.list_plot_choices(project_id)

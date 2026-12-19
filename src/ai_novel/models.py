@@ -5,7 +5,7 @@ import re
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 
 class AMSHeader(BaseModel):
@@ -74,6 +74,11 @@ class BeatSheet(BaseModel):
     plot_choice_hint: str = ""
     plot_choice: dict[str, Any] = Field(default_factory=dict)
     published_at: Optional[datetime] = None
+
+    @field_validator("tension_profile", mode="before")
+    @classmethod
+    def _normalize_tension_profile(cls, value: Any) -> dict[str, Any]:
+        return value if isinstance(value, dict) else {}
 
     @classmethod
     def is_template_regurgitation(cls, data: dict[str, Any]) -> bool:

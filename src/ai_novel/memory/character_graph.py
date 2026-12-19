@@ -25,6 +25,7 @@ class CharacterGraph:
 
         self.nodes: list[CharacterNode] = [CharacterNode(**n) for n in nodes_raw]
         self.edges: list[RelationshipEdge] = [RelationshipEdge(**e) for e in edges_raw]
+        self._dedupe_edges()
         self.appearance_log: list[AppearanceLog] = [AppearanceLog(**a) for a in log_raw]
         self.state_changes: list[dict[str, Any]] = data.get("state_changes", [])
         self.lineages: list[LineageData] = [LineageData(**ln) for ln in lineages_raw]
@@ -112,6 +113,48 @@ class CharacterGraph:
     def get_edges_for(self, char_id: str) -> list[RelationshipEdge]:
         return [e for e in self.edges if e.from_id == char_id or e.to_id == char_id]
 
+    @staticmethod
+    def _edge_pair_key(from_id: str, to_id: str) -> tuple[str, str]:
+        return (from_id, to_id) if from_id <= to_id else (to_id, from_id)
+
+    @staticmethod
+    def _merge_edge_metadata(primary: RelationshipEdge, duplicate: RelationshipEdge) -> None:
+        """Merge metadata from a duplicate edge into the canonical edge."""
+        # Relationship attributes follow the later/duplicate edge.
+        primary.relation_type = duplicate.relation_type
+        primary.intensity = duplicate.intensity
+        primary.direction = duplicate.direction
+
+        # Preserve metadata; only fill values the primary edge does not have.
+        for field in ("since_chapter", "last_affected", "affecting_event", "resolution_hint"):
+            if not getattr(primary, field) and getattr(duplicate, field):
+                setattr(primary, field, getattr(duplicate, field))
+        if primary.status == "active" and duplicate.status != "active":
+            primary.status = duplicate.status
+        default_sentiment = {"from_perspective": 0.0, "to_perspective": 0.0}
+        if primary.sentiment == default_sentiment and duplicate.sentiment != default_sentiment:
+            primary.sentiment = dict(duplicate.sentiment)
+        elif duplicate.sentiment != default_sentiment:
+            merged = dict(primary.sentiment)
+            for key, value in duplicate.sentiment.items():
+                if not merged.get(key) and value:
+                    merged[key] = value
+            primary.sentiment = merged
+
+    def _dedupe_edges(self) -> None:
+        """Collapse historical duplicate edges for the same unordered node pair."""
+        merged: list[RelationshipEdge] = []
+        by_pair: dict[tuple[str, str], RelationshipEdge] = {}
+        for edge in self.edges:
+            key = self._edge_pair_key(edge.from_id, edge.to_id)
+            primary = by_pair.get(key)
+            if primary is None:
+                by_pair[key] = edge
+                merged.append(edge)
+            else:
+                self._merge_edge_metadata(primary, edge)
+        self.edges = merged
+
     def get_edge_between(self, from_id: str, to_id: str) -> RelationshipEdge | None:
         for e in self.edges:
             if e.from_id == from_id and e.to_id == to_id:
@@ -128,32 +171,30 @@ class CharacterGraph:
         intensity: float = 0.5,
         direction: str = "neutral",
     ) -> RelationshipEdge:
+        self._dedupe_edges()
         existing = self.get_edge_between(from_id, to_id)
         if existing:
-            eid = existing.edge_id
-        else:
-            highest = 0
-            for e in self.edges:
-                raw = str(e.edge_id)
-                if raw.startswith("EDGE_"):
-                    try:
-                        highest = max(highest, int(raw.split("_", 1)[1]))
-                    except ValueError:
-                        continue
-            eid = f"EDGE_{highest + 1:03d}"
+            # Update in place so metadata (sentiment/status/history fields) survives.
+            existing.relation_type = relation_type
+            existing.intensity = intensity
+            existing.direction = direction
+            return existing
+        highest = 0
+        for e in self.edges:
+            raw = str(e.edge_id)
+            if raw.startswith("EDGE_"):
+                try:
+                    highest = max(highest, int(raw.split("_", 1)[1]))
+                except ValueError:
+                    continue
         edge = RelationshipEdge(
-            edge_id=eid,
+            edge_id=f"EDGE_{highest + 1:03d}",
             from_id=from_id,
             to_id=to_id,
             relation_type=relation_type,
             intensity=intensity,
             direction=direction,
         )
-        if existing:
-            for i, e in enumerate(self.edges):
-                if e.edge_id == existing.edge_id:
-                    self.edges[i] = edge
-                    return edge
         self.edges.append(edge)
         return edge
 

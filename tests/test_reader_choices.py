@@ -85,11 +85,13 @@ def test_new_choice_deadline_is_next_generation_not_a_week(project):
 
 def test_generating_next_chapter_closes_choice_and_feeds_winner_to_n4(project):
     orch, pid, interact = project
-    pc = _choice(interact, pid)
+    # 10 chapters are published and readers are caught up at chapter 10, so
+    # their votes carry full weight under the published-progress cap.
+    pc = _choice(interact, pid, chapter_seq=10)
     _eligible_votes(orch, interact, pid, pc.choice_id, "opt_b")
     assert interact.get_plot_choice(pc.choice_id).deadline > datetime.now(timezone.utc)  # still open
 
-    prompt = _n4_prompt(orch, pid, 2)
+    prompt = _n4_prompt(orch, pid, 11)
 
     closed = interact.get_plot_choice(pc.choice_id)
     assert (closed.status, closed.winner_option_id) == ("resolved", "opt_b")
@@ -98,12 +100,12 @@ def test_generating_next_chapter_closes_choice_and_feeds_winner_to_n4(project):
 
 def test_indecisive_vote_defaults_to_option_a(project):
     orch, pid, interact = project
-    pc = _choice(interact, pid)
+    pc = _choice(interact, pid, chapter_seq=10)
     from tests.conftest import register_users
     register_users(orch.workspace, "newcomer")
     interact.vote_plot_choice("newcomer", pc.choice_id, "opt_b")  # no reading progress: ineligible
 
-    prompt = _n4_prompt(orch, pid, 2)
+    prompt = _n4_prompt(orch, pid, 11)
 
     assert interact.get_plot_choice(pc.choice_id).winner_option_id == "opt_a"
     assert "留在城中" in prompt
