@@ -1039,14 +1039,18 @@ status: published
         """将读者投票结果注入当前章节上下文（剧情抉择 + 角色人气）。"""
         if chapter_seq <= 1:
             return
-        interact = InteractService(self._project_dir(project_id))
+        located = resolve_project_location(self.workspace, project_id)
+        if located is None:
+            raise ValueError(f"Project '{project_id}' not found")
+        project_dir, canonical_id = located
+        interact = InteractService(project_dir)
         reader_context: dict[str, Any] = {}
 
         # 1. 上一章剧情抉择胜出选项。投票截止于下一章开始生成：仍在进行的抉择此刻结算。
-        for c in interact.store.list_plot_choices(project_id):
+        for c in interact.store.list_plot_choices(canonical_id):
             if c.chapter_seq == chapter_seq - 1 and c.status == "active":
                 self._close_choice(interact, c)
-        choices = interact.store.list_plot_choices(project_id)
+        choices = interact.store.list_plot_choices(canonical_id)
         for c in choices:
             if c.chapter_seq == chapter_seq - 1 and c.status == "resolved":
                 if c.winner_option_id:
@@ -1067,7 +1071,7 @@ status: published
 
         # 2. 当前角色人气排名
         try:
-            polls = interact.store.list_character_polls(project_id)
+            polls = interact.store.list_character_polls(canonical_id)
             active_poll = next((p for p in polls if p.status == "active"), None)
             if active_poll and active_poll.candidates:
                 ranked = sorted(active_poll.candidates, key=lambda c: c.vote_count, reverse=True)
@@ -1160,11 +1164,15 @@ status: published
 
     def _auto_create_interactions(self, project_id: str, chapter_seq: int, state: ChapterState) -> None:
         """根据新章节的 beat_sheet 创建剧情抉择。"""
-        interact = InteractService(self._project_dir(project_id))
+        located = resolve_project_location(self.workspace, project_id)
+        if located is None:
+            raise ValueError(f"Project '{project_id}' not found")
+        project_dir, canonical_id = located
+        interact = InteractService(project_dir)
         beat = state.n5_beat_sheet
         if not beat or not beat.has_plot_choice:
             return
-        if any(c.chapter_seq == chapter_seq for c in interact.list_plot_choices(project_id)):
+        if any(c.chapter_seq == chapter_seq for c in interact.list_plot_choices(canonical_id)):
             return  # already created (idempotent on retry)
 
         plot_data = getattr(beat, "plot_choice", {}) or {}
@@ -1180,13 +1188,13 @@ status: published
         ]
         chapter_title = _resolve_chapter_title(beat, None, "", chapter_seq)
         interact.create_plot_choice(
-            project_id=project_id,
+            project_id=canonical_id,
             chapter_seq=chapter_seq,
             chapter_title=chapter_title,
             question=question,
             description="",
             options=options,
-            deadline=self._next_generation_time(project_id),
+            deadline=self._next_generation_time(canonical_id),
         )
 
     def _next_generation_time(self, project_id: str) -> datetime:
@@ -1196,7 +1204,11 @@ status: published
         _close_previous_choice), so a late or early run never strands a choice.
         """
         from ai_novel.orchestrator.scheduler import as_utc, compute_next_scheduled, wall_clock
-        manifest = self._load_manifest(self._project_dir(project_id))
+        located = resolve_project_location(self.workspace, project_id)
+        if located is None:
+            raise ValueError(f"Project '{project_id}' not found")
+        project_dir, _canonical_id = located
+        manifest = self._load_manifest(project_dir)
         freq = manifest.schedule.get("frequency_hours", 24)
         window = manifest.schedule.get("preferred_time_window")
         now = datetime.now(timezone.utc)

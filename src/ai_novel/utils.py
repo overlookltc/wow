@@ -96,10 +96,18 @@ def resolve_project_location(workspace: Path, project_id: str) -> tuple[Path, st
         canonical = read_manifest_project_id(direct) or project_id
         return direct, canonical
 
+    matches: list[tuple[Path, str]] = []
     for project_dir in iter_safe_project_dirs(workspace):
         manifest_id = read_manifest_project_id(project_dir)
         if manifest_id == project_id:
-            return project_dir, manifest_id
+            matches.append((project_dir, manifest_id))
+    if len(matches) == 1:
+        return matches[0]
+    if len(matches) > 1:
+        names = ", ".join(sorted(project_dir.name for project_dir, _ in matches))
+        raise ValueError(
+            f"ambiguous project_id {project_id!r}: matched project directories: {names}"
+        )
     return None
 
 

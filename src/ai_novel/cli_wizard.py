@@ -18,6 +18,21 @@ def _invoke(llm: LLMType, prompt: str) -> str:
     return str(llm.invoke(prompt))
 
 
+def _json_priority(data: dict | list) -> int:
+    """Prefer objects/arrays containing objects over plain scalar arrays."""
+    if isinstance(data, dict):
+        return 2
+    def contains_dict(items: list) -> bool:
+        return any(
+            isinstance(item, dict)
+            or (isinstance(item, list) and contains_dict(item))
+            for item in items
+        )
+    if data and contains_dict(data):
+        return 2
+    return 1
+
+
 def _extract_json(raw: str) -> dict | list | None:
     text = raw if isinstance(raw, str) else ""
     if not text:
@@ -31,18 +46,38 @@ def _extract_json(raw: str) -> dict | list | None:
     candidates.append(text)
 
     decoder = json.JSONDecoder()
+    best: dict | list | None = None
+    best_priority = -1
     for candidate in candidates:
-        for index, char in enumerate(candidate):
-            if char not in "{[":
-                continue
+        pos = 0
+        length = len(candidate)
+        while pos < length:
+            obj_pos = candidate.find("{", pos)
+            arr_pos = candidate.find("[", pos)
+            if obj_pos < 0:
+                start = arr_pos
+            elif arr_pos < 0:
+                start = obj_pos
+            else:
+                start = min(obj_pos, arr_pos)
+            if start < 0:
+                break
             try:
-                data, _end = decoder.raw_decode(candidate, index)
+                data, end = decoder.raw_decode(candidate, start)
             except json.JSONDecodeError:
+                pos = start + 1
                 continue
             if isinstance(data, (dict, list)):
-                return data
-            return None
-    return None
+                priority = _json_priority(data)
+                if priority > best_priority:
+                    best = data
+                    best_priority = priority
+                    if priority == 2:
+                        return best
+            # Skip past a successfully parsed outer JSON value so its inner
+            # objects/arrays are never reported as separate results.
+            pos = end if end > start else start + 1
+    return best
 
 
 class InitWizard:
