@@ -1,3 +1,4 @@
+import json
 import uuid
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
@@ -22,7 +23,7 @@ def _call_store(fn, *args, **kwargs):
 
 
 @router.post("/api/users")
-async def create_user():
+def create_user():
     user_store = _get_user_store()
     user = User(user_id=f"u_{uuid.uuid4().hex[:8]}")
     user_store.save_user(user)
@@ -34,7 +35,7 @@ async def create_user():
 
 
 @router.get("/api/users/{user_id}")
-async def get_user(user_id: str):
+def get_user(user_id: str):
     user_store = _get_user_store()
     user = _call_store(user_store.get_user, user_id)
     if not user:
@@ -58,7 +59,7 @@ class ProgressRequest(BaseModel):
 
 
 @router.post("/api/users/{user_id}/progress")
-async def update_progress(
+def update_progress(
     user_id: str,
     req: ProgressRequest,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
@@ -69,6 +70,18 @@ async def update_progress(
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     require_user(user_id, x_user_token)
+    manifest_path = get_workspace_root() / req.project_id / "manifest.json"
+    if manifest_path.is_file():
+        try:
+            manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            current_chapter = int((manifest_data.get("progress") or {}).get("current_chapter", 0) or 0)
+        except Exception:
+            current_chapter = None
+        if current_chapter is not None and req.chapter_seq > current_chapter:
+            raise HTTPException(
+                status_code=400,
+                detail=f"chapter_seq {req.chapter_seq} exceeds published chapters ({current_chapter})",
+            )
     progress = ReadingProgress(
         user_id=user_id,
         project_id=req.project_id,
@@ -81,7 +94,7 @@ async def update_progress(
 
 
 @router.get("/api/users/{user_id}/progress/{project_id}")
-async def get_progress(
+def get_progress(
     user_id: str,
     project_id: str,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
@@ -108,7 +121,7 @@ async def get_progress(
 
 
 @router.get("/api/users/{user_id}/interactions")
-async def get_interactions(
+def get_interactions(
     user_id: str,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):

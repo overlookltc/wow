@@ -163,7 +163,7 @@ class NovelOrchestrator:
 
         runner = InitPhaseRunner(project_dir, self.llm)
         try:
-            runner.run(direction_str)
+            runner.run(direction)
         except Exception:
             # Don't leave a half-initialized project directory behind.
             if created_here:
@@ -294,6 +294,27 @@ class NovelOrchestrator:
         if max_chapters_per_day is not None and max_chapters_per_day < 1:
             return {"status": "error", "message": "max_chapters_per_day must be at least 1"}
 
+        manifest_path = project_dir / "manifest.json"
+        if not manifest_path.exists():
+            return {"status": "error", "message": f"Project {project_id} not found"}
+        requested = self._load_manifest(project_dir)
+
+        new_window = preferred_time_window
+        if new_window == "":
+            new_window = None
+        elif new_window is None:
+            new_window = requested.schedule.get("preferred_time_window")
+
+        new_max = max_chapters_per_day
+        if new_max is None:
+            new_max = requested.schedule.get("max_chapters_per_day", 1)
+
+        if new_window:
+            try:
+                parse_window(new_window)
+            except ValueError as e:
+                return {"status": "error", "message": str(e)}
+
         from filelock import FileLock, Timeout
 
         lock = FileLock(str(self._scheduler._lock_path))
@@ -302,31 +323,11 @@ class NovelOrchestrator:
         except Timeout:
             return {"status": "locked", "message": "Another cycle is running"}
         try:
-            manifest_path = project_dir / "manifest.json"
-            if not manifest_path.exists():
-                return {"status": "error", "message": f"Project {project_id} not found"}
-
-            # Read under the scheduler lock so a commit that landed concurrently
-            # keeps its chapter progress and defaults resolve from live state.
+            # Re-read under the scheduler lock so a commit that landed after the
+            # first read keeps its chapter progress.
             manifest = self._load_manifest(project_dir)
 
-            new_window = preferred_time_window
-            if new_window == "":
-                new_window = None
-            elif new_window is None:
-                new_window = manifest.schedule.get("preferred_time_window")
-
-            new_max = max_chapters_per_day
-            if new_max is None:
-                new_max = manifest.schedule.get("max_chapters_per_day", 1)
-
-            if new_window:
-                try:
-                    parse_window(new_window)
-                except ValueError as e:
-                    return {"status": "error", "message": str(e)}
-
-            # conflict detection
+            # conflict detection under lock against live state
             if new_window and not force:
                 try:
                     conflicts = self._scheduler.detect_conflicts(project_id, new_window)
@@ -1000,6 +1001,10 @@ status: published
         platform_db = self.workspace / "platform.db"
         weighted: dict[str, float] = {}
         try:
+            published = int(self._load_manifest(self.workspace / choice.project_id).progress.get("current_chapter", 0) or 0)
+        except Exception:
+            published = None
+        try:
             conn = DBManager.get(platform_db)
             rows = conn.execute(
                 """
@@ -1013,6 +1018,8 @@ status: published
             ).fetchall()
             for row in rows:
                 chapter_seq = row["chapter_seq"] or 0
+                if published is not None and published >= 3:
+                    chapter_seq = min(chapter_seq, published)
                 if chapter_seq < 3:
                     continue
                 weight = min(chapter_seq / 10.0, 1.0)

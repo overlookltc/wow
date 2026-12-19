@@ -6,6 +6,7 @@ from typing import Any
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.agents.prompts import get_prompt
+from ai_novel.models import EnhancedDirection
 from ai_novel.utils import extract_json
 
 logger = logging.getLogger(__name__)
@@ -49,29 +50,37 @@ class InitPhaseRunner:
             return str(self.llm(ctx))
         return str(self.llm.invoke(ctx))
 
-    def run_genre_specialist(self, direction: str) -> dict[str, Any]:
+    def _init_task_input(self, agent_id: str, direction: str | EnhancedDirection) -> tuple[str, dict[str, Any]]:
+        if isinstance(direction, EnhancedDirection):
+            return direction.to_direction_string(), dict(direction.to_enriched_task_input(agent_id))
+        return direction, {"direction": direction}
+
+    def run_genre_specialist(self, direction: str | EnhancedDirection) -> dict[str, Any]:
+        direction_str, task_input = self._init_task_input("genre-specialist", direction)
         ctx = assemble_context(
             "genre-specialist",
             self.l2,
             None,
             None,
-            task_input={"direction": direction},
+            task_input=task_input,
             system_instruction=get_prompt("genre-specialist"),
         )
         raw = self._invoke_llm(ctx)
         logger.debug("genre-specialist raw output (first 200 chars): %s", raw[:200])
         data = _parse_core_output(raw, "genre-specialist")
-        data["direction"] = direction
+        data["direction"] = direction_str
         self._write_l2_payload("Genre_Engine", data)
         return data
 
-    def run_world_builder(self, direction: str, genre_engine: dict[str, Any]) -> dict[str, Any]:
+    def run_world_builder(self, direction: str | EnhancedDirection, genre_engine: dict[str, Any]) -> dict[str, Any]:
+        _, task_input = self._init_task_input("world-builder", direction)
+        task_input["genre_engine"] = genre_engine
         ctx = assemble_context(
             "world-builder",
             self.l2,
             None,
             None,
-            task_input={"direction": direction, "genre_engine": genre_engine},
+            task_input=task_input,
             system_instruction=get_prompt("world-builder"),
         )
         raw = self._invoke_llm(ctx)
@@ -95,13 +104,15 @@ class InitPhaseRunner:
         self._write_l2_payload("World_Codex", data)
         return data
 
-    def run_narrative_designer(self, direction: str, world_codex: dict[str, Any]) -> dict[str, Any]:
+    def run_narrative_designer(self, direction: str | EnhancedDirection, world_codex: dict[str, Any]) -> dict[str, Any]:
+        _, task_input = self._init_task_input("narrative-designer-init", direction)
+        task_input["world_codex"] = world_codex
         ctx = assemble_context(
             "narrative-designer-init",
             self.l2,
             None,
             None,
-            task_input={"direction": direction, "world_codex": world_codex},
+            task_input=task_input,
             system_instruction=get_prompt("narrative-designer-init"),
         )
         raw = self._invoke_llm(ctx)
@@ -110,18 +121,25 @@ class InitPhaseRunner:
         self._write_l2_payload("Story_Graph", data)
         return data
 
-    def run_character_psychologist(self, direction: str, story_graph: dict[str, Any], world_codex: dict[str, Any], genre_engine: dict[str, Any]) -> dict[str, Any]:
+    def run_character_psychologist(
+        self,
+        direction: str | EnhancedDirection,
+        story_graph: dict[str, Any],
+        world_codex: dict[str, Any],
+        genre_engine: dict[str, Any],
+    ) -> dict[str, Any]:
+        _, task_input = self._init_task_input("character-psychologist-init", direction)
+        task_input.update({
+            "story_graph": story_graph,
+            "world_codex": world_codex,
+            "genre_engine": genre_engine,
+        })
         ctx = assemble_context(
             "character-psychologist-init",
             self.l2,
             None,
             None,
-            task_input={
-                "direction": direction,
-                "story_graph": story_graph,
-                "world_codex": world_codex,
-                "genre_engine": genre_engine,
-            },
+            task_input=task_input,
             system_instruction=get_prompt("character-psychologist-init"),
         )
         raw = self._invoke_llm(ctx)
@@ -220,7 +238,8 @@ class InitPhaseRunner:
         path.write_text(proposal, encoding="utf-8")
         return str(path)
 
-    def run(self, direction: str) -> str:
+    def run(self, direction: str | EnhancedDirection) -> str:
+        direction_str = direction.to_direction_string() if isinstance(direction, EnhancedDirection) else direction
         self.l2.init_defaults(self.project_dir.name)
         genre = self.run_genre_specialist(direction)
         world = self.run_world_builder(direction, genre)
@@ -244,7 +263,7 @@ class InitPhaseRunner:
         except Exception:
             logger.warning("Tension_Architecture init failed", exc_info=True)
 
-        return self.generate_proposal(direction)
+        return self.generate_proposal(direction_str)
 
     def _init_voice_fingerprints(self, psycho: dict[str, Any]) -> None:
         fingerprints = {}

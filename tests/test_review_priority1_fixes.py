@@ -1,5 +1,7 @@
 """Regression tests for Priority 1 review fixes."""
 import json
+import sys
+import types
 from unittest.mock import MagicMock, patch
 
 import numpy as np
@@ -72,8 +74,8 @@ def test_empty_env_vars_fall_back_to_defaults(monkeypatch):
     assert fake_chat.call_args.kwargs["model"] == "deepseek-flash"
 
     fake_st = MagicMock()
-    with patch("ai_novel.memory.embedding._LOCAL_MODEL", None), \
-         patch("sentence_transformers.SentenceTransformer", fake_st):
+    monkeypatch.setitem(sys.modules, "sentence_transformers", types.SimpleNamespace(SentenceTransformer=fake_st))
+    with patch("ai_novel.memory.embedding._LOCAL_MODEL", None):
         from ai_novel.memory.embedding import _get_local_model
         _get_local_model()
     assert fake_st.call_args.args[0] == DEFAULT_LOCAL_MODEL

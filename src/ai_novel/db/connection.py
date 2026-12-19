@@ -5,7 +5,6 @@ from pathlib import Path
 
 
 class DBManager:
-    _instances: dict[str, sqlite3.Connection] = {}
     _local = threading.local()
     _lock = threading.Lock()
 
@@ -45,7 +44,5 @@ class DBManager:
             for conn in cls._local.conns.values():
                 conn.close()
             cls._local.conns.clear()
-        # Close shared instances
-        for conn in cls._instances.values():
-            conn.close()
-        cls._instances.clear()
+        from ai_novel.db.schema import clear_init_cache
+        clear_init_cache()

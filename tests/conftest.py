@@ -1,5 +1,7 @@
+import hashlib
 import os
 
+import numpy as np
 import pytest
 
 # Env vars that change runtime behavior or reach external services. Every test
@@ -10,6 +12,38 @@ _SCRUBBED_ENV = (
     "EMBEDDING_LOCAL_MODEL",
     "AI_NOVEL_FAKE_LLM",
 )
+
+
+class _FakeSentenceTransformer:
+    """Deterministic offline stand-in for SentenceTransformer in non-slow tests."""
+
+    _dim = 64
+
+    def encode(self, texts: list[str], normalize_embeddings: bool = True) -> np.ndarray:
+        rows = np.zeros((len(texts), self._dim), dtype=np.float32)
+        for i, text in enumerate(texts):
+            for ch in str(text):
+                bucket = int.from_bytes(hashlib.blake2b(ch.encode("utf-8"), digest_size=2).digest(), "little") % self._dim
+                rows[i, bucket] += 1.0
+            if normalize_embeddings:
+                norm = float(np.linalg.norm(rows[i]))
+                if norm > 0:
+                    rows[i] /= norm
+        return rows
+
+    def get_embedding_dimension(self) -> int:
+        return self._dim
+
+    def get_sentence_embedding_dimension(self) -> int:
+        return self._dim
+
+
+@pytest.fixture(autouse=True)
+def _fake_embeddings_for_fast_tests(request, monkeypatch):
+    if request.node.get_closest_marker("slow"):
+        return
+    monkeypatch.setattr("ai_novel.memory.embedding._LOCAL_MODEL", _FakeSentenceTransformer())
+    monkeypatch.setattr("ai_novel.memory.embedding._ENCODER_CACHE", None)
 
 
 @pytest.fixture(autouse=True)

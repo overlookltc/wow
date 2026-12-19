@@ -18,7 +18,7 @@ class VoteRequest(BaseModel):
 
 
 @router.get("/api/novels/{project_id}/choices/current")
-async def get_current_choice(project_id: str):
+def get_current_choice(project_id: str):
     require_novel(project_id)
     interact = get_interact_service(project_id)
     choices = interact.list_plot_choices(project_id)
@@ -52,7 +52,7 @@ async def get_current_choice(project_id: str):
 
 
 @router.post("/api/choices/{choice_id}/vote")
-async def vote_choice(
+def vote_choice(
     choice_id: str,
     req: VoteRequest,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
@@ -84,7 +84,7 @@ async def vote_choice(
 
 
 @router.get("/api/novels/{project_id}/choices/resolved")
-async def get_last_resolved_choice(project_id: str):
+def get_last_resolved_choice(project_id: str):
     """Return the most recent resolved (finished) plot choice result."""
     interact = get_interact_service(project_id)
     choices = interact.list_plot_choices(project_id)

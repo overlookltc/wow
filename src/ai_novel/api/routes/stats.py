@@ -11,12 +11,16 @@ router = APIRouter()
 
 
 @router.get("/api/novels/{project_id}/stats")
-async def get_stats(project_id: str):
+def get_stats(project_id: str):
     project_dir = get_project_dir_or_400(project_id)
     manifest_path = project_dir / "manifest.json"
     if not manifest_path.exists():
         raise HTTPException(status_code=404, detail="Novel not found")
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        logger.warning("invalid manifest for project %s", project_id, exc_info=True)
+        raise HTTPException(status_code=500, detail="Invalid project manifest")
     total_chapters = data.get("progress", {}).get("current_chapter", 0)
     total_words = data.get("progress", {}).get("total_published_words", 0)
 

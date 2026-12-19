@@ -18,15 +18,27 @@ def _invoke(llm: LLMType, prompt: str) -> str:
     return str(llm.invoke(prompt))
 
 
-def _extract_json(raw: str) -> dict | None:
-    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
-    candidate = m.group(1).strip() if m else raw.strip()
+def _extract_json(raw: str) -> dict | list | None:
+    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw or "")
+    candidate = m.group(1).strip() if m else (raw or "").strip()
+    if not candidate:
+        return None
+    if not (candidate.startswith("{") or candidate.startswith("[")):
+        obj_start, arr_start = candidate.find("{"), candidate.find("[")
+        starts = [idx for idx in (obj_start, arr_start) if idx >= 0]
+        if not starts:
+            return None
+        start = min(starts)
+        end_char = "}" if candidate[start] == "{" else "]"
+        end = candidate.rfind(end_char)
+        if end <= start:
+            return None
+        candidate = candidate[start : end + 1]
     try:
-        if candidate.startswith("{"):
-            return json.loads(candidate)
+        data = json.loads(candidate)
     except json.JSONDecodeError:
         return None
-    return None
+    return data if isinstance(data, (dict, list)) else None
 
 
 class InitWizard:
@@ -276,9 +288,9 @@ class InitWizard:
                 break
             elif action == "q":
                 raise SystemExit(0)
-            elif action.startswith("r"):
+            elif action.startswith("r") and len(action) >= 2:
                 try:
-                    n = int(action[1])
+                    n = int(action[1:])
                     if 1 <= n <= 5:
                         self._reedit_stage(n)
                     else:

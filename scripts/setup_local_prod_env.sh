@@ -43,7 +43,7 @@ if [ -f "$ENV_FILE" ] && grep -q "DEEPSEEK_API_KEY=sk-" "$ENV_FILE" 2>/dev/null;
 else
     # Try to load from existing .env
     EXISTING_KEY=""
-    EXISTING_MODEL="deepseek-chat"
+    EXISTING_MODEL="deepseek-flash"
 
     if [ -f "$DEV_ENV" ]; then
         EXISTING_KEY="$(load_env_var "DEEPSEEK_API_KEY")"
@@ -60,11 +60,12 @@ else
 
 # LLM
 DEEPSEEK_API_KEY=${EXISTING_KEY}
-DEEPSEEK_MODEL=${EXISTING_MODEL:-deepseek-chat}
+DEEPSEEK_MODEL=${EXISTING_MODEL:-deepseek-flash}
 
 # Workspace —— 核心隔离点
 AI_NOVEL_WORKSPACE=workspace_prod_test
 EOF
+    chmod 600 "$ENV_FILE"
 
     if [ -n "$EXISTING_KEY" ]; then
         echo "[OK] 创建 .env.prod.local（已自动配置 API Key）"
@@ -85,5 +86,4 @@ echo ""
 echo "2. 运行 Shell 冒烟测试："
 echo "   BASE_URL=http://127.0.0.1:8001 PROJECT_ID=<id> bash scripts/run_local_prod_smoke.sh"
 echo ""
-echo "3. 检查节点回退日志（应为空）："
-echo "   grep 'using defaults' logs/api.log"
+echo "3. 生成节点回退日志会出现在 CLI 输出中（HTTP API 服务不执行章节生成）。"

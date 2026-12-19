@@ -35,9 +35,7 @@ class UserService:
 
     def upsert_interaction(self, interaction: UserInteraction) -> None:
         """Insert or update — one record per user per choice/poll."""
-        key_id = interaction.choice_id or interaction.poll_id
-        self.store.delete_interaction_by_key(interaction.user_id, interaction.interaction_type, key_id)
-        self.store.add_interaction(interaction)
+        self.store.upsert_interaction(interaction)
 
     def list_interactions(self, user_id: str) -> list[UserInteraction]:
         return self.store.list_interactions(user_id)

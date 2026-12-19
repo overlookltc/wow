@@ -39,6 +39,7 @@ def _novel_with_choice() -> str:
         title="夜航",
         genre="奇幻",
         created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+        progress={"current_chapter": 3},
     )
     (project / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
     choice = InteractService(project).create_plot_choice(

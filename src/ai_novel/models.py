@@ -387,10 +387,12 @@ class EnhancedDirection(BaseModel):
 
     def to_direction_string(self) -> str:
         parts = [self.story_seed] if self.story_seed else []
-        if self.genre:
+        if self.genre and self.sub_genre:
+            parts.append(f"Genre: {self.genre}/{self.sub_genre}")
+        elif self.genre:
             parts.append(f"Genre: {self.genre}")
-        if self.sub_genre:
-            parts[-1] = f"Genre: {self.genre}/{self.sub_genre}"
+        elif self.sub_genre:
+            parts.append(f"Genre: {self.sub_genre}")
         if self.tone:
             parts.append(f"Tone: {self.tone}")
         if self.protagonist_concept:

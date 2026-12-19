@@ -10,7 +10,7 @@ router = APIRouter()
 
 
 @router.get("/api/novels")
-async def list_novels():
+def list_novels():
     """List all available novels in the workspace."""
     workspace = get_workspace_root()
     novels: list[dict] = []
@@ -43,12 +43,16 @@ async def list_novels():
 
 
 @router.get("/api/novels/{project_id}/profile")
-async def get_novel_profile(project_id: str):
+def get_novel_profile(project_id: str):
     project_dir = get_project_dir_or_400(project_id)
     manifest_path = project_dir / "manifest.json"
     if not manifest_path.exists():
         raise HTTPException(status_code=404, detail="Novel not found")
-    manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    try:
+        manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+    except Exception:
+        logger.warning("invalid manifest for project %s", project_id, exc_info=True)
+        raise HTTPException(status_code=500, detail="Invalid project manifest")
     return {
         "code": 0,
         "data": {

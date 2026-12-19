@@ -85,20 +85,18 @@ class TestHealth:
 
 
 class TestPathTraversal:
-    @pytest.mark.anyio
-    async def test_project_routes_reject_parent_traversal(self):
+    def test_project_routes_reject_parent_traversal(self):
         from ai_novel.api.routes.novels import get_novel_profile
         from fastapi import HTTPException
         with pytest.raises(HTTPException) as exc_info:
-            await get_novel_profile("../outside")
+            get_novel_profile("../outside")
         assert exc_info.value.status_code == 400
 
-    @pytest.mark.anyio
-    async def test_project_routes_reject_absolute_like_project_ids_if_applicable(self):
+    def test_project_routes_reject_absolute_like_project_ids_if_applicable(self):
         from ai_novel.api.routes.novels import get_novel_profile
         from fastapi import HTTPException
         with pytest.raises(HTTPException) as exc_info:
-            await get_novel_profile("etc/passwd")
+            get_novel_profile("etc/passwd")
         assert exc_info.value.status_code == 400
 
 

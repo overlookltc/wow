@@ -94,20 +94,21 @@ CREATE INDEX IF NOT EXISTS idx_feedbacks_user ON feedbacks(user_id);
 CREATE TRIGGER IF NOT EXISTS trg_users_updated_at
 AFTER UPDATE ON users
 BEGIN
-    UPDATE users SET updated_at = CURRENT_TIMESTAMP WHERE user_id = NEW.user_id;
+    UPDATE users SET updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') WHERE user_id = NEW.user_id;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_reading_progress_updated_at
 AFTER UPDATE ON reading_progress
+WHEN NEW.last_read_at IS NULL OR NEW.last_read_at = OLD.last_read_at
 BEGIN
-    UPDATE reading_progress SET last_read_at = CURRENT_TIMESTAMP
+    UPDATE reading_progress SET last_read_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
     WHERE user_id = NEW.user_id AND project_id = NEW.project_id;
 END;
 
 CREATE TRIGGER IF NOT EXISTS trg_subscriptions_updated_at
 AFTER UPDATE ON subscriptions
 BEGIN
-    UPDATE subscriptions SET updated_at = CURRENT_TIMESTAMP
+    UPDATE subscriptions SET updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
     WHERE user_id = NEW.user_id AND project_id = NEW.project_id;
 END;
 """
@@ -172,16 +173,48 @@ CREATE INDEX IF NOT EXISTS idx_queue_scheduled ON publishing_queue(scheduled_at)
 CREATE TRIGGER IF NOT EXISTS trg_publishing_queue_updated_at
 AFTER UPDATE ON publishing_queue
 BEGIN
-    UPDATE publishing_queue SET updated_at = CURRENT_TIMESTAMP WHERE project_id = NEW.project_id;
+    UPDATE publishing_queue SET updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') WHERE project_id = NEW.project_id;
 END;
 """
 
 
+import os
+import threading
+
+_cache_lock = threading.Lock()
+_initialized_platform: set[tuple[str, int, int]] = set()
+_initialized_project: set[tuple[str, int, int]] = set()
+
+
+def _db_key(db_path: Path | str) -> tuple[str, int, int] | None:
+    resolved = str(Path(db_path).resolve())
+    try:
+        st = os.stat(resolved)
+    except FileNotFoundError:
+        return None
+    return (resolved, st.st_dev, st.st_ino)
+
+
+def clear_init_cache() -> None:
+    with _cache_lock:
+        _initialized_platform.clear()
+        _initialized_project.clear()
+
+
 def init_platform_db(db_path: Path | str) -> None:
+    key = _db_key(db_path)
+    if key is not None:
+        with _cache_lock:
+            if key in _initialized_platform:
+                return
     conn = DBManager.get(db_path)
     conn.executescript(PLATFORM_SCHEMA)
     _migrate_users(conn)
     conn.commit()
+    new_key = _db_key(db_path)
+    if new_key is not None:
+        with _cache_lock:
+            _initialized_platform.add(new_key)
 
 
 def _migrate_users(conn) -> None:
@@ -199,13 +232,47 @@ def _migrate_users(conn) -> None:
             "UPDATE users SET api_token = ? WHERE user_id = ?",
             (secrets.token_hex(16), row["user_id"] if isinstance(row, sqlite3.Row) else row[0]),
         )
+    conn.executescript("""
+        DROP TRIGGER IF EXISTS trg_users_updated_at;
+        CREATE TRIGGER trg_users_updated_at
+        AFTER UPDATE ON users
+        BEGIN
+            UPDATE users SET updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') WHERE user_id = NEW.user_id;
+        END;
+
+        DROP TRIGGER IF EXISTS trg_reading_progress_updated_at;
+        CREATE TRIGGER trg_reading_progress_updated_at
+        AFTER UPDATE ON reading_progress
+        WHEN NEW.last_read_at IS NULL OR NEW.last_read_at = OLD.last_read_at
+        BEGIN
+            UPDATE reading_progress SET last_read_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+            WHERE user_id = NEW.user_id AND project_id = NEW.project_id;
+        END;
+
+        DROP TRIGGER IF EXISTS trg_subscriptions_updated_at;
+        CREATE TRIGGER trg_subscriptions_updated_at
+        AFTER UPDATE ON subscriptions
+        BEGIN
+            UPDATE subscriptions SET updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now')
+            WHERE user_id = NEW.user_id AND project_id = NEW.project_id;
+        END;
+    """)
 
 
 def init_project_db(db_path: Path | str) -> None:
+    key = _db_key(db_path)
+    if key is not None:
+        with _cache_lock:
+            if key in _initialized_project:
+                return
     conn = DBManager.get(db_path)
     conn.executescript(PROJECT_SCHEMA)
     _migrate_publishing_queue(conn)
     conn.commit()
+    new_key = _db_key(db_path)
+    if new_key is not None:
+        with _cache_lock:
+            _initialized_project.add(new_key)
 
 
 def _migrate_publishing_queue(conn) -> None:
@@ -222,3 +289,11 @@ def _migrate_publishing_queue(conn) -> None:
             conn.execute(sql)
         except sqlite3.OperationalError:
             pass  # column already exists
+    conn.executescript("""
+        DROP TRIGGER IF EXISTS trg_publishing_queue_updated_at;
+        CREATE TRIGGER trg_publishing_queue_updated_at
+        AFTER UPDATE ON publishing_queue
+        BEGIN
+            UPDATE publishing_queue SET updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') WHERE project_id = NEW.project_id;
+        END;
+    """)

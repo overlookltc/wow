@@ -42,7 +42,7 @@ def _build_chapter_response(md_path: Path, seq: int) -> dict:
 
 
 @router.get("/api/novels/{project_id}/chapters")
-async def list_chapters(project_id: str):
+def list_chapters(project_id: str):
     chapters_dir = require_novel(project_id) / "chapters"
     chapters = []
     paths = []
@@ -52,7 +52,8 @@ async def list_chapters(project_id: str):
             key=lambda path: (_seq_from_stem(path.stem) is None, _seq_from_stem(path.stem) or 0),
         )
     for md_path in paths:
-        seq = _seq_from_stem(md_path.stem) or (len(chapters) + 1)
+        parsed_seq = _seq_from_stem(md_path.stem)
+        seq = parsed_seq if parsed_seq is not None else (len(chapters) + 1)
         chapters.append(_build_chapter_summary(md_path, seq))
     return {"code": 0, "data": {"chapters": chapters}, "message": "success"}
 
@@ -70,7 +71,7 @@ def _build_chapter_summary(md_path: Path, seq: int) -> dict:
 
 
 @router.get("/api/novels/{project_id}/chapters/latest")
-async def get_latest_chapter(project_id: str):
+def get_latest_chapter(project_id: str):
     chapters_dir = _chapter_dir(project_id)
     if not chapters_dir.exists():
         raise HTTPException(status_code=404, detail="No chapters found")
@@ -90,7 +91,7 @@ async def get_latest_chapter(project_id: str):
 
 
 @router.get("/api/novels/{project_id}/chapters/{chapter_seq}")
-async def get_chapter(project_id: str, chapter_seq: int):
+def get_chapter(project_id: str, chapter_seq: int):
     chapters_dir = _chapter_dir(project_id)
     if not chapters_dir.exists():
         raise HTTPException(status_code=404, detail="Chapter not found")

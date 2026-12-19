@@ -51,10 +51,16 @@ echo ""
 check "health" curl -sf "$BASE_URL/health"
 
 # ---- 用户 ----
-check_status "create user (POST /api/users)" 0 curl -sf -X POST "$BASE_URL/api/users" -H "Content-Type: application/json" -d '{}'
-# The server assigns user ids; use the one it returns for the remaining checks.
-USER_ID=$(curl -sf -X POST "$BASE_URL/api/users" -H "Content-Type: application/json" -d '{}' \
-    | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['user_id'])" 2>/dev/null || echo "missing_user")
+USER_JSON=$(curl -sf -X POST "$BASE_URL/api/users" -H "Content-Type: application/json" -d '{}' || echo "{}")
+USER_ID=$(printf '%s' "$USER_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['user_id'])" 2>/dev/null || echo "missing_user")
+USER_TOKEN=$(printf '%s' "$USER_JSON" | python3 -c "import sys,json; print(json.load(sys.stdin)['data']['api_token'])" 2>/dev/null || echo "")
+if [ "$USER_ID" != "missing_user" ] && [ -n "$USER_TOKEN" ]; then
+    echo -e "${GREEN}[PASS]${NC} create user (POST /api/users)"
+    PASS=$((PASS + 1))
+else
+    echo -e "${RED}[FAIL]${NC} create user (POST /api/users)"
+    FAIL=$((FAIL + 1))
+fi
 echo "USER_ID: $USER_ID"
 check_status "get user (GET /api/users/$USER_ID)" 0 curl -sf "$BASE_URL/api/users/$USER_ID"
 
@@ -72,18 +78,19 @@ if [ -n "$PROJECT_ID" ]; then
     check_status "latest chapter" 0 curl -sf "$LATEST"
     check_status "current choice" 0 curl -sf "$CHOICE"
     check_status "current poll" 0 curl -sf "$POLL"
-    check_status "user progress (GET)" 0 curl -sf "$PROGRESS"
+    check_status "user progress (GET)" 0 curl -sf "$PROGRESS" -H "X-User-Token: $USER_TOKEN"
 
     # 写入阅读进度
     check_status "update progress (POST)" 0 curl -sf -X POST "$BASE_URL/api/users/$USER_ID/progress" \
         -H "Content-Type: application/json" \
+        -H "X-User-Token: $USER_TOKEN" \
         -d "{\"project_id\":\"$PROJECT_ID\",\"chapter_seq\":1,\"chapter_title\":\"测试章\",\"percent\":50}"
 
     # 再次读取进度
-    check_status "read progress after write" 0 curl -sf "$PROGRESS"
+    check_status "read progress after write" 0 curl -sf "$PROGRESS" -H "X-User-Token: $USER_TOKEN"
 
     # 互动记录
-    check_status "user interactions" 0 curl -sf "$BASE_URL/api/users/$USER_ID/interactions"
+    check_status "user interactions" 0 curl -sf "$BASE_URL/api/users/$USER_ID/interactions" -H "X-User-Token: $USER_TOKEN"
 fi
 
 echo ""

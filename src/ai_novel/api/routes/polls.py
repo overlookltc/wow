@@ -4,6 +4,7 @@ from pydantic import BaseModel
 
 from ai_novel.api.dependencies import get_interact_service, get_workspace_root, require_novel, require_user
 from ai_novel.interact.index import get_poll_project
+from ai_novel.interact.service import InteractService
 from ai_novel.models import ProjectManifest
 
 logger = logging.getLogger(__name__)
@@ -17,7 +18,7 @@ class PollVoteRequest(BaseModel):
 
 
 @router.get("/api/novels/{project_id}/polls/current")
-async def get_current_poll(project_id: str):
+def get_current_poll(project_id: str):
     require_novel(project_id)
     interact = get_interact_service(project_id)
     polls = interact.list_character_polls(project_id)
@@ -48,14 +49,14 @@ async def get_current_poll(project_id: str):
 
 
 @router.get("/api/novels/{project_id}/polls/recent")
-async def get_recent_polls(project_id: str):
+def get_recent_polls(project_id: str):
     interact = get_interact_service(project_id)
     polls = interact.list_character_polls(project_id)
     closed = [p for p in polls if p.status == "closed"]
     recent = sorted(closed, key=lambda p: p.closed_at or p.created_at, reverse=True)[:3]
     data = []
     for poll in recent:
-        winner = max(poll.candidates, key=lambda c: c.vote_count, default=None)
+        winner = max(poll.candidates, key=lambda c: c.vote_count, default=None) if poll.total_votes > 0 else None
         data.append({
             "poll_id": poll.poll_id,
             "week_label": poll.week_label,
@@ -65,7 +66,7 @@ async def get_recent_polls(project_id: str):
                 {
                     "name": c.name,
                     "percent": round(c.vote_count / poll.total_votes * 100, 1) if poll.total_votes > 0 else 0,
-                    "winner": winner and c.candidate_id == winner.candidate_id,
+                    "winner": bool(winner and c.candidate_id == winner.candidate_id),
                 }
                 for c in poll.candidates
             ],
@@ -74,7 +75,7 @@ async def get_recent_polls(project_id: str):
 
 
 @router.post("/api/polls/{poll_id}/vote")
-async def vote_poll(
+def vote_poll(
     poll_id: str,
     req: PollVoteRequest,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
@@ -106,7 +107,7 @@ async def vote_poll(
 
 
 @router.get("/api/novels/{project_id}/heat-ranking")
-async def get_heat_ranking(project_id: str):
+def get_heat_ranking(project_id: str):
     """Aggregate character popularity across all polls (all-time ranking)."""
     interact = get_interact_service(project_id)
     polls = interact.list_character_polls(project_id)
@@ -129,7 +130,7 @@ async def get_heat_ranking(project_id: str):
                 }
             candidate_map[key]["total_votes"] += c.vote_count
         # count wins for this poll
-        if poll.candidates and poll.status == "closed":
+        if poll.candidates and poll.status == "closed" and poll.total_votes > 0:
             winner = max(poll.candidates, key=lambda c: c.vote_count)
             key = winner.candidate_id
             if key in candidate_map:
@@ -156,7 +157,7 @@ async def get_heat_ranking(project_id: str):
 
 
 @router.get("/api/battle-ranking")
-async def get_battle_ranking():
+def get_battle_ranking():
     """Cross-novel character PK: top 3 from each novel's current active poll."""
     workspace = get_workspace_root()
     if not workspace.is_dir():
@@ -166,10 +167,11 @@ async def get_battle_ranking():
             "message": "success",
         }
     all_chars: list[dict] = []
-    reader_counts: dict[str, int] = {}
 
     for d in sorted(workspace.iterdir()):
         if not d.is_dir() or not (d / "manifest.json").exists():
+            continue
+        if not (d / "novel.db").exists():
             continue
         try:
             manifest = ProjectManifest.model_validate_json((d / "manifest.json").read_text(encoding="utf-8"))
@@ -179,8 +181,8 @@ async def get_battle_ranking():
         pid = manifest.project_id
         novel_title = manifest.title or pid
 
-        # get active poll
-        interact = get_interact_service(pid)
+        # get active poll directly from the project directory
+        interact = InteractService(d)
         polls = interact.list_character_polls(pid)
         active = [p for p in polls if p.status == "active"]
         if not active:
@@ -202,7 +204,6 @@ async def get_battle_ranking():
                 readers = row[0] if row else 0
         except Exception:
             logger.warning("reader count failed for %s", pid, exc_info=True)
-        reader_counts[pid] = max(readers, 1)
 
         for c in top3:
             all_chars.append({

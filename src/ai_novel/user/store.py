@@ -50,6 +50,10 @@ class UserStore:
     def delete_interaction_by_key(self, user_id: str, interaction_type: str, key_id: str) -> None:
         self._db.delete_interaction_by_key(user_id, interaction_type, key_id)
 
+    def upsert_interaction(self, interaction: UserInteraction) -> None:
+        validate_path_segment(interaction.user_id, field_name="user_id")
+        self._db.upsert_interaction(interaction)
+
     def save_feedback(self, feedback: Feedback) -> None:
         self._db.save_feedback(feedback)
 

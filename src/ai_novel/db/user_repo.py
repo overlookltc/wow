@@ -206,6 +206,32 @@ class UserRepository:
                 (user_id, interaction_type, key_id, key_id),
             )
 
+    def upsert_interaction(self, interaction) -> None:
+        """Atomically replace a user's interaction for the same choice/poll."""
+        from ai_novel.user.models import UserInteraction
+        if not isinstance(interaction, UserInteraction):
+            raise TypeError(f"expected UserInteraction, got {type(interaction).__name__}")
+        key_id = interaction.choice_id or interaction.poll_id
+        data = {
+            "interaction_type": interaction.interaction_type,
+            "project_id": interaction.project_id,
+            "chapter_seq": interaction.chapter_seq,
+            "poll_id": interaction.poll_id,
+            "choice_id": interaction.choice_id,
+            "candidate_id": interaction.candidate_id,
+            "status": interaction.status,
+        }
+        with DBManager.transaction(self.db_path) as conn:
+            self._ensure_user(conn, interaction.user_id)
+            conn.execute(
+                "DELETE FROM user_interactions WHERE user_id = ? AND type = ? AND (json_extract(data, '$.choice_id') = ? OR json_extract(data, '$.poll_id') = ?)",
+                (interaction.user_id, interaction.interaction_type, key_id, key_id),
+            )
+            conn.execute(
+                "INSERT INTO user_interactions (user_id, type, data, created_at) VALUES (?, ?, ?, ?)",
+                (interaction.user_id, interaction.interaction_type, json.dumps(data, ensure_ascii=False), _now_iso()),
+            )
+
     # ---- feedbacks ----
 
     def save_feedback(self, feedback) -> None:
