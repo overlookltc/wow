@@ -3,6 +3,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from ai_novel.utils import atomic_write_json
+
 logger = logging.getLogger(__name__)
 
 _HOT_WINDOWS: dict[str, int] = {
@@ -42,11 +44,11 @@ class DataLifecycle:
             if key not in seen:
                 existing.append(entry)
                 seen.add(key)
-        archive_path.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
+        atomic_write_json(archive_path, existing, ensure_ascii=False)
 
         summary = self._aggregate(to_archive)
         summary_path = self.archive_dir / f"{module_name}_{array_field}_summary.json"
-        summary_path.write_text(json.dumps(summary, ensure_ascii=False), encoding="utf-8")
+        atomic_write_json(summary_path, summary, ensure_ascii=False)
 
         logger.info("Archived %d %s entries from %s", len(to_archive), array_field, module_name)
         return hot

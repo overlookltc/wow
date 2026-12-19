@@ -63,7 +63,7 @@ def extract_json(raw: str) -> str:
     return raw
 
 
-def atomic_write_json(path: Path, data: dict[str, Any], indent: int = 2, ensure_ascii: bool = True) -> None:
+def atomic_write_json(path: Path, data: Any, indent: int = 2, ensure_ascii: bool = True) -> None:
     """Write JSON data atomically using a unique temp file in the same directory."""
     fd, tmp_name = tempfile.mkstemp(prefix=f"{path.name}.", suffix=".tmp", dir=path.parent)
     try:

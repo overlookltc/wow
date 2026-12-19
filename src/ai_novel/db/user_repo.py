@@ -15,8 +15,8 @@ def _now_iso() -> str:
 def _ensure_user(conn, user_id: str) -> None:
     """确保用户记录存在于数据库中（共享工具函数）。"""
     conn.execute(
-        "INSERT OR IGNORE INTO users (user_id, openid, nickname, created_at, updated_at) VALUES (?, ?, ?, ?, ?)",
-        (user_id, user_id, "一个安静的读者", _now_iso(), _now_iso()),
+        "INSERT OR IGNORE INTO users (user_id, openid, nickname, api_token, created_at, updated_at) VALUES (?, ?, ?, ?, ?, ?)",
+        (user_id, user_id, "一个安静的读者", secrets.token_hex(16), _now_iso(), _now_iso()),
     )
 
 
@@ -79,13 +79,26 @@ class UserRepository:
             return None
         settings = json.loads(row["settings_json"] or "{}")
         joined_at = datetime.fromisoformat(row["created_at"])
+        token = row["api_token"] or ""
+        if not token:
+            token = secrets.token_hex(16)
+            with DBManager.transaction(self.db_path) as write_conn:
+                write_conn.execute(
+                    "UPDATE users SET api_token = ? WHERE user_id = ? AND (api_token IS NULL OR api_token = '')",
+                    (token, user_id),
+                )
+                stored = write_conn.execute(
+                    "SELECT api_token FROM users WHERE user_id = ?",
+                    (user_id,),
+                ).fetchone()
+                token = stored["api_token"] or token
         return User(
             user_id=row["user_id"],
             nickname=row["nickname"] or "一个安静的读者",
             avatar=row["avatar_url"] or "",
             joined_at=joined_at,
             settings=settings,
-            api_token=row["api_token"] or "",
+            api_token=token,
         )
 
     def _ensure_user(self, conn, user_id: str) -> None:

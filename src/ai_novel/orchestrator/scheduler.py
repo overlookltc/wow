@@ -319,6 +319,23 @@ class TimeSlottedScheduler:
             results.append((manifest, d))
         return results
 
+    def invalid_manifest_ids(self) -> list[str]:
+        """Project folders whose manifest.json exists but cannot be parsed."""
+        invalid: list[str] = []
+        if not self.workspace.exists():
+            return invalid
+        for d in sorted(self.workspace.iterdir()):
+            if not d.is_dir():
+                continue
+            mf = d / "manifest.json"
+            if not mf.exists():
+                continue
+            try:
+                ProjectManifest.model_validate_json(mf.read_text(encoding="utf-8"))
+            except Exception:
+                invalid.append(d.name)
+        return invalid
+
     def get_serializing_projects(self) -> list[tuple[ProjectManifest, Path]]:
         """Return only projects with status == 'serializing', sorted by window start."""
         projects = [
@@ -448,6 +465,12 @@ class TimeSlottedScheduler:
             now = datetime.now(timezone.utc)
             local = wall_clock(now, self.config.timezone)
             day = local.date().isoformat()
+            invalid = self.invalid_manifest_ids()
+            if invalid:
+                return {
+                    "status": "error",
+                    "message": "invalid manifest: " + ", ".join(invalid),
+                }
             orch = NovelOrchestrator(self.workspace, llm)
 
             # 2. find active project (skip daily-complete and cooling projects)

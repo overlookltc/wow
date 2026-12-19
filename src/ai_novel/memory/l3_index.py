@@ -3,6 +3,8 @@ import re
 from pathlib import Path
 from typing import Any
 
+from ai_novel.utils import atomic_write_json
+
 
 
 def _normalize_tokens(text: str) -> list[str]:
@@ -32,10 +34,7 @@ class L3Index:
         return json.loads(self.docs_path.read_text(encoding="utf-8"))
 
     def _save_docs(self) -> None:
-        self.docs_path.write_text(
-            json.dumps(self._docs, indent=2, ensure_ascii=False),
-            encoding="utf-8",
-        )
+        atomic_write_json(self.docs_path, self._docs, ensure_ascii=False)
 
     def add_document(self, partition: str, doc_id: str, text: str, metadata: dict[str, Any] | None = None) -> None:
         new_doc = {"partition": partition, "doc_id": doc_id, "text": text, "metadata": metadata or {}}

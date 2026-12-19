@@ -185,11 +185,20 @@ def init_platform_db(db_path: Path | str) -> None:
 
 
 def _migrate_users(conn) -> None:
+    import secrets
     import sqlite3
     try:
         conn.execute("ALTER TABLE users ADD COLUMN api_token TEXT")
     except sqlite3.OperationalError:
         pass
+    rows = conn.execute(
+        "SELECT user_id FROM users WHERE api_token IS NULL OR api_token = ''"
+    ).fetchall()
+    for row in rows:
+        conn.execute(
+            "UPDATE users SET api_token = ? WHERE user_id = ?",
+            (secrets.token_hex(16), row["user_id"] if isinstance(row, sqlite3.Row) else row[0]),
+        )
 
 
 def init_project_db(db_path: Path | str) -> None:
