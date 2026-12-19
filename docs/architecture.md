@@ -50,19 +50,18 @@ CLI 和 HTTP 服务读同一个工作区。默认路径是 `workspace/`，可用
 | N3 | 角色审计。否决时在预算内回到 N5 |
 | N6 | 对话 |
 | N7 | 润色正文 |
-| N8 | 内部试读。`Revise` 时回到 N5，`Reject` 时结束本次尝试 |
-| N9 | 外部评论。规则同 N8 |
+| N8 | 内部试读。`Revise` 时回到 N5，`Reject` 时结束本次尝试；`Pass` 但分数低于 `QA_Thresholds` 时在预算内回到 N5 |
+| N9 | 外部评论。`Revise` 时回到 N5，`Reject` 时结束本次尝试；`Pass` 但至少 3 个维度低于 6 时直接结束本次尝试，不再调用 N10 |
 | N10 | 封面与视觉说明 |
 
-一次尝试里，N3 否决与 N8、N9 的 `Revise` 共用最多 2 次回环。编排器对同一章最多跑 3 次完整尝试。
+一次尝试里，N3 否决与 N8、N9 的 `Revise` 共用最多 2 次回环（回环上限为 2）。编排器对同一章最多跑 3 次完整尝试（单章最大尝试次数为 3）。
 
 质量闸门 `evaluate_attempt` 在这些情况下判定失败：
 
 - N3 否决
 - N7 正文为空
-- N8 或 N9 不是 `Pass`
-- N8 或 N9 的分数低于 L2 `QA_Thresholds`
-- N9 至少 3 个维度低于 6
+- N8 不是 `Pass`，或 N8 得分低于 L2 `QA_Thresholds`（`QA_Thresholds` 校验 N8 得分）
+- N9 不是 `Pass`，或 N9 至少有 3 个维度低于 6（N9 校验 `< 6` 维度数 `≥ 3`）
 - 任一节点走了回退结果
 
 初始化写入的阈值是 `logic_consistency_min` 7、`plot_progression_min` 7、`pacing_hook_min` 6、`information_density_min` 6、`thematic_alignment_min` 6。

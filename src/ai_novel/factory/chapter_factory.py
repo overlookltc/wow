@@ -16,6 +16,8 @@ LLMType = Any
 # Loops back to N5 allowed within one attempt (reset on every attempt). N8/N9
 # Revise verdicts and N3 character vetoes share this budget.
 MAX_REVISE_LOOPS = 2
+# N9 counts as failing if this many dimensions score below 6, even on "Pass".
+N9_LOW_SCORE_LIMIT = 3
 
 
 def _review_unavailable(report: dict[str, Any]) -> bool:
@@ -24,6 +26,26 @@ def _review_unavailable(report: dict[str, Any]) -> bool:
 
 def _wants_revision(report: dict[str, Any], verdict_key: str) -> bool:
     return report.get(verdict_key) == "Revise" and not _review_unavailable(report)
+
+
+def _scores_below_thresholds(report: dict[str, Any], thresholds: dict[str, Any] | None) -> list[str]:
+    if not thresholds:
+        return []
+    scores = report.get("scores") or {}
+    misses = []
+    for key, value in scores.items():
+        minimum = thresholds.get(f"{key}_min")
+        if isinstance(minimum, (int, float)) and isinstance(value, (int, float)) and value < minimum:
+            misses.append(f"{key}={value}")
+    return misses
+
+
+def _low_score_count(report: dict[str, Any]) -> int:
+    scores = report.get("scores") or {}
+    return sum(
+        1 for value in scores.values()
+        if isinstance(value, (int, float)) and not isinstance(value, bool) and value < 6
+    )
 
 
 def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, l3_builder: L3Builder):
@@ -53,6 +75,13 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
             result["reject_count"] = state.reject_count + 1
         elif _wants_revision(report, "verdict"):
             result["revise_loop_count"] = state.revise_loop_count + 1
+        elif report.get("verdict") == "Pass":
+            below = _scores_below_thresholds(report, l2_store.read_payload("QA_Thresholds"))
+            if below:
+                result["revise_notes"] = state.revise_notes + [
+                    f"BetaReader: 低于阈值: {', '.join(below)}"
+                ]
+                result["revise_loop_count"] = state.revise_loop_count + 1
         return result
 
     def n9(state: ChapterState) -> dict[str, Any]:
@@ -96,6 +125,9 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
     def route_n8(state: ChapterState) -> str:
         report = state.n8_beta_report
         if report.get("verdict") == "Pass":
+            below = _scores_below_thresholds(report, l2_store.read_payload("QA_Thresholds"))
+            if below and state.revise_loop_count <= MAX_REVISE_LOOPS:
+                return "n5"
             return "n9"
         if _wants_revision(report, "verdict") and state.revise_loop_count <= MAX_REVISE_LOOPS:
             return "n5"
@@ -106,6 +138,8 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
     def route_n9(state: ChapterState) -> str:
         report = state.n9_critic_report
         if report.get("overall_verdict") == "Pass":
+            if _low_score_count(report) >= N9_LOW_SCORE_LIMIT:
+                return "end"
             return "n10"
         if _wants_revision(report, "overall_verdict") and state.revise_loop_count <= MAX_REVISE_LOOPS:
             return "n5"

@@ -13,7 +13,7 @@ from ai_novel.memory.checkpoint import CheckpointManager
 from ai_novel.memory.commit_guard import CommitGuard
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l3_builder import L3Builder
-from ai_novel.factory.chapter_factory import build_chapter_factory
+from ai_novel.factory.chapter_factory import N9_LOW_SCORE_LIMIT, build_chapter_factory
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler, parse_window
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.models import PlotOption, CharacterCandidate
@@ -30,8 +30,6 @@ class ProjectAlreadyExists(Exception):
 
 # Full graph attempts per chapter (each attempt re-runs N4 with fresh revise budget).
 MAX_CHAPTER_ATTEMPTS = 3
-# N9 counts as failing if this many dimensions score below 6, even on "Pass".
-N9_LOW_SCORE_LIMIT = 3
 
 
 def locate_volume(volume_structure: Any, chapter_seq: int) -> tuple[int, int]:
@@ -699,18 +697,20 @@ class NovelOrchestrator:
             l2_store.write(sg)
 
         # Timeline_Engine: record chapter events + store snapshot (Phase 5)
+        chapter_event_ids: list[str] = []
         try:
             from ai_novel.memory.timeline_engine import TimelineEngine
             tl = TimelineEngine(project_dir)
             if chapter_summary:
                 for evt in chapter_summary.key_events:
-                    tl.add_event(
+                    event_id = tl.add_event(
                         chapter=chapter_id,
                         event_type=evt.event_type,
                         description=evt.outcome,
                         characters=evt.characters_involved,
                         location=evt.location,
                     )
+                    chapter_event_ids.append(event_id)
                 char_states = {}
                 for delta in chapter_summary.state_changes.character_deltas:
                     char_states[delta.id] = {"arc_stage_progress": delta.arc_stage_progress}
@@ -745,8 +745,7 @@ class NovelOrchestrator:
                 pov_data = pov_reg.load()
                 for pc in pov_data.get("pov_characters", []):
                     if pc.get("char_id") == selected_pov:
-                        events_this_chapter = [f"EVT_CH_{chapter_id}"] if chapter_summary.key_events else []
-                        pc.setdefault("knowledge_model", {}).setdefault("known_events", []).extend(events_this_chapter)
+                        pc.setdefault("knowledge_model", {}).setdefault("known_events", []).extend(chapter_event_ids)
                         break
                 pov_reg.save(pov_data)
         except Exception:
@@ -1063,10 +1062,11 @@ status: published
             PlotOption(option_id="opt_a", label="选择一", title=option_a, description="", hint=impact_a),
             PlotOption(option_id="opt_b", label="选择二", title=option_b, description="", hint=impact_b),
         ]
+        chapter_title = _resolve_chapter_title(beat, None, "", chapter_seq)
         interact.create_plot_choice(
             project_id=project_id,
             chapter_seq=chapter_seq,
-            chapter_title=beat.chapter_id,
+            chapter_title=chapter_title,
             question=question,
             description="",
             options=options,
