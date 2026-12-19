@@ -107,7 +107,7 @@ JSON 状态文件走 `atomic_write_json`。先写同目录临时文件，再 `os
 | `lock_timeout_minutes` | 30 |
 | `default_window_hours` | 4 |
 
-`run-cycle` 先抢 `.scheduler.lock`，再检查是否存在无法解析的 `manifest.json`。有损坏 manifest 时返回 `status=error`，CLI 以 1 退出。列表类命令仍会跳过损坏项目。
+`run-cycle` 先抢 `.scheduler.lock`，再检查是否存在无法解析的 `manifest.json`。有损坏 manifest 时返回 `status=error`，CLI 以 1 退出。`status` 发现损坏 manifest 时也打印错误并以 1 退出。列表类命令仍会跳过损坏项目。
 
 通过检查后，调度器挑选当前时间窗内、未达每日上限、且不在冷却中的 `serializing` 项目，生成一章。`continue` 和 `run` 也要拿到同一把锁，并遵守每日上限。`run` 还要求传入的章号等于当前进度加一。
 

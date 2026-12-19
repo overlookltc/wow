@@ -81,6 +81,8 @@ Show project status:
 ai-novel status
 ```
 
+If a `manifest.json` cannot be parsed, the command prints an error and exits 1.
+
 An unconfirmed project cannot generate. `continue` and `run` stop after the daily chapter cap. After repeated quality-gate failures the project becomes `suspended` until you `continue` again.
 
 ## Serve the reader API

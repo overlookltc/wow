@@ -81,6 +81,8 @@ ai-novel run-cycle
 ai-novel status
 ```
 
+manifest 损坏时，命令打印错误并以 1 退出。
+
 未确认的项目不能生成。达到当日章数上限后，`continue` 和 `run` 会停止。质量闸门连续失败后，项目变为 `suspended`，需要再次 `continue`。
 
 ## 维护、配置和删除

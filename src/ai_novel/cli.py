@@ -395,6 +395,10 @@ def _main():
         kwargs = _parse_cli_args(sys.argv[2:])
         verbose = kwargs.get("verbose") == "true"
         sched = TimeSlottedScheduler(workspace)
+        invalid = sched.invalid_manifest_ids()
+        if invalid:
+            print(f"Error: invalid manifest: {', '.join(invalid)}")
+            sys.exit(1)
         print(sched.get_status_table(verbose=verbose))
 
     # ── continue (auto-detect next chapter, interactive if no args) ──

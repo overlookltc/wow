@@ -87,6 +87,40 @@ def test_run_cycle_exits_nonzero_when_a_manifest_is_corrupt(tmp_path, monkeypatc
     assert "Error" in (captured.out + captured.err)
 
 
+def test_status_exits_nonzero_when_a_manifest_is_corrupt(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
+    llm = ScriptedLLM(INIT)
+    orch = NovelOrchestrator(tmp_path, llm)
+    pid = orch.init_project("cycle error")
+    orch.confirm_project(pid)
+    (tmp_path / pid / "manifest.json").write_text("{bad", encoding="utf-8")
+    monkeypatch.setattr("sys.argv", ["ai-novel", "status"])
+    from ai_novel.cli import main
+    with pytest.raises(SystemExit) as exited:
+        main()
+    assert exited.value.code == 1
+    captured = capsys.readouterr()
+    assert "Error" in (captured.out + captured.err)
+    assert "invalid manifest" in (captured.out + captured.err)
+
+
+def test_status_succeeds_when_manifests_are_valid(tmp_path, monkeypatch, capsys):
+    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
+    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
+    llm = ScriptedLLM(INIT)
+    orch = NovelOrchestrator(tmp_path, llm)
+    pid = orch.init_project("cycle error")
+    orch.confirm_project(pid)
+    monkeypatch.setattr("sys.argv", ["ai-novel", "status"])
+    from ai_novel.cli import main
+    main()
+    captured = capsys.readouterr()
+    assert "T" in captured.out
+    assert "连载中" in captured.out
+    assert "Error" not in captured.out
+
+
 def test_archive_crash_keeps_the_previous_cold_file(tmp_path):
     life = DataLifecycle(tmp_path)
     archive = life.archive_dir / "Timeline_Engine_events_full.json"
