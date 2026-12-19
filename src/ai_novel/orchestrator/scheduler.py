@@ -19,6 +19,7 @@ from filelock import FileLock, Timeout
 from ai_novel.models import ProjectManifest
 from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.orchestrator.scheduler_config import DEFAULT_TIMEZONE, SchedulerConfig
+from ai_novel.utils import safe_join, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -309,6 +310,41 @@ class TimeSlottedScheduler:
 
     # ── project discovery ──────────────────────────────────────────
 
+    def _safe_discovered_dir(self, entry: Path) -> Path | None:
+        """Resolve a workspace entry as a project dir, rejecting symlink escapes."""
+        try:
+            if entry.is_symlink():
+                raise ValueError("symlink project directory is not allowed")
+            return safe_join(self.workspace, entry.name)
+        except ValueError as exc:
+            logger.warning("skipping unsafe project directory %s: %s", entry.name, exc)
+            return None
+
+    def _manifest_matches_project_dir(self, manifest: ProjectManifest, proj_dir: Path) -> bool:
+        """Validate manifest.project_id is a safe segment matching the directory name."""
+        try:
+            validate_path_segment(manifest.project_id, field_name="project_id")
+            resolved = safe_join(self.workspace, manifest.project_id)
+        except ValueError as exc:
+            logger.warning(
+                "skipping project directory %s with invalid manifest.project_id %r: %s",
+                proj_dir.name, manifest.project_id, exc,
+            )
+            return False
+        if manifest.project_id != proj_dir.name:
+            logger.warning(
+                "skipping project directory %s: manifest.project_id %r does not match directory name",
+                proj_dir.name, manifest.project_id,
+            )
+            return False
+        if resolved != proj_dir.resolve():
+            logger.warning(
+                "skipping project directory %s: resolved manifest path escapes project directory",
+                proj_dir.name,
+            )
+            return False
+        return True
+
     def discover_projects(self) -> list[tuple[ProjectManifest, Path]]:
         """Scan workspace for all projects with manifest.json."""
         results: list[tuple[ProjectManifest, Path]] = []
@@ -317,7 +353,10 @@ class TimeSlottedScheduler:
         for d in sorted(self.workspace.iterdir()):
             if not d.is_dir():
                 continue
-            mf = d / "manifest.json"
+            proj_dir = self._safe_discovered_dir(d)
+            if proj_dir is None:
+                continue
+            mf = proj_dir / "manifest.json"
             if not mf.exists():
                 continue
             try:
@@ -325,7 +364,9 @@ class TimeSlottedScheduler:
             except Exception:
                 logger.warning("skipping project with invalid manifest: %s", d.name)
                 continue
-            results.append((manifest, d))
+            if not self._manifest_matches_project_dir(manifest, proj_dir):
+                continue
+            results.append((manifest, proj_dir))
         return results
 
     def invalid_manifest_ids(self) -> list[str]:
@@ -336,7 +377,15 @@ class TimeSlottedScheduler:
         for d in sorted(self.workspace.iterdir()):
             if not d.is_dir():
                 continue
-            mf = d / "manifest.json"
+            if d.is_symlink():
+                logger.warning("skipping unsafe project directory %s", d.name)
+                continue
+            try:
+                proj_dir = safe_join(self.workspace, d.name)
+            except ValueError as exc:
+                logger.warning("skipping unsafe project directory %s: %s", d.name, exc)
+                continue
+            mf = proj_dir / "manifest.json"
             if not mf.exists():
                 continue
             try:
@@ -394,12 +443,30 @@ class TimeSlottedScheduler:
         moment = now or datetime.now(timezone.utc)
         return wall_clock(moment, self.config.timezone).date().isoformat()
 
-    def is_project_daily_complete(self, manifest: ProjectManifest, day: str | None = None) -> bool:
+    def is_project_daily_complete(
+        self,
+        manifest: ProjectManifest,
+        day: str | None = None,
+        proj_dir: Path | None = None,
+    ) -> bool:
         """Check if the project has reached its daily chapter limit."""
         max_ch = manifest.schedule.get("max_chapters_per_day", 1)
-        novel_db = self.workspace / manifest.project_id / "novel.db"
+        if proj_dir is None:
+            try:
+                validate_path_segment(manifest.project_id, field_name="project_id")
+                proj_dir = safe_join(self.workspace, manifest.project_id)
+            except ValueError as exc:
+                raise ValueError(f"invalid project_id {manifest.project_id!r}: {exc}") from exc
+        else:
+            proj_dir = Path(proj_dir)
+            if not self._manifest_matches_project_dir(manifest, proj_dir):
+                raise ValueError(
+                    f"manifest.project_id {manifest.project_id!r} does not match project directory {proj_dir.name!r}"
+                )
+            proj_dir = proj_dir.resolve()
+        novel_db = proj_dir / "novel.db"
         repo = QueueRepository(novel_db)
-        cnt = repo.get_chapters_today(manifest.project_id, day=day or self.local_day())
+        cnt = repo.get_chapters_today(proj_dir.name, day=day or self.local_day())
         return cnt >= max_ch
 
     # ── conflict detection ─────────────────────────────────────────
@@ -503,13 +570,14 @@ class TimeSlottedScheduler:
                     continue
                 if not in_win:
                     continue
-                if self.is_project_daily_complete(manifest, day=day):
+                if self.is_project_daily_complete(manifest, day=day, proj_dir=proj_dir):
                     continue
+                dir_pid = proj_dir.name
                 candidate_repo = QueueRepository(proj_dir / "novel.db")
-                entry = candidate_repo.get(manifest.project_id)
+                entry = candidate_repo.get(dir_pid)
                 if entry is None:
-                    candidate_repo.upsert(manifest.project_id, now)
-                    entry = candidate_repo.get(manifest.project_id)
+                    candidate_repo.upsert(dir_pid, now)
+                    entry = candidate_repo.get(dir_pid)
                 if entry and entry.get("last_run_at"):
                     last_run = datetime.fromisoformat(entry["last_run_at"])
                     if last_run.tzinfo is None:
@@ -530,7 +598,7 @@ class TimeSlottedScheduler:
                 return {"status": "idle", "message": "No project in active window"}
 
             manifest, proj_dir, repo = found
-            pid = manifest.project_id
+            pid = proj_dir.name
 
             # A commit can land before record_run. Count that chapter before
             # generating another one, using the progress already on disk.

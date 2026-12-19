@@ -21,12 +21,6 @@ from ai_novel.user.models import ReadingProgress, User, UserInteraction
 from ai_novel.user.service import UserService
 
 
-@pytest.fixture(autouse=True)
-def _close_db():
-    yield
-    DBManager.close_all()
-
-
 def test_blocking_routes_are_sync():
     for fn in (
         novels.list_novels,

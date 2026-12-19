@@ -4,6 +4,8 @@ import tempfile
 from pathlib import Path
 from unittest.mock import patch
 
+import pytest
+
 from ai_novel.cli import main
 from ai_novel.db.connection import DBManager
 
@@ -121,7 +123,9 @@ def test_cli_interact_vote_and_close(tmp_path, monkeypatch, capsys):
 
 def test_cli_interact_vote_unknown_choice(tmp_path, monkeypatch, capsys):
     _interact_project(tmp_path, monkeypatch)
-    run_cli(["interact", "vote", "u1", "pc_missing", "a"], tmp_path)
+    with pytest.raises(SystemExit) as exited:
+        run_cli(["interact", "vote", "u1", "pc_missing", "a"], tmp_path)
+    assert exited.value.code == 1
     assert "Choice not found" in capsys.readouterr().out
 
 

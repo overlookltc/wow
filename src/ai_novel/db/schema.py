@@ -181,7 +181,11 @@ END;
 import os
 import threading
 
-_cache_lock = threading.Lock()
+# Serializes cache checks and full schema/migration/commit work. It is also
+# used by clear_init_cache(), so a cache clear cannot interleave with an
+# in-flight initialization. DBManager never calls schema init while holding
+# its own lock, so this cannot deadlock with connection management.
+_cache_lock = threading.RLock()
 _initialized_platform: set[tuple[str, int, int]] = set()
 _initialized_project: set[tuple[str, int, int]] = set()
 
@@ -201,19 +205,55 @@ def clear_init_cache() -> None:
         _initialized_project.clear()
 
 
+def _normalize_utc_timestamp(value: object) -> str | None:
+    """Return a UTC ISO-8601 string for naive timestamps, or None to keep as-is."""
+    from datetime import datetime, timezone
+
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    if not text:
+        return None
+    try:
+        dt = datetime.fromisoformat(text)
+    except ValueError:
+        return None
+    if dt.tzinfo is not None:
+        return None  # already timezone-aware: preserve exactly
+    return dt.replace(tzinfo=timezone.utc).isoformat(timespec="milliseconds")
+
+
+def _normalize_naive_timestamps(conn, table_specs) -> None:
+    """Normalize legacy naive timestamp columns to timezone-aware UTC ISO-8601."""
+    for table, pk_cols, ts_col in table_specs:
+        select_cols = ", ".join([*pk_cols, ts_col])
+        rows = conn.execute(
+            f"SELECT {select_cols} FROM {table} WHERE {ts_col} IS NOT NULL"
+        ).fetchall()
+        for row in rows:
+            raw = row[len(pk_cols)]
+            normalized = _normalize_utc_timestamp(raw)
+            if normalized is None:
+                continue
+            where = " AND ".join(f"{col} = ?" for col in pk_cols)
+            pk_values = tuple(row[i] for i in range(len(pk_cols)))
+            conn.execute(
+                f"UPDATE {table} SET {ts_col} = ? WHERE {where}",
+                (normalized, *pk_values),
+            )
+
+
 def init_platform_db(db_path: Path | str) -> None:
-    key = _db_key(db_path)
-    if key is not None:
-        with _cache_lock:
-            if key in _initialized_platform:
-                return
-    conn = DBManager.get(db_path)
-    conn.executescript(PLATFORM_SCHEMA)
-    _migrate_users(conn)
-    conn.commit()
-    new_key = _db_key(db_path)
-    if new_key is not None:
-        with _cache_lock:
+    with _cache_lock:
+        key = _db_key(db_path)
+        if key is not None and key in _initialized_platform:
+            return
+        conn = DBManager.get(db_path)
+        conn.executescript(PLATFORM_SCHEMA)
+        _migrate_users(conn)
+        conn.commit()
+        new_key = _db_key(db_path)
+        if new_key is not None:
             _initialized_platform.add(new_key)
 
 
@@ -224,6 +264,13 @@ def _migrate_users(conn) -> None:
         conn.execute("ALTER TABLE users ADD COLUMN api_token TEXT")
     except sqlite3.OperationalError:
         pass
+    # Drop triggers before data migrations so UPDATEs do not rewrite timestamps
+    # to "now" via the auto-update triggers.
+    conn.executescript("""
+        DROP TRIGGER IF EXISTS trg_users_updated_at;
+        DROP TRIGGER IF EXISTS trg_reading_progress_updated_at;
+        DROP TRIGGER IF EXISTS trg_subscriptions_updated_at;
+    """)
     rows = conn.execute(
         "SELECT user_id FROM users WHERE api_token IS NULL OR api_token = ''"
     ).fetchall()
@@ -232,15 +279,18 @@ def _migrate_users(conn) -> None:
             "UPDATE users SET api_token = ? WHERE user_id = ?",
             (secrets.token_hex(16), row["user_id"] if isinstance(row, sqlite3.Row) else row[0]),
         )
+    _normalize_naive_timestamps(conn, [
+        ("users", ("user_id",), "updated_at"),
+        ("reading_progress", ("user_id", "project_id"), "last_read_at"),
+        ("subscriptions", ("user_id", "project_id"), "updated_at"),
+    ])
     conn.executescript("""
-        DROP TRIGGER IF EXISTS trg_users_updated_at;
         CREATE TRIGGER trg_users_updated_at
         AFTER UPDATE ON users
         BEGIN
             UPDATE users SET updated_at = strftime('%Y-%m-%dT%H:%M:%f+00:00', 'now') WHERE user_id = NEW.user_id;
         END;
 
-        DROP TRIGGER IF EXISTS trg_reading_progress_updated_at;
         CREATE TRIGGER trg_reading_progress_updated_at
         AFTER UPDATE ON reading_progress
         WHEN NEW.last_read_at IS NULL OR NEW.last_read_at = OLD.last_read_at
@@ -249,7 +299,6 @@ def _migrate_users(conn) -> None:
             WHERE user_id = NEW.user_id AND project_id = NEW.project_id;
         END;
 
-        DROP TRIGGER IF EXISTS trg_subscriptions_updated_at;
         CREATE TRIGGER trg_subscriptions_updated_at
         AFTER UPDATE ON subscriptions
         BEGIN
@@ -260,24 +309,23 @@ def _migrate_users(conn) -> None:
 
 
 def init_project_db(db_path: Path | str) -> None:
-    key = _db_key(db_path)
-    if key is not None:
-        with _cache_lock:
-            if key in _initialized_project:
-                return
-    conn = DBManager.get(db_path)
-    conn.executescript(PROJECT_SCHEMA)
-    _migrate_publishing_queue(conn)
-    conn.commit()
-    new_key = _db_key(db_path)
-    if new_key is not None:
-        with _cache_lock:
+    with _cache_lock:
+        key = _db_key(db_path)
+        if key is not None and key in _initialized_project:
+            return
+        conn = DBManager.get(db_path)
+        conn.executescript(PROJECT_SCHEMA)
+        _migrate_publishing_queue(conn)
+        conn.commit()
+        new_key = _db_key(db_path)
+        if new_key is not None:
             _initialized_project.add(new_key)
 
 
 def _migrate_publishing_queue(conn) -> None:
     """Add missing columns to publishing_queue for time-slotted scheduler (safe on existing DBs)."""
     import sqlite3
+    conn.executescript("DROP TRIGGER IF EXISTS trg_publishing_queue_updated_at;")
     migrations = [
         "ALTER TABLE publishing_queue ADD COLUMN last_run_at TIMESTAMP",
         "ALTER TABLE publishing_queue ADD COLUMN last_chapter_seq INTEGER",
@@ -289,8 +337,10 @@ def _migrate_publishing_queue(conn) -> None:
             conn.execute(sql)
         except sqlite3.OperationalError:
             pass  # column already exists
+    _normalize_naive_timestamps(conn, [
+        ("publishing_queue", ("project_id",), "updated_at"),
+    ])
     conn.executescript("""
-        DROP TRIGGER IF EXISTS trg_publishing_queue_updated_at;
         CREATE TRIGGER trg_publishing_queue_updated_at
         AFTER UPDATE ON publishing_queue
         BEGIN

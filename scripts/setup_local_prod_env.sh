@@ -39,6 +39,7 @@ fi
 
 # 3. 创建 .env.prod.local（自动同步 .env 中的凭据）
 if [ -f "$ENV_FILE" ] && grep -q "DEEPSEEK_API_KEY=sk-" "$ENV_FILE" 2>/dev/null; then
+    chmod 600 "$ENV_FILE"
     echo "[SKIP] .env.prod.local 已存在且包含 API Key"
 else
     # Try to load from existing .env
@@ -51,7 +52,14 @@ else
         [ -n "$EXISTING_KEY" ] && echo "[OK] 从 .env 同步 DEEPSEEK_API_KEY"
     fi
 
-    cat > "$ENV_FILE" << EOF
+    # umask 077 makes a newly created file 600 from the start. For an existing
+    # file, tighten permissions before writing so contents are never exposed.
+    (
+        umask 077
+        if [ -e "$ENV_FILE" ]; then
+            chmod 600 "$ENV_FILE"
+        fi
+        cat > "$ENV_FILE" << EOF
 # =============================================================================
 # 本地预生产环境变量
 # workspace、日志、端口均与开发环境独立
@@ -65,6 +73,7 @@ DEEPSEEK_MODEL=${EXISTING_MODEL:-deepseek-flash}
 # Workspace —— 核心隔离点
 AI_NOVEL_WORKSPACE=workspace_prod_test
 EOF
+    )
     chmod 600 "$ENV_FILE"
 
     if [ -n "$EXISTING_KEY" ]; then

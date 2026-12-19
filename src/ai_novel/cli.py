@@ -144,7 +144,7 @@ def _interactive_select_novel(workspace: Path, prompt: str = "选择小说") -> 
               for m, _ in sched.discover_projects()]
     if not novels:
         print("No novels found.")
-        return None
+        sys.exit(1)
     print(f"\n  {prompt}:\n")
     for i, (nid, title, status, ch) in enumerate(novels, 1):
         print(f"  [{i}] {(title or nid)[:50]}")
@@ -171,7 +171,7 @@ def main():
     from ai_novel.orchestrator.app import ProjectAlreadyExists
     try:
         _main()
-    except (LLMNotConfiguredError, InitPhaseError, ProjectAlreadyExists) as e:
+    except (LLMNotConfiguredError, InitPhaseError, ProjectAlreadyExists, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
@@ -275,7 +275,7 @@ def _main():
                         pid = novels[idx - 1].project_id
                     else:
                         print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
-                        return
+                        sys.exit(1)
                 except ValueError:
                     pid = arg
 
@@ -286,7 +286,7 @@ def _main():
                           for m, _ in sched.discover_projects()]
             if not novels_list:
                 print("No novels found.")
-                return
+                sys.exit(1)
             print("\n  选择要配置的小说:\n")
             for i, (nid, title, status, ch) in enumerate(novels_list, 1):
                 print(f"  [{i}] {(title or nid)[:50]}")
@@ -305,6 +305,9 @@ def _main():
             except ValueError:
                 print("Invalid input.")
                 return
+
+        if _resolve_project_dir(workspace, pid) is None:
+            sys.exit(1)
 
         # parse remaining args
         arg_start = 3 if (len(sys.argv) >= 3 and not sys.argv[2].startswith("--")) else 2
@@ -342,6 +345,7 @@ def _main():
         )
         if result.get("status") == "conflict":
             _print_conflict_result(result)
+            sys.exit(1)
         elif result.get("status") == "configured":
             print(f"Project '{pid}' reconfigured.")
             if title is not None:
@@ -352,6 +356,9 @@ def _main():
                 print(f"  max chapters/day: {max_ch}")
         elif result.get("status") == "error":
             print(f"Error: {result.get('message', 'Unknown error')}")
+            sys.exit(1)
+        elif result.get("status") == "locked":
+            print(f"Error: {result.get('message', 'Another cycle is running (locked).')}")
             sys.exit(1)
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
@@ -480,7 +487,7 @@ def _main():
             if manifest.status not in ("serializing", "suspended"):
                 print(f"Error: Project '{pid}' is not serializing.")
                 sys.exit(1)
-            if orch._scheduler.is_project_daily_complete(manifest):
+            if orch._scheduler.is_project_daily_complete(manifest, proj_dir=project_dir):
                 print(f"Project '{pid}' completed daily chapters.")
                 return
             seq = manifest.progress.get("current_chapter", 0) + 1
@@ -519,11 +526,28 @@ def _main():
                 "dir": str(proj_dir),
             })
 
+        force = False
+        positionals: list[str] = []
+        args = sys.argv[2:]
+        i = 0
+        while i < len(args):
+            arg = args[i]
+            if arg == "--force":
+                force = True
+                i += 1
+            elif arg.startswith("--"):
+                i += 1
+                if i < len(args) and not args[i].startswith("--"):
+                    i += 1
+            else:
+                positionals.append(arg)
+                i += 1
+
         pid: str | None = None
-        has_pos_arg = len(sys.argv) >= 3 and not sys.argv[2].startswith("--")
+        has_pos_arg = bool(positionals)
         numeric_out_of_range = False
         if has_pos_arg:
-            arg = sys.argv[2]
+            arg = positionals[0]
             try:
                 idx = int(arg)
             except ValueError:
@@ -607,8 +631,6 @@ def _main():
             logger.debug("size scan failed for %s", proj_dir, exc_info=True)
 
         # confirmation
-        kwargs = _parse_cli_args(sys.argv[3:] if has_pos_arg else sys.argv[2:])
-        force = kwargs.get("force") == "true"
         if not force:
             print(f"\n  ═══ 确认删除: {novel['title']} ═══")
             print(f"  项目文件: {file_count} 文件 (~{total_size // 1024} KB)")
@@ -662,9 +684,15 @@ def _main():
     # ── maintain (manual daily maintenance) ───────────────────────────
     elif cmd == "maintain":
         if len(sys.argv) >= 3 and sys.argv[2] == "--all":
-            print("Running maintenance on all projects...")
-            orch._daily_maintenance()
-            print("Maintenance complete.")
+            lock = _acquire_scheduler_lock(orch)
+            if lock is None:
+                sys.exit(1)
+            try:
+                print("Running maintenance on all projects...")
+                orch._daily_maintenance()
+                print("Maintenance complete.")
+            finally:
+                lock.release()
             return
 
         pid: str | None = None
@@ -678,7 +706,7 @@ def _main():
                     pid = novels[idx - 1].project_id
                 else:
                     print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
-                    return
+                    sys.exit(1)
             except ValueError:
                 pid = arg
 
@@ -688,10 +716,16 @@ def _main():
                 return
 
         if _resolve_project_dir(workspace, pid) is None:
-            return
-        print(f"Running maintenance for: {pid}")
-        orch._daily_maintenance(pid)
-        print("Maintenance complete.")
+            sys.exit(1)
+        lock = _acquire_scheduler_lock(orch)
+        if lock is None:
+            sys.exit(1)
+        try:
+            print(f"Running maintenance for: {pid}")
+            orch._daily_maintenance(pid)
+            print("Maintenance complete.")
+        finally:
+            lock.release()
 
     # ── serve (new: start API server) ─────────────────────────────────
     elif cmd == "serve":
@@ -719,17 +753,17 @@ def _main():
             sys.exit(1)
         project_dir = _resolve_project_dir(workspace, pid)
         if project_dir is None:
-            return
+            sys.exit(1)
         from ai_novel.models import ProjectManifest
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
-            return
+            sys.exit(1)
         try:
             manifest = ProjectManifest.model_validate_json((project_dir / "manifest.json").read_text(encoding="utf-8"))
             if manifest.status not in ("serializing", "suspended"):
                 print(f"Error: Project '{pid}' is not serializing.")
                 sys.exit(1)
-            if orch._scheduler.is_project_daily_complete(manifest):
+            if orch._scheduler.is_project_daily_complete(manifest, proj_dir=project_dir):
                 print(f"Project '{pid}' completed daily chapters.")
                 return
             result = orch.run_chapter_for_project(pid, seq)
@@ -797,7 +831,7 @@ def _main():
             from ai_novel.interact.service import InteractService
             project_dir = _resolve_project_dir(workspace, sys.argv[3])
             if project_dir is None:
-                return
+                sys.exit(1)
             interact = InteractService(project_dir)
             choices = interact.list_plot_choices(sys.argv[3])
             print(json.dumps([c.model_dump(mode="json") for c in choices], indent=2, ensure_ascii=False))
@@ -806,10 +840,14 @@ def _main():
             choice_id = sys.argv[4]
             from ai_novel.interact import index
             choice_pid = index.get_choice_project(choice_id, workspace=workspace)
-            if choice_pid is None or not (workspace / choice_pid).is_dir():
+            if choice_pid is None:
                 print("Error: Choice not found.")
-                return
-            interact = InteractService(workspace / choice_pid)
+                sys.exit(1)
+            project_dir = _resolve_project_dir(workspace, choice_pid)
+            if project_dir is None:
+                print("Error: Choice not found.")
+                sys.exit(1)
+            interact = InteractService(project_dir)
             try:
                 interact.vote_plot_choice(sys.argv[3], choice_id, sys.argv[5])
             except ValueError as e:
@@ -821,10 +859,14 @@ def _main():
             choice_id = sys.argv[3]
             from ai_novel.interact import index
             choice_pid = index.get_choice_project(choice_id, workspace=workspace)
-            if choice_pid is None or not (workspace / choice_pid).is_dir():
+            if choice_pid is None:
                 print("Error: Choice not found.")
                 sys.exit(1)
-            interact = InteractService(workspace / choice_pid)
+            project_dir = _resolve_project_dir(workspace, choice_pid)
+            if project_dir is None:
+                print("Error: Choice not found.")
+                sys.exit(1)
+            interact = InteractService(project_dir)
             try:
                 interact.close_plot_choice(choice_id)
             except ValueError as e:
@@ -835,7 +877,7 @@ def _main():
             from ai_novel.interact.service import InteractService
             project_dir = _resolve_project_dir(workspace, sys.argv[3])
             if project_dir is None:
-                return
+                sys.exit(1)
             interact = InteractService(project_dir)
             polls = interact.list_character_polls(sys.argv[3])
             print(json.dumps([p.model_dump(mode="json") for p in polls], indent=2, ensure_ascii=False))
@@ -843,7 +885,7 @@ def _main():
             from ai_novel.interact.service import InteractService
             project_dir = _resolve_project_dir(workspace, sys.argv[3])
             if project_dir is None:
-                return
+                sys.exit(1)
             interact = InteractService(project_dir)
             ranking = interact.get_heat_ranking(sys.argv[3])
             print(json.dumps({"ranking": ranking}, indent=2, ensure_ascii=False))
@@ -873,13 +915,19 @@ def _main():
             from ai_novel.orchestrator.scheduler import wall_clock
             project_dir = _resolve_project_dir(workspace, pid)
             if project_dir is None:
-                return
-            interact = InteractService(project_dir)
-            week_label = wall_clock(
-                datetime.now(timezone.utc), orch._scheduler.config.timezone
-            ).strftime("%Y-W%W")
-            orch._create_character_poll(project_dir, pid, week_label, interact)
-            print(f"Character poll created for: {pid} ({week_label})")
+                sys.exit(1)
+            lock = _acquire_scheduler_lock(orch)
+            if lock is None:
+                sys.exit(1)
+            try:
+                interact = InteractService(project_dir)
+                week_label = wall_clock(
+                    datetime.now(timezone.utc), orch._scheduler.config.timezone
+                ).strftime("%Y-W%W")
+                orch._create_character_poll(project_dir, pid, week_label, interact)
+                print(f"Character poll created for: {pid} ({week_label})")
+            finally:
+                lock.release()
         else:
             print("Unknown interact command or missing arguments.")
     else:

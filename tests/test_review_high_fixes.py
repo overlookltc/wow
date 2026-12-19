@@ -223,7 +223,9 @@ def test_cli_rejects_project_ids_outside_workspace(tmp_path, monkeypatch, capsys
     monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
     monkeypatch.setattr("sys.argv", ["ai-novel", "interact", "choices", "../outside_proj"])
     from ai_novel.cli import main
-    main()
+    with pytest.raises(SystemExit) as exited:
+        main()
+    assert exited.value.code == 1
     captured = capsys.readouterr()
     assert "invalid" in (captured.out + captured.err).lower() or "Error" in (captured.out + captured.err)
     assert not (outside / "novel.db").exists()
@@ -236,7 +238,9 @@ def test_cli_missing_novel_does_not_create_nested_db(tmp_path, monkeypatch, caps
     monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
     monkeypatch.setattr("sys.argv", ["ai-novel", "interact", "choices", "ghost_novel"])
     from ai_novel.cli import main
-    main()
+    with pytest.raises(SystemExit) as exited:
+        main()
+    assert exited.value.code == 1
     assert not (workspace / "ghost_novel" / "novel.db").exists()
     assert not (workspace / "ghost_novel" / "ghost_novel" / "novel.db").exists()
     assert not (workspace / "ghost_novel" / "platform.db").exists()
