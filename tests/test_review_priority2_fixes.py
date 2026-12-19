@@ -176,8 +176,11 @@ def test_cli_continue_lock_delete_force_and_maintain_index(tmp_path, monkeypatch
     lock = FileLock(str(tmp_path / ".scheduler.lock"))
     with lock:
         monkeypatch.setattr("sys.argv", ["ai-novel", "continue", pid])
-        main()
-    assert "locked" in capsys.readouterr().out.lower()
+        with pytest.raises(SystemExit) as exc:
+            main()
+    assert exc.value.code == 1
+    captured = capsys.readouterr()
+    assert "locked" in (captured.out + captured.err).lower()
 
     # maintain 1 selects first project directly without calling input()
     monkeypatch.setattr("builtins.input", lambda _p="": (_ for _ in ()).throw(AssertionError("should not prompt")))

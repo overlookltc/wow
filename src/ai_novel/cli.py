@@ -369,6 +369,7 @@ def _main():
         status = result.get("status", "unknown")
         if status == "locked":
             print("Another cycle is running (locked).")
+            sys.exit(1)
         elif status == "idle":
             print("No project in active window. Idle.")
         elif status == "daily_done":
@@ -481,7 +482,7 @@ def _main():
         manifest_path = project_dir / "manifest.json"
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
-            return
+            sys.exit(1)
         try:
             manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
             if manifest.status not in ("serializing", "suspended"):

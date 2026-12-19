@@ -1,5 +1,7 @@
 from pathlib import Path
 
+from filelock import FileLock, Timeout
+
 from ai_novel.db.connection import DBManager
 
 PLATFORM_SCHEMA = """
@@ -188,6 +190,25 @@ import threading
 _cache_lock = threading.RLock()
 _initialized_platform: set[tuple[str, int, int]] = set()
 _initialized_project: set[tuple[str, int, int]] = set()
+_INIT_LOCK_TIMEOUT_SECONDS = 30.0
+
+
+def _db_init_lock_path(db_path: Path | str) -> Path:
+    resolved = Path(db_path).resolve()
+    return resolved.with_name(f".{resolved.name}.init.lock")
+
+
+def _acquire_db_init_lock(db_path: Path | str) -> FileLock:
+    """Serialize schema init/migration for one DB path across processes."""
+    lock_path = _db_init_lock_path(db_path)
+    lock = FileLock(str(lock_path))
+    try:
+        lock.acquire(timeout=_INIT_LOCK_TIMEOUT_SECONDS)
+    except Timeout as exc:
+        raise TimeoutError(
+            f"Timed out waiting for database initialization lock: {lock_path}"
+        ) from exc
+    return lock
 
 
 def _db_key(db_path: Path | str) -> tuple[str, int, int] | None:
@@ -248,13 +269,17 @@ def init_platform_db(db_path: Path | str) -> None:
         key = _db_key(db_path)
         if key is not None and key in _initialized_platform:
             return
-        conn = DBManager.get(db_path)
-        conn.executescript(PLATFORM_SCHEMA)
-        _migrate_users(conn)
-        conn.commit()
-        new_key = _db_key(db_path)
-        if new_key is not None:
-            _initialized_platform.add(new_key)
+        init_lock = _acquire_db_init_lock(db_path)
+        try:
+            conn = DBManager.get(db_path)
+            conn.executescript(PLATFORM_SCHEMA)
+            _migrate_users(conn)
+            conn.commit()
+            new_key = _db_key(db_path)
+            if new_key is not None:
+                _initialized_platform.add(new_key)
+        finally:
+            init_lock.release()
 
 
 def _migrate_users(conn) -> None:
@@ -313,13 +338,17 @@ def init_project_db(db_path: Path | str) -> None:
         key = _db_key(db_path)
         if key is not None and key in _initialized_project:
             return
-        conn = DBManager.get(db_path)
-        conn.executescript(PROJECT_SCHEMA)
-        _migrate_publishing_queue(conn)
-        conn.commit()
-        new_key = _db_key(db_path)
-        if new_key is not None:
-            _initialized_project.add(new_key)
+        init_lock = _acquire_db_init_lock(db_path)
+        try:
+            conn = DBManager.get(db_path)
+            conn.executescript(PROJECT_SCHEMA)
+            _migrate_publishing_queue(conn)
+            conn.commit()
+            new_key = _db_key(db_path)
+            if new_key is not None:
+                _initialized_project.add(new_key)
+        finally:
+            init_lock.release()
 
 
 def _migrate_publishing_queue(conn) -> None:

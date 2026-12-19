@@ -308,6 +308,16 @@ class NovelOrchestrator:
             return {"status": "error", "message": str(e)}
         self._scheduler.ensure_config_file()
 
+        # Explicitly supplied invalid values are rejected before waiting on the
+        # scheduler lock, so a running cycle cannot mask them as "locked".
+        if max_chapters_per_day is not None and max_chapters_per_day < 1:
+            return {"status": "error", "message": "max_chapters_per_day must be at least 1"}
+        if preferred_time_window is not None and preferred_time_window != "":
+            try:
+                parse_window(preferred_time_window)
+            except (ValueError, TypeError) as e:
+                return {"status": "error", "message": str(e)}
+
         manifest_path = project_dir / "manifest.json"
         if not manifest_path.exists():
             return {"status": "error", "message": f"Project {project_id} not found"}
