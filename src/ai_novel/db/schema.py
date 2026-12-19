@@ -10,6 +10,7 @@ CREATE TABLE IF NOT EXISTS users (
     nickname TEXT,
     avatar_url TEXT,
     settings_json TEXT DEFAULT '{}',
+    api_token TEXT,
     created_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP,
     updated_at TIMESTAMP DEFAULT CURRENT_TIMESTAMP
 );
@@ -179,7 +180,16 @@ END;
 def init_platform_db(db_path: Path | str) -> None:
     conn = DBManager.get(db_path)
     conn.executescript(PLATFORM_SCHEMA)
+    _migrate_users(conn)
     conn.commit()
+
+
+def _migrate_users(conn) -> None:
+    import sqlite3
+    try:
+        conn.execute("ALTER TABLE users ADD COLUMN api_token TEXT")
+    except sqlite3.OperationalError:
+        pass
 
 
 def init_project_db(db_path: Path | str) -> None:

@@ -1,8 +1,8 @@
 import uuid
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from ai_novel.api.dependencies import get_workspace_root
+from ai_novel.api.dependencies import get_workspace_root, require_user
 from ai_novel.user.store import UserStore
 from ai_novel.user.models import User, ReadingProgress
 from ai_novel.utils import validate_path_segment
@@ -26,7 +26,11 @@ async def create_user():
     user_store = _get_user_store()
     user = User(user_id=f"u_{uuid.uuid4().hex[:8]}")
     user_store.save_user(user)
-    return {"code": 0, "data": {"user_id": user.user_id, "nickname": user.nickname}, "message": "success"}
+    return {
+        "code": 0,
+        "data": {"user_id": user.user_id, "nickname": user.nickname, "api_token": user.api_token},
+        "message": "success",
+    }
 
 
 @router.get("/api/users/{user_id}")
@@ -54,14 +58,17 @@ class ProgressRequest(BaseModel):
 
 
 @router.post("/api/users/{user_id}/progress")
-async def update_progress(user_id: str, req: ProgressRequest):
+async def update_progress(
+    user_id: str,
+    req: ProgressRequest,
+    x_user_token: str | None = Header(default=None, alias="X-User-Token"),
+):
     user_store = _get_user_store()
     try:
         validate_path_segment(req.project_id, field_name="project_id")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if _call_store(user_store.get_user, user_id) is None:
-        raise HTTPException(status_code=404, detail="User not found")
+    require_user(user_id, x_user_token)
     progress = ReadingProgress(
         user_id=user_id,
         project_id=req.project_id,
@@ -74,14 +81,17 @@ async def update_progress(user_id: str, req: ProgressRequest):
 
 
 @router.get("/api/users/{user_id}/progress/{project_id}")
-async def get_progress(user_id: str, project_id: str):
+async def get_progress(
+    user_id: str,
+    project_id: str,
+    x_user_token: str | None = Header(default=None, alias="X-User-Token"),
+):
     user_store = _get_user_store()
     try:
         validate_path_segment(project_id, field_name="project_id")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    if _call_store(user_store.get_user, user_id) is None:
-        raise HTTPException(status_code=404, detail="User not found")
+    require_user(user_id, x_user_token)
     progress = _call_store(user_store.get_progress, user_id, project_id)
     if not progress:
         return {"code": 0, "data": None, "message": "success"}
@@ -98,10 +108,12 @@ async def get_progress(user_id: str, project_id: str):
 
 
 @router.get("/api/users/{user_id}/interactions")
-async def get_interactions(user_id: str):
+async def get_interactions(
+    user_id: str,
+    x_user_token: str | None = Header(default=None, alias="X-User-Token"),
+):
     user_store = _get_user_store()
-    if _call_store(user_store.get_user, user_id) is None:
-        raise HTTPException(status_code=404, detail="User not found")
+    require_user(user_id, x_user_token)
     interactions = _call_store(user_store.list_interactions, user_id)
     return {
         "code": 0,

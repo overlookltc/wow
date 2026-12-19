@@ -167,9 +167,13 @@ class TestChoices:
         choice_id = resp.json()["data"]["choice_id"]
 
         # Vote
+        from ai_novel.user.store import UserStore
+        import os
+        token = UserStore(os.environ["AI_NOVEL_WORKSPACE"]).get_user(prod_user).api_token
         resp = api_client.post(
             f"/api/choices/{choice_id}/vote",
             json={"user_id": prod_user, "option_id": "opt_a"},
+            headers={"X-User-Token": token},
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -191,9 +195,13 @@ class TestPolls:
         resp = api_client.get(f"/api/novels/{prod_project}/polls/current")
         poll_id = resp.json()["data"]["poll_id"]
 
+        from ai_novel.user.store import UserStore
+        import os
+        token = UserStore(os.environ["AI_NOVEL_WORKSPACE"]).get_user(prod_user).api_token
         resp = api_client.post(
             f"/api/polls/{poll_id}/vote",
             json={"user_id": prod_user, "candidate_id": "c1"},
+            headers={"X-User-Token": token},
         )
         assert resp.status_code == 200
         data = resp.json()
@@ -215,6 +223,10 @@ class TestUsers:
         assert resp.json()["data"]["user_id"] == user_id
 
     def test_progress_write_read(self, api_client, prod_project, prod_user):
+        from ai_novel.user.store import UserStore
+        import os
+        token = UserStore(os.environ["AI_NOVEL_WORKSPACE"]).get_user(prod_user).api_token
+        headers = {"X-User-Token": token}
         # Write
         resp = api_client.post(
             f"/api/users/{prod_user}/progress",
@@ -224,12 +236,13 @@ class TestUsers:
                 "chapter_title": "第一章 序",
                 "percent": 80,
             },
+            headers=headers,
         )
         assert resp.status_code == 200
         assert resp.json()["code"] == 0
 
         # Read
-        resp = api_client.get(f"/api/users/{prod_user}/progress/{prod_project}")
+        resp = api_client.get(f"/api/users/{prod_user}/progress/{prod_project}", headers=headers)
         assert resp.status_code == 200
         data = resp.json()
         assert data["code"] == 0
@@ -243,7 +256,10 @@ class TestUsers:
 
 class TestInteractions:
     def test_interactions_empty(self, api_client, prod_user):
-        resp = api_client.get(f"/api/users/{prod_user}/interactions")
+        from ai_novel.user.store import UserStore
+        import os
+        token = UserStore(os.environ["AI_NOVEL_WORKSPACE"]).get_user(prod_user).api_token
+        resp = api_client.get(f"/api/users/{prod_user}/interactions", headers={"X-User-Token": token})
         assert resp.status_code == 200
         assert resp.json()["code"] == 0
         assert isinstance(resp.json()["data"], list)

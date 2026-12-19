@@ -10,6 +10,7 @@ class User(BaseModel):
     avatar: str = ""
     joined_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     settings: dict[str, Any] = Field(default_factory=dict)
+    api_token: str = ""
 
 
 class ReadingProgress(BaseModel):

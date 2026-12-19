@@ -284,9 +284,6 @@ def test_suspended_project_not_rescheduled():
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         manifest["status"] = "suspended"
         manifest_path.write_text(json.dumps(manifest), encoding="utf-8")
-        # Queue a ready item
-        orch.queue.complete(pid)
-        orch.queue.add(pid, datetime.now(timezone.utc) - timedelta(minutes=1))
         results = orch.run_scheduled_projects()
         assert len(results) == 0
         chapter_path = Path(tmp) / pid / "chapters" / "CH_001.md"

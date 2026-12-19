@@ -48,8 +48,12 @@ def wall_clock(now: datetime, tz_name: str | None) -> datetime:
 def _parse_time(value: str) -> float:
     """Parse 'HH:MM' into fractional hours (0-48, supports cross-midnight via offset)."""
     parts = value.strip().split(":")
+    if len(parts) != 2:
+        raise ValueError(f"Invalid window spec: {value}")
     h = int(parts[0])
-    m = int(parts[1]) if len(parts) > 1 else 0
+    m = int(parts[1])
+    if not (0 <= h <= 23 and 0 <= m <= 59):
+        raise ValueError(f"Invalid window spec: {value}")
     return h + m / 60.0
 
 
@@ -527,7 +531,7 @@ class TimeSlottedScheduler:
 
                 repo.record_run(pid, next_chapter, next_at, day=day)
                 manifest.schedule["next_scheduled_at"] = next_at.isoformat()
-                manifest_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+                orch._write_manifest(proj_dir, manifest)
 
                 # 6. daily maintenance (expire choices, weekly polls)
                 self._run_maintenance(orch, proj_dir, pid)

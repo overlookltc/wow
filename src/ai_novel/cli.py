@@ -219,6 +219,8 @@ def _main():
                     return
             except ValueError:
                 pid = arg
+                if _resolve_project_dir(workspace, pid) is None:
+                    sys.exit(1)
             arg_start = 3
 
         if pid is None:
@@ -245,6 +247,9 @@ def _main():
         elif result.get("status") == "confirmed":
             w = window or "None (no window)"
             print(f"Project '{pid}' confirmed — window: {w}, max chapters/day: {max_ch}")
+        elif result.get("status") == "error":
+            print(f"Error: {result.get('message', 'Unknown error')}")
+            sys.exit(1)
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
 
@@ -341,6 +346,9 @@ def _main():
                 print(f"  window: {window if window else 'None (removed)'}")
             if max_ch is not None:
                 print(f"  max chapters/day: {max_ch}")
+        elif result.get("status") == "error":
+            print(f"Error: {result.get('message', 'Unknown error')}")
+            sys.exit(1)
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
 
@@ -377,6 +385,7 @@ def _main():
             )
         elif status == "error":
             print(f"Error: {result.get('message', 'Unknown error')}")
+            sys.exit(1)
         else:
             print(json.dumps(result, indent=2, ensure_ascii=False))
 
@@ -634,8 +643,10 @@ def _main():
             if not pid:
                 return
 
+        if _resolve_project_dir(workspace, pid) is None:
+            return
         print(f"Running maintenance for: {pid}")
-        orch._daily_maintenance()
+        orch._daily_maintenance(pid)
         print("Maintenance complete.")
 
     # ── serve (new: start API server) ─────────────────────────────────

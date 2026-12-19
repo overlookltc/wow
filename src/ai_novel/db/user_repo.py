@@ -1,5 +1,6 @@
 from __future__ import annotations
 import json
+import secrets
 from datetime import datetime, timezone
 from pathlib import Path
 
@@ -45,24 +46,33 @@ class UserRepository:
         created_at_iso = created_at.isoformat() if created_at else _now_iso()
 
         with DBManager.transaction(self.db_path) as conn:
+            token = getattr(user, "api_token", "") or ""
+            if not token:
+                row = conn.execute(
+                    "SELECT api_token FROM users WHERE user_id = ?",
+                    (user.user_id,),
+                ).fetchone()
+                token = (row["api_token"] if row and row["api_token"] else "") or secrets.token_hex(16)
+            user.api_token = token
             conn.execute(
                 """
-                INSERT INTO users (user_id, openid, nickname, avatar_url, settings_json, created_at, updated_at)
-                VALUES (?, ?, ?, ?, ?, ?, ?)
+                INSERT INTO users (user_id, openid, nickname, avatar_url, settings_json, api_token, created_at, updated_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?, ?)
                 ON CONFLICT(user_id) DO UPDATE SET
                     nickname=excluded.nickname,
                     avatar_url=excluded.avatar_url,
                     settings_json=excluded.settings_json,
+                    api_token=excluded.api_token,
                     updated_at=excluded.updated_at
                 """,
-                (user.user_id, openid, user.nickname, avatar_url, settings_json, created_at_iso, _now_iso()),
+                (user.user_id, openid, user.nickname, avatar_url, settings_json, token, created_at_iso, _now_iso()),
             )
 
     def get_user(self, user_id: str):
         from ai_novel.user.models import User
         conn = DBManager.get(self.db_path)
         row = conn.execute(
-            "SELECT user_id, nickname, avatar_url, settings_json, created_at FROM users WHERE user_id = ?",
+            "SELECT user_id, nickname, avatar_url, settings_json, api_token, created_at FROM users WHERE user_id = ?",
             (user_id,),
         ).fetchone()
         if not row:
@@ -75,6 +85,7 @@ class UserRepository:
             avatar=row["avatar_url"] or "",
             joined_at=joined_at,
             settings=settings,
+            api_token=row["api_token"] or "",
         )
 
     def _ensure_user(self, conn, user_id: str) -> None:

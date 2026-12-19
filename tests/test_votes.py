@@ -48,8 +48,17 @@ def test_vote_after_deadline_is_rejected(svc):
 def test_api_vote_after_deadline_returns_400(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
     from ai_novel.api.server import app
-    pc = _choice(InteractService(_project(tmp_path, "api_p")), pid="api_p", deadline_days=-1)
-    resp = TestClient(app).post(f"/api/choices/{pc.choice_id}/vote", json={"user_id": "u1", "option_id": "opt_a"})
+    from ai_novel.user.store import UserStore
+    from tests.conftest import register_users
+    project = _project(tmp_path, "api_p")
+    register_users(project, "u1")
+    pc = _choice(InteractService(project), pid="api_p", deadline_days=-1)
+    token = UserStore(tmp_path).get_user("u1").api_token
+    resp = TestClient(app).post(
+        f"/api/choices/{pc.choice_id}/vote",
+        json={"user_id": "u1", "option_id": "opt_a"},
+        headers={"X-User-Token": token},
+    )
     assert resp.status_code == 400
 
 

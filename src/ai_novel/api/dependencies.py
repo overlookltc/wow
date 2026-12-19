@@ -1,11 +1,14 @@
 import os
+import secrets
 from pathlib import Path
 
 from fastapi import HTTPException
 
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.store import InteractStore
-from ai_novel.utils import safe_join
+from ai_novel.user.models import User
+from ai_novel.user.store import UserStore
+from ai_novel.utils import safe_join, validate_path_segment
 
 
 def get_workspace_root() -> Path:
@@ -38,3 +41,22 @@ def get_interact_service(project_id: str) -> InteractService:
 
 def get_interact_store(project_id: str) -> InteractStore:
     return InteractStore(require_novel(project_id))
+
+
+def require_user(user_id: str, token: str | None) -> User:
+    """Bind a request to the reader who holds this user's token."""
+    try:
+        validate_path_segment(user_id, field_name="user_id")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    try:
+        user = UserStore(get_workspace_root()).get_user(user_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if user is None:
+        raise HTTPException(status_code=404, detail="User not found")
+    stored = user.api_token or ""
+    given = token or ""
+    if not stored or not given or len(stored) != len(given) or not secrets.compare_digest(stored, given):
+        raise HTTPException(status_code=401, detail="Invalid user token")
+    return user

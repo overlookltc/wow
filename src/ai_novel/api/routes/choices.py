@@ -1,8 +1,10 @@
 import logging
-from fastapi import APIRouter, HTTPException
+from datetime import datetime, timezone
+
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from ai_novel.api.dependencies import get_interact_service, get_workspace_root, require_novel
+from ai_novel.api.dependencies import get_interact_service, get_workspace_root, require_novel, require_user
 from ai_novel.interact.index import get_choice_project
 
 logger = logging.getLogger(__name__)
@@ -20,7 +22,8 @@ async def get_current_choice(project_id: str):
     require_novel(project_id)
     interact = get_interact_service(project_id)
     choices = interact.list_plot_choices(project_id)
-    active = [c for c in choices if c.status == "active"]
+    now = datetime.now(timezone.utc)
+    active = [c for c in choices if c.status == "active" and c.deadline >= now]
     if not active:
         return {"code": 0, "data": None, "message": "success"}
     choice = active[-1]
@@ -49,10 +52,15 @@ async def get_current_choice(project_id: str):
 
 
 @router.post("/api/choices/{choice_id}/vote")
-async def vote_choice(choice_id: str, req: VoteRequest):
+async def vote_choice(
+    choice_id: str,
+    req: VoteRequest,
+    x_user_token: str | None = Header(default=None, alias="X-User-Token"),
+):
     project_id = get_choice_project(choice_id)
     if not project_id:
         raise HTTPException(status_code=404, detail="Choice not found")
+    require_user(req.user_id, x_user_token)
     interact = get_interact_service(project_id)
     try:
         choice = interact.vote_plot_choice(req.user_id, choice_id, req.option_id)

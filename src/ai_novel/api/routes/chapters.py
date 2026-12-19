@@ -1,7 +1,7 @@
 from pathlib import Path
 from fastapi import APIRouter, HTTPException
 
-from ai_novel.api.dependencies import get_project_dir_or_400, require_novel
+from ai_novel.api.dependencies import require_novel
 
 router = APIRouter()
 
@@ -17,7 +17,15 @@ def _seq_from_stem(stem: str) -> int | None:
 
 
 def _chapter_dir(project_id: str) -> Path:
-    return get_project_dir_or_400(project_id) / "chapters"
+    return require_novel(project_id) / "chapters"
+
+
+def _word_count(meta: dict, body: str) -> int:
+    try:
+        counted = int(meta.get("word_count", 0))
+    except (TypeError, ValueError):
+        counted = 0
+    return counted or len(body)
 
 
 def _build_chapter_response(md_path: Path, seq: int) -> dict:
@@ -27,7 +35,7 @@ def _build_chapter_response(md_path: Path, seq: int) -> dict:
         "chapter_id": meta.get("chapter_id", md_path.stem),
         "seq": seq,
         "title": meta.get("title", f"第 {seq} 章"),
-        "word_count": int(meta.get("word_count", 0)) or len(body),
+        "word_count": _word_count(meta, body),
         "published_at": meta.get("published_at", ""),
         "body": body,
     }
@@ -56,7 +64,7 @@ def _build_chapter_summary(md_path: Path, seq: int) -> dict:
         "chapter_id": md_path.stem,
         "seq": seq,
         "title": meta.get("title", f"第 {seq} 章"),
-        "word_count": int(meta.get("word_count", 0)) or len(body),
+        "word_count": _word_count(meta, body),
         "published_at": meta.get("published_at", ""),
     }
 
@@ -65,7 +73,7 @@ def _build_chapter_summary(md_path: Path, seq: int) -> dict:
 async def get_latest_chapter(project_id: str):
     chapters_dir = _chapter_dir(project_id)
     if not chapters_dir.exists():
-        raise HTTPException(status_code=404, detail="Novel not found")
+        raise HTTPException(status_code=404, detail="No chapters found")
     md_paths = list(chapters_dir.glob("CH_*.md"))
     if not md_paths:
         raise HTTPException(status_code=404, detail="No chapters found")
@@ -85,7 +93,7 @@ async def get_latest_chapter(project_id: str):
 async def get_chapter(project_id: str, chapter_seq: int):
     chapters_dir = _chapter_dir(project_id)
     if not chapters_dir.exists():
-        raise HTTPException(status_code=404, detail="Novel not found")
+        raise HTTPException(status_code=404, detail="Chapter not found")
     md_path = None
     for p in chapters_dir.glob("CH_*.md"):
         if _seq_from_stem(p.stem) == chapter_seq:

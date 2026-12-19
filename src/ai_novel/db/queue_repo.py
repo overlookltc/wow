@@ -37,7 +37,6 @@ class QueueRepository:
                 VALUES (?, ?, 'pending', ?)
                 ON CONFLICT(project_id) DO UPDATE SET
                     scheduled_at=excluded.scheduled_at,
-                    status='pending',
                     updated_at=excluded.updated_at
                 """,
                 (project_id, scheduled_at.isoformat(), _now_iso()),

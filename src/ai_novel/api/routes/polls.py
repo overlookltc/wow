@@ -1,8 +1,8 @@
 import logging
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from ai_novel.api.dependencies import get_interact_service, get_workspace_root, require_novel
+from ai_novel.api.dependencies import get_interact_service, get_workspace_root, require_novel, require_user
 from ai_novel.interact.index import get_poll_project
 from ai_novel.models import ProjectManifest
 
@@ -74,10 +74,15 @@ async def get_recent_polls(project_id: str):
 
 
 @router.post("/api/polls/{poll_id}/vote")
-async def vote_poll(poll_id: str, req: PollVoteRequest):
+async def vote_poll(
+    poll_id: str,
+    req: PollVoteRequest,
+    x_user_token: str | None = Header(default=None, alias="X-User-Token"),
+):
     project_id = get_poll_project(poll_id)
     if not project_id:
         raise HTTPException(status_code=404, detail="Poll not found")
+    require_user(req.user_id, x_user_token)
     interact = get_interact_service(project_id)
     try:
         poll = interact.vote_character_poll(req.user_id, poll_id, req.candidate_id)

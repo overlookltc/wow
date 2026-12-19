@@ -245,7 +245,14 @@ class TestVoteRoutes:
                 TEST_PROJECT, 1, "第一章", "选什么？", "",
                 [PlotOption(option_id="a", label="A", title="A", description="", hint="")]
             )
-            response = client.post(f"/api/choices/{choice.choice_id}/vote", json={"user_id": "u1", "option_id": "bogus"})
+            created = client.post("/api/users")
+            user_id = created.json()["data"]["user_id"]
+            token = created.json()["data"]["api_token"]
+            response = client.post(
+                f"/api/choices/{choice.choice_id}/vote",
+                json={"user_id": user_id, "option_id": "bogus"},
+                headers={"X-User-Token": token},
+            )
             assert response.status_code == 400
 
             # verify totals unchanged
@@ -264,7 +271,14 @@ class TestVoteRoutes:
                 TEST_PROJECT, "2026-W16", "最喜欢谁？",
                 [CharacterCandidate(candidate_id="c1", name="Alice", role="主角", quote="你好")]
             )
-            response = client.post(f"/api/polls/{poll.poll_id}/vote", json={"user_id": "u1", "candidate_id": "bogus"})
+            created = client.post("/api/users")
+            user_id = created.json()["data"]["user_id"]
+            token = created.json()["data"]["api_token"]
+            response = client.post(
+                f"/api/polls/{poll.poll_id}/vote",
+                json={"user_id": user_id, "candidate_id": "bogus"},
+                headers={"X-User-Token": token},
+            )
             assert response.status_code == 400
 
             poll = svc.get_character_poll(poll.poll_id)

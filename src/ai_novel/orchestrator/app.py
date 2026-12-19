@@ -13,7 +13,7 @@ from ai_novel.memory.commit_guard import CommitGuard
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.factory.chapter_factory import build_chapter_factory
-from ai_novel.orchestrator.scheduler import PublishingQueue, TimeSlottedScheduler
+from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.models import PlotOption, CharacterCandidate
 
@@ -54,7 +54,19 @@ def _low_scores(report: dict[str, Any]) -> list[str]:
     return [f"{k}={v}" for k, v in scores.items() if isinstance(v, (int, float)) and v < 6]
 
 
-def evaluate_attempt(result: dict[str, Any]) -> dict[str, Any]:
+def _scores_below_thresholds(report: dict[str, Any], thresholds: dict[str, Any] | None) -> list[str]:
+    if not thresholds:
+        return []
+    scores = report.get("scores") or {}
+    misses = []
+    for key, value in scores.items():
+        minimum = thresholds.get(f"{key}_min")
+        if isinstance(minimum, (int, float)) and isinstance(value, (int, float)) and value < minimum:
+            misses.append(f"{key}={value}")
+    return misses
+
+
+def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
     """Classify one graph run: passed, or failed with kind + reviewer + reasons."""
     from ai_novel.agents.nodes import character_veto, veto_reason
     audit = result.get("n3_character_audit") or {}
@@ -68,7 +80,8 @@ def evaluate_attempt(result: dict[str, Any]) -> dict[str, Any]:
                 "reasons": ["正文为空"]}
     n8 = result.get("n8_beta_report") or {}
     n9 = result.get("n9_critic_report") or {}
-    if n8.get("verdict") != "Pass":
+    n8_below = _scores_below_thresholds(n8, thresholds)
+    if n8.get("verdict") != "Pass" or n8_below:
         reviewer, report, verdict = "N8", n8, n8.get("verdict")
     elif n9.get("overall_verdict") != "Pass" or len(_low_scores(n9)) >= N9_LOW_SCORE_LIMIT:
         reviewer, report, verdict = "N9", n9, n9.get("overall_verdict")
@@ -96,6 +109,9 @@ def evaluate_attempt(result: dict[str, Any]) -> dict[str, Any]:
     low = _low_scores(report)
     if low:
         reasons.append("低分项: " + ", ".join(low))
+    below = _scores_below_thresholds(report, thresholds)
+    if below:
+        reasons.append("低于阈值: " + ", ".join(below))
     return {"passed": False, "kind": "quality", "reviewer": reviewer,
             "verdict": verdict, "reasons": reasons}
 
@@ -123,7 +139,6 @@ class NovelOrchestrator:
         self.workspace = Path(workspace_root)
         self.workspace.mkdir(parents=True, exist_ok=True)
         self.llm = llm
-        self.queue = PublishingQueue(self.workspace / "queue.json")
         self._scheduler = TimeSlottedScheduler(self.workspace)
 
     def init_project(self, direction: str | EnhancedDirection) -> str:
@@ -166,7 +181,7 @@ class NovelOrchestrator:
             tags=list(genre_data.get("tropes", []))[:5] if genre_data else [],
             created_at=datetime.now(timezone.utc),
         )
-        (project_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+        self._write_manifest(project_dir, manifest)
         return project_id
 
     def confirm_project(
@@ -189,13 +204,18 @@ class NovelOrchestrator:
         """
         project_dir = self.workspace / project_id
         manifest_path = project_dir / "manifest.json"
+        if not manifest_path.exists():
+            return {"status": "error", "message": f"Project {project_id} not found"}
         manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
 
         now = datetime.now(timezone.utc)
 
         # conflict detection
         if preferred_time_window and not force:
-            conflicts = self._scheduler.detect_conflicts(project_id, preferred_time_window)
+            try:
+                conflicts = self._scheduler.detect_conflicts(project_id, preferred_time_window)
+            except ValueError as e:
+                return {"status": "error", "message": str(e)}
             if conflicts:
                 suggestions = self._scheduler.suggest_alternatives()
                 return {
@@ -220,7 +240,7 @@ class NovelOrchestrator:
             "max_chapters_per_day": max_chapters_per_day,
             "next_scheduled_at": (now + timedelta(hours=24)).isoformat(),
         }
-        manifest_path.write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+        self._write_manifest(project_dir, manifest)
 
         return {"status": "confirmed", "project_id": project_id}
 
@@ -264,7 +284,10 @@ class NovelOrchestrator:
 
         # conflict detection
         if new_window and not force:
-            conflicts = self._scheduler.detect_conflicts(project_id, new_window)
+            try:
+                conflicts = self._scheduler.detect_conflicts(project_id, new_window)
+            except ValueError as e:
+                return {"status": "error", "message": str(e)}
             if conflicts:
                 suggestions = self._scheduler.suggest_alternatives()
                 return {
@@ -298,6 +321,8 @@ class NovelOrchestrator:
     def run_chapter_for_project(self, project_id: str, chapter_seq: int) -> dict[str, Any]:
         project_dir = self.workspace / project_id
         manifest = self._load_manifest(project_dir)
+        if manifest.status not in ("serializing", "suspended"):
+            raise ValueError(f"Project '{project_id}' is not serializing.")
         expected = int(manifest.progress.get("current_chapter", 0) or 0) + 1
         if chapter_seq != expected:
             raise ValueError(
@@ -381,7 +406,8 @@ class NovelOrchestrator:
             self._apply_reader_decisions(project_id, chapter_seq, state)
             result = graph.invoke(state, config=config)  # type: ignore[arg-type]
 
-            outcome = evaluate_attempt(result)
+            thresholds = L2Store(project_dir).read_payload("QA_Thresholds")
+            outcome = evaluate_attempt(result, thresholds=thresholds or None)
             if outcome["passed"]:
                 current = self._load_manifest(project_dir)
                 if current.status == "suspended":
@@ -395,12 +421,13 @@ class NovelOrchestrator:
 
         # Circuit breaker: every attempt failed — suspend and record why.
         kinds = {f["kind"] for f in failures}
+        manifest = self._load_manifest(project_dir)
         manifest.status = "suspended"
         manifest.quality_gate["circuit_breaker_triggered_at_chapter"] = chapter_seq
         manifest.quality_gate["last_reject_count"] = len(failures)
         manifest.quality_gate["last_failure_kind"] = kinds.pop() if len(kinds) == 1 else "mixed"
         manifest.quality_gate["failed_attempts"] = failures
-        (project_dir / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+        self._write_manifest(project_dir, manifest)
         return result
 
     def record_manual_chapter(self, project_id: str) -> None:
@@ -512,10 +539,7 @@ class NovelOrchestrator:
                 logger.warning("Chapter %s has no chapter_summary — Character_Graph, Timeline, and L3 event indexing will be skipped", chapter_id)
 
         # L3 semantic indexing (Phase 2)
-        try:
-            l3_builder.index_chapter(chapter_id, prose)
-        except Exception:
-            logger.exception("L3 indexing failed for %s", chapter_id)
+        l3_builder.index_chapter(chapter_id, prose)
 
         # Character_Graph update from chapter summary (Phase 3)
         try:
@@ -831,7 +855,9 @@ status: published
 
 {prose}
 """
-        md_path.write_text(md_content, encoding="utf-8")
+        tmp_md = md_path.with_suffix(".md.tmp")
+        tmp_md.write_text(md_content, encoding="utf-8")
+        os.replace(tmp_md, md_path)
 
         # Update manifest
         manifest.progress["current_chapter"] = seq
@@ -992,9 +1018,10 @@ status: published
             winner_id = "opt_a" if "opt_a" in option_ids else (option_ids[0] if option_ids else None)
         interact.close_plot_choice(choice.choice_id, winner_option_id=winner_id)
 
-    def _daily_maintenance(self) -> None:
+    def _daily_maintenance(self, project_id: str | None = None) -> None:
         """每日维护：截止过期抉择、生成周投票、发送通知。"""
-        for project_dir in self.workspace.iterdir():
+        project_dirs = [self.workspace / project_id] if project_id else list(self.workspace.iterdir())
+        for project_dir in project_dirs:
             if not project_dir.is_dir():
                 continue
             if not (project_dir / "manifest.json").exists():

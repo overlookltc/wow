@@ -36,7 +36,12 @@ class DataLifecycle:
         if archive_path.exists():
             existing = json.loads(archive_path.read_text(encoding="utf-8"))
 
-        existing.extend(to_archive)
+        seen = {json.dumps(entry, sort_keys=True, ensure_ascii=False) for entry in existing}
+        for entry in to_archive:
+            key = json.dumps(entry, sort_keys=True, ensure_ascii=False)
+            if key not in seen:
+                existing.append(entry)
+                seen.add(key)
         archive_path.write_text(json.dumps(existing, ensure_ascii=False), encoding="utf-8")
 
         summary = self._aggregate(to_archive)

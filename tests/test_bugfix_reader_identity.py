@@ -80,13 +80,17 @@ def test_created_user_can_vote_and_save_progress():
     assert created.status_code == 200
     user_id = created.json()["data"]["user_id"]
 
+    token = created.json()["data"]["api_token"]
+    headers = {"X-User-Token": token}
     progress = client.post(
         f"/api/users/{user_id}/progress",
         json={"project_id": "novel_a", "chapter_seq": 3, "chapter_title": "三", "percent": 12},
+        headers=headers,
     )
     vote = client.post(
         f"/api/choices/{choice_id}/vote",
         json={"user_id": user_id, "option_id": "opt_a"},
+        headers=headers,
     )
     assert progress.status_code == 200
     assert vote.status_code == 200
