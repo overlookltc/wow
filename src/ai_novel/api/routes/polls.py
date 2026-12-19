@@ -2,7 +2,7 @@ import logging
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from ai_novel.api.dependencies import get_interact_service, get_workspace_root, require_novel, require_user
+from ai_novel.api.dependencies import get_workspace_root, require_user, resolve_project
 from ai_novel.interact.index import get_poll_project
 from ai_novel.interact.service import InteractService
 from ai_novel.models import ProjectManifest
@@ -19,9 +19,9 @@ class PollVoteRequest(BaseModel):
 
 @router.get("/api/novels/{project_id}/polls/current")
 def get_current_poll(project_id: str):
-    require_novel(project_id)
-    interact = get_interact_service(project_id)
-    polls = interact.list_character_polls(project_id)
+    project_dir, canonical_id = resolve_project(project_id)
+    interact = InteractService(project_dir)
+    polls = interact.list_character_polls(canonical_id)
     active = [p for p in polls if p.status == "active"]
     if not active:
         return {"code": 0, "data": None, "message": "success"}
@@ -50,8 +50,9 @@ def get_current_poll(project_id: str):
 
 @router.get("/api/novels/{project_id}/polls/recent")
 def get_recent_polls(project_id: str):
-    interact = get_interact_service(project_id)
-    polls = interact.list_character_polls(project_id)
+    project_dir, canonical_id = resolve_project(project_id)
+    interact = InteractService(project_dir)
+    polls = interact.list_character_polls(canonical_id)
     closed = [p for p in polls if p.status == "closed"]
     recent = sorted(closed, key=lambda p: p.closed_at or p.created_at, reverse=True)[:3]
     data = []
@@ -80,11 +81,12 @@ def vote_poll(
     req: PollVoteRequest,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
-    project_id = get_poll_project(poll_id, workspace=get_workspace_root())
-    if not project_id:
+    indexed_project_id = get_poll_project(poll_id, workspace=get_workspace_root())
+    if not indexed_project_id:
         raise HTTPException(status_code=404, detail="Poll not found")
     require_user(req.user_id, x_user_token)
-    interact = get_interact_service(project_id)
+    project_dir, canonical_id = resolve_project(indexed_project_id)
+    interact = InteractService(project_dir)
     try:
         poll = interact.vote_character_poll(req.user_id, poll_id, req.candidate_id)
     except ValueError as e:
@@ -97,7 +99,7 @@ def vote_poll(
         status_text = voted_candidate.name if voted_candidate else req.candidate_id
         UserService(get_workspace_root()).upsert_interaction(UserInteraction(
             user_id=req.user_id, interaction_type="character_vote",
-            project_id=project_id, poll_id=poll_id,
+            project_id=canonical_id, poll_id=poll_id,
             candidate_id=req.candidate_id, status=status_text
         ))
     except Exception:
@@ -109,8 +111,9 @@ def vote_poll(
 @router.get("/api/novels/{project_id}/heat-ranking")
 def get_heat_ranking(project_id: str):
     """Aggregate character popularity across all polls (all-time ranking)."""
-    interact = get_interact_service(project_id)
-    polls = interact.list_character_polls(project_id)
+    project_dir, canonical_id = resolve_project(project_id)
+    interact = InteractService(project_dir)
+    polls = interact.list_character_polls(canonical_id)
     if not polls:
         return {"code": 0, "data": {"ranking": []}, "message": "success"}
 
@@ -169,7 +172,9 @@ def get_battle_ranking():
     all_chars: list[dict] = []
 
     for d in sorted(workspace.iterdir()):
-        if not d.is_dir() or not (d / "manifest.json").exists():
+        if d.is_symlink() or not d.is_dir() or not (d / "manifest.json").exists():
+            continue
+        if (d / "manifest.json").is_symlink():
             continue
         if not (d / "novel.db").exists():
             continue

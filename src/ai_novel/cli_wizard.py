@@ -19,26 +19,30 @@ def _invoke(llm: LLMType, prompt: str) -> str:
 
 
 def _extract_json(raw: str) -> dict | list | None:
-    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw or "")
-    candidate = m.group(1).strip() if m else (raw or "").strip()
-    if not candidate:
+    text = raw if isinstance(raw, str) else ""
+    if not text:
         return None
-    if not (candidate.startswith("{") or candidate.startswith("[")):
-        obj_start, arr_start = candidate.find("{"), candidate.find("[")
-        starts = [idx for idx in (obj_start, arr_start) if idx >= 0]
-        if not starts:
+
+    candidates: list[str] = []
+    for match in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", text):
+        block = match.group(1).strip()
+        if block:
+            candidates.append(block)
+    candidates.append(text)
+
+    decoder = json.JSONDecoder()
+    for candidate in candidates:
+        for index, char in enumerate(candidate):
+            if char not in "{[":
+                continue
+            try:
+                data, _end = decoder.raw_decode(candidate, index)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(data, (dict, list)):
+                return data
             return None
-        start = min(starts)
-        end_char = "}" if candidate[start] == "{" else "]"
-        end = candidate.rfind(end_char)
-        if end <= start:
-            return None
-        candidate = candidate[start : end + 1]
-    try:
-        data = json.loads(candidate)
-    except json.JSONDecodeError:
-        return None
-    return data if isinstance(data, (dict, list)) else None
+    return None
 
 
 class InitWizard:

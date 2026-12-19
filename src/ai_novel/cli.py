@@ -78,18 +78,23 @@ def _build_llm():
     return LangChainLLM(chat)
 
 
-def _resolve_project_dir(workspace: Path, project_id: str) -> Path | None:
-    from ai_novel.utils import safe_join
+def _resolve_project_location(workspace: Path, project_id: str) -> tuple[Path, str] | None:
+    from ai_novel.utils import resolve_project_location
 
     try:
-        project_dir = safe_join(workspace, project_id)
+        located = resolve_project_location(workspace, project_id)
     except ValueError as e:
         print(f"Error: {e}", file=sys.stderr)
         return None
-    if not (project_dir / "manifest.json").is_file():
+    if located is None:
         print(f"Error: Project '{project_id}' not found.")
         return None
-    return project_dir
+    return located
+
+
+def _resolve_project_dir(workspace: Path, project_id: str) -> Path | None:
+    located = _resolve_project_location(workspace, project_id)
+    return located[0] if located else None
 
 
 def _acquire_scheduler_lock(orch: NovelOrchestrator):
@@ -830,11 +835,12 @@ def _main():
         sub = sys.argv[2]
         if sub == "choices" and len(sys.argv) >= 4:
             from ai_novel.interact.service import InteractService
-            project_dir = _resolve_project_dir(workspace, sys.argv[3])
-            if project_dir is None:
+            located = _resolve_project_location(workspace, sys.argv[3])
+            if located is None:
                 sys.exit(1)
+            project_dir, canonical_id = located
             interact = InteractService(project_dir)
-            choices = interact.list_plot_choices(sys.argv[3])
+            choices = interact.list_plot_choices(canonical_id)
             print(json.dumps([c.model_dump(mode="json") for c in choices], indent=2, ensure_ascii=False))
         elif sub == "vote" and len(sys.argv) >= 6:
             from ai_novel.interact.service import InteractService
@@ -876,19 +882,21 @@ def _main():
             print("Choice closed.")
         elif sub == "polls" and len(sys.argv) >= 4:
             from ai_novel.interact.service import InteractService
-            project_dir = _resolve_project_dir(workspace, sys.argv[3])
-            if project_dir is None:
+            located = _resolve_project_location(workspace, sys.argv[3])
+            if located is None:
                 sys.exit(1)
+            project_dir, canonical_id = located
             interact = InteractService(project_dir)
-            polls = interact.list_character_polls(sys.argv[3])
+            polls = interact.list_character_polls(canonical_id)
             print(json.dumps([p.model_dump(mode="json") for p in polls], indent=2, ensure_ascii=False))
         elif sub == "heat" and len(sys.argv) >= 4:
             from ai_novel.interact.service import InteractService
-            project_dir = _resolve_project_dir(workspace, sys.argv[3])
-            if project_dir is None:
+            located = _resolve_project_location(workspace, sys.argv[3])
+            if located is None:
                 sys.exit(1)
+            project_dir, canonical_id = located
             interact = InteractService(project_dir)
-            ranking = interact.get_heat_ranking(sys.argv[3])
+            ranking = interact.get_heat_ranking(canonical_id)
             print(json.dumps({"ranking": ranking}, indent=2, ensure_ascii=False))
         elif sub == "poll" and len(sys.argv) > 3 and sys.argv[3] == "create":
             from ai_novel.interact.service import InteractService
@@ -914,9 +922,10 @@ def _main():
 
             from datetime import datetime, timezone
             from ai_novel.orchestrator.scheduler import wall_clock
-            project_dir = _resolve_project_dir(workspace, pid)
-            if project_dir is None:
+            located = _resolve_project_location(workspace, pid)
+            if located is None:
                 sys.exit(1)
+            project_dir, canonical_id = located
             lock = _acquire_scheduler_lock(orch)
             if lock is None:
                 sys.exit(1)
@@ -925,8 +934,8 @@ def _main():
                 week_label = wall_clock(
                     datetime.now(timezone.utc), orch._scheduler.config.timezone
                 ).strftime("%Y-W%W")
-                orch._create_character_poll(project_dir, pid, week_label, interact)
-                print(f"Character poll created for: {pid} ({week_label})")
+                orch._create_character_poll(project_dir, canonical_id, week_label, interact)
+                print(f"Character poll created for: {canonical_id} ({week_label})")
             finally:
                 lock.release()
         else:

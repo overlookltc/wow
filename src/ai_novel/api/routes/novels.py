@@ -1,7 +1,7 @@
 import logging
 from fastapi import APIRouter, HTTPException
 
-from ai_novel.api.dependencies import get_project_dir_or_400, get_workspace_root
+from ai_novel.api.dependencies import get_workspace_root, resolve_project
 from ai_novel.models import ProjectManifest
 
 logger = logging.getLogger(__name__)
@@ -17,10 +17,10 @@ def list_novels():
     if not workspace.exists():
         return {"code": 0, "data": {"novels": novels}, "message": "success"}
     for d in sorted(workspace.iterdir()):
-        if not d.is_dir():
+        if d.is_symlink() or not d.is_dir():
             continue
         mf = d / "manifest.json"
-        if not mf.exists():
+        if mf.is_symlink() or not mf.exists():
             continue
         try:
             manifest = ProjectManifest.model_validate_json(mf.read_text(encoding="utf-8"))
@@ -44,7 +44,7 @@ def list_novels():
 
 @router.get("/api/novels/{project_id}/profile")
 def get_novel_profile(project_id: str):
-    project_dir = get_project_dir_or_400(project_id)
+    project_dir, _canonical_id = resolve_project(project_id)
     manifest_path = project_dir / "manifest.json"
     if not manifest_path.exists():
         raise HTTPException(status_code=404, detail="Novel not found")

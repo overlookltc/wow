@@ -26,6 +26,83 @@ def safe_join(root: Path, *segments: str) -> Path:
     return resolved_path
 
 
+def read_manifest_project_id(project_dir: Path) -> str | None:
+    """Read a safe manifest.project_id without ever following symlinks.
+
+    Returns None when the manifest is missing, a symlink, unparseable, not a
+    JSON object, or carries an unsafe project_id.
+    """
+    manifest_path = Path(project_dir) / "manifest.json"
+    if manifest_path.is_symlink() or not manifest_path.is_file():
+        return None
+    try:
+        data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return None
+    if not isinstance(data, dict):
+        return None
+    project_id = data.get("project_id")
+    if not isinstance(project_id, str):
+        return None
+    try:
+        validate_path_segment(project_id, field_name="project_id")
+    except ValueError:
+        return None
+    return project_id
+
+
+def iter_safe_project_dirs(workspace: Path) -> list[Path]:
+    """Return valid project directories under workspace without following symlinks."""
+    workspace = Path(workspace)
+    if workspace.is_symlink() or not workspace.is_dir():
+        return []
+    try:
+        entries = sorted(workspace.iterdir(), key=lambda path: path.name)
+    except OSError:
+        return []
+    project_dirs: list[Path] = []
+    for entry in entries:
+        try:
+            if entry.is_symlink() or not entry.is_dir():
+                continue
+            project_dir = safe_join(workspace, entry.name)
+            manifest_path = project_dir / "manifest.json"
+            if manifest_path.is_symlink() or not manifest_path.is_file():
+                continue
+        except (OSError, ValueError):
+            continue
+        project_dirs.append(project_dir)
+    return project_dirs
+
+
+def resolve_project_location(workspace: Path, project_id: str) -> tuple[Path, str] | None:
+    """Locate a project directory by directory name or canonical manifest id.
+
+    Directory names are preferred for filesystem lookup. If no such directory
+    exists, safely scan workspace project directories (no symlinks) and match
+    the parseable manifest's project_id. Returns (project_dir, canonical_id),
+    where canonical_id is manifest.project_id when valid, otherwise the
+    requested directory name. Raises ValueError for unsafe/traversal ids.
+    """
+    workspace = Path(workspace)
+    validate_path_segment(project_id, field_name="project_id")
+
+    direct_raw = workspace / project_id
+    if direct_raw.is_symlink():
+        raise ValueError(f"symlink project directory is not allowed: {project_id}")
+    direct = safe_join(workspace, project_id)
+    manifest_path = direct / "manifest.json"
+    if direct.is_dir() and manifest_path.is_file() and not manifest_path.is_symlink():
+        canonical = read_manifest_project_id(direct) or project_id
+        return direct, canonical
+
+    for project_dir in iter_safe_project_dirs(workspace):
+        manifest_id = read_manifest_project_id(project_dir)
+        if manifest_id == project_id:
+            return project_dir, manifest_id
+    return None
+
+
 def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Parse Markdown frontmatter. Returns (metadata_dict, body_text)."""
     if not text.startswith("---"):

@@ -17,7 +17,7 @@ from ai_novel.factory.chapter_factory import N9_LOW_SCORE_LIMIT, build_chapter_f
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler, parse_window
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.models import PlotOption, CharacterCandidate
-from ai_novel.utils import atomic_write_json, safe_join
+from ai_novel.utils import atomic_write_json, resolve_project_location, safe_join
 
 
 class ProjectAlreadyExists(Exception):
@@ -1089,8 +1089,17 @@ status: published
         from ai_novel.db.connection import DBManager
         platform_db = self.workspace / "platform.db"
         weighted: dict[str, float] = {}
+        canonical_id = choice.project_id
+        alias_ids: list[str] = []
         try:
-            project_dir = self._project_dir(choice.project_id)
+            located = resolve_project_location(self.workspace, choice.project_id)
+            if located is None:
+                raise ValueError(f"project {choice.project_id!r} not found")
+            project_dir, canonical_id = located
+            if project_dir.name != canonical_id:
+                alias_ids.append(project_dir.name)
+            if choice.project_id != canonical_id and choice.project_id not in alias_ids:
+                alias_ids.append(choice.project_id)
             published = int(self._load_manifest(project_dir).progress.get("current_chapter", 0) or 0)
         except Exception:
             logger.warning(
@@ -1099,18 +1108,34 @@ status: published
                 exc_info=True,
             )
             published = 0
+            canonical_id = choice.project_id
+            alias_ids = []
         try:
             conn = DBManager.get(platform_db)
-            rows = conn.execute(
-                """
+            query = """
                 SELECT v.option_id, COALESCE(p.chapter_seq, 0) AS chapter_seq
                 FROM plot_votes v
                 LEFT JOIN reading_progress p
                   ON p.user_id = v.user_id AND p.project_id = ?
                 WHERE v.choice_id = ?
-                """,
-                (choice.project_id, choice.choice_id),
-            ).fetchall()
+                """
+
+            def has_progress(rows: list[Any]) -> bool:
+                for candidate_row in rows:
+                    try:
+                        if int(candidate_row["chapter_seq"] or 0) > 0:
+                            return True
+                    except (TypeError, ValueError):
+                        continue
+                return False
+
+            rows = conn.execute(query, (canonical_id, choice.choice_id)).fetchall()
+            if not has_progress(rows):
+                for alias_id in alias_ids:
+                    alias_rows = conn.execute(query, (alias_id, choice.choice_id)).fetchall()
+                    if has_progress(alias_rows):
+                        rows = alias_rows
+                        break
             for row in rows:
                 try:
                     chapter_seq = int(row["chapter_seq"] or 0)

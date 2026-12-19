@@ -88,14 +88,22 @@ class L2Store:
                 char_set = set(characters)
                 matched = [
                     n for n in nodes
-                    if n.get("char_id") in char_set or n.get("name") in char_set
+                    if isinstance(n, dict)
+                    and (n.get("char_id") in char_set or n.get("name") in char_set)
                 ]
                 if matched:
-                    matched_ids = {n["char_id"] for n in matched}
+                    matched_ids = {
+                        cid for n in matched
+                        if isinstance((cid := n.get("char_id")), str) and cid
+                    }
                     payload["nodes"] = matched
+                    edges = payload.get("edges", [])
+                    if not isinstance(edges, list):
+                        edges = []
                     payload["edges"] = [
-                        e for e in payload.get("edges", [])
-                        if e.get("from_id") in matched_ids or e.get("to_id") in matched_ids
+                        e for e in edges
+                        if isinstance(e, dict)
+                        and (e.get("from_id") in matched_ids or e.get("to_id") in matched_ids)
                     ]
         return payload
 

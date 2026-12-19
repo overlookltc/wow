@@ -4,8 +4,9 @@ from datetime import datetime, timezone
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
-from ai_novel.api.dependencies import get_interact_service, get_workspace_root, require_novel, require_user
+from ai_novel.api.dependencies import get_workspace_root, require_user, resolve_project
 from ai_novel.interact.index import get_choice_project
+from ai_novel.interact.service import InteractService
 
 logger = logging.getLogger(__name__)
 
@@ -19,9 +20,9 @@ class VoteRequest(BaseModel):
 
 @router.get("/api/novels/{project_id}/choices/current")
 def get_current_choice(project_id: str):
-    require_novel(project_id)
-    interact = get_interact_service(project_id)
-    choices = interact.list_plot_choices(project_id)
+    project_dir, canonical_id = resolve_project(project_id)
+    interact = InteractService(project_dir)
+    choices = interact.list_plot_choices(canonical_id)
     now = datetime.now(timezone.utc)
     active = []
     for c in choices:
@@ -65,11 +66,12 @@ def vote_choice(
     req: VoteRequest,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
-    project_id = get_choice_project(choice_id, workspace=get_workspace_root())
-    if not project_id:
+    indexed_project_id = get_choice_project(choice_id, workspace=get_workspace_root())
+    if not indexed_project_id:
         raise HTTPException(status_code=404, detail="Choice not found")
     require_user(req.user_id, x_user_token)
-    interact = get_interact_service(project_id)
+    project_dir, canonical_id = resolve_project(indexed_project_id)
+    interact = InteractService(project_dir)
     try:
         choice = interact.vote_plot_choice(req.user_id, choice_id, req.option_id)
     except ValueError as e:
@@ -82,7 +84,7 @@ def vote_choice(
         status_text = voted_option.title if voted_option else req.option_id
         UserService(get_workspace_root()).upsert_interaction(UserInteraction(
             user_id=req.user_id, interaction_type="plot_choice",
-            project_id=project_id, chapter_seq=choice.chapter_seq,
+            project_id=canonical_id, chapter_seq=choice.chapter_seq,
             choice_id=choice_id, status=status_text
         ))
     except Exception:
@@ -94,8 +96,9 @@ def vote_choice(
 @router.get("/api/novels/{project_id}/choices/resolved")
 def get_last_resolved_choice(project_id: str):
     """Return the most recent resolved (finished) plot choice result."""
-    interact = get_interact_service(project_id)
-    choices = interact.list_plot_choices(project_id)
+    project_dir, canonical_id = resolve_project(project_id)
+    interact = InteractService(project_dir)
+    choices = interact.list_plot_choices(canonical_id)
     resolved = [c for c in choices if c.status == "resolved"]
     if not resolved:
         return {"code": 0, "data": None, "message": "success"}

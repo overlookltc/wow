@@ -18,6 +18,48 @@ class InitPhaseError(RuntimeError):
     """A core init step produced unusable output; the project must not be created."""
 
 
+def _format_enhanced_preferences(direction: EnhancedDirection) -> str:
+    """Render every non-empty EnhancedDirection field for the proposal."""
+    rows: list[str] = []
+
+    def add(label: str, value: Any) -> None:
+        if value is None:
+            return
+        if isinstance(value, str):
+            value = value.strip()
+            if not value:
+                return
+        elif isinstance(value, (list, dict)):
+            if not value:
+                return
+            value = json.dumps(value, ensure_ascii=False, indent=2)
+        rows.append(f"- {label}: {value}")
+
+    add("故事核心", direction.story_seed)
+    add("一级类型", direction.genre)
+    add("子类型", direction.sub_genre)
+    add("基调", direction.tone)
+    add("POV", direction.pov)
+    add("叙事结构", direction.structure_mode)
+    add("世界类型", direction.setting_type)
+    add("科技/魔法水平", direction.tech_level)
+    add("氛围", direction.atmosphere)
+    add("核心场景", direction.location_hints)
+    add("计划卷数", direction.volume_count)
+    add("每卷章数", direction.chapters_per_volume)
+    add("结局类型", direction.ending_type)
+    add("主角概念", direction.protagonist_concept)
+    add("主角核心缺陷", direction.protagonist_flaw)
+    add("对手/反派概念", direction.antagonist_concept)
+    add("核心配角数量", direction.supporting_count)
+    add("核心关系类型", direction.core_relationship)
+    add("角色建议", direction.character_suggestions)
+
+    if not rows:
+        return ""
+    return "\n\n## 创作偏好\n" + "\n".join(rows)
+
+
 def _parse_core_output(raw: str, step: str) -> dict[str, Any]:
     """Parse a core init step's JSON. Unparseable output aborts initialization
     instead of silently creating a project built on empty defaults."""
@@ -190,7 +232,11 @@ class InitPhaseRunner:
         payload = cg.to_payload()
         self._write_l2_payload("Character_Graph", payload)
 
-    def generate_proposal(self, direction: str) -> str:
+    def generate_proposal(
+        self,
+        direction: str,
+        preferences: EnhancedDirection | None = None,
+    ) -> str:
         genre = self.l2.read_payload("Genre_Engine")
         world = self.l2.read_payload("World_Codex")
         story = self.l2.read_payload("Story_Graph")
@@ -205,10 +251,11 @@ class InitPhaseRunner:
             volume_structure = []
         first_volume = volume_structure[0] if volume_structure else {"chapters": 10, "summary": "待定"}
 
+        preferences_block = _format_enhanced_preferences(preferences) if preferences else ""
         proposal = f"""# 《创作方案确认书》
 
 ## 创作方向
-{direction}
+{direction}{preferences_block}
 
 ## 书名建议（3 个候选）
 - {title_candidates[0]}
@@ -239,6 +286,7 @@ class InitPhaseRunner:
         return str(path)
 
     def run(self, direction: str | EnhancedDirection) -> str:
+        preferences = direction if isinstance(direction, EnhancedDirection) else None
         direction_str = direction.to_direction_string() if isinstance(direction, EnhancedDirection) else direction
         self.l2.init_defaults(self.project_dir.name)
         genre = self.run_genre_specialist(direction)
@@ -263,6 +311,8 @@ class InitPhaseRunner:
         except Exception:
             logger.warning("Tension_Architecture init failed", exc_info=True)
 
+        if preferences is not None:
+            return self.generate_proposal(direction_str, preferences=preferences)
         return self.generate_proposal(direction_str)
 
     def _init_voice_fingerprints(self, psycho: dict[str, Any]) -> None:

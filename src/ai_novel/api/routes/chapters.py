@@ -51,9 +51,17 @@ def list_chapters(project_id: str):
             chapters_dir.glob("CH_*.md"),
             key=lambda path: (_seq_from_stem(path.stem) is None, _seq_from_stem(path.stem) or 0),
         )
+    next_fallback_seq = max(
+        (seq for path in paths if (seq := _seq_from_stem(path.stem)) is not None),
+        default=0,
+    )
     for md_path in paths:
         parsed_seq = _seq_from_stem(md_path.stem)
-        seq = parsed_seq if parsed_seq is not None else (len(chapters) + 1)
+        if parsed_seq is None:
+            next_fallback_seq += 1
+            seq = next_fallback_seq
+        else:
+            seq = parsed_seq
         chapters.append(_build_chapter_summary(md_path, seq))
     return {"code": 0, "data": {"chapters": chapters}, "message": "success"}
 

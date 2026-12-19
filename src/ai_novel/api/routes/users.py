@@ -7,7 +7,7 @@ from pydantic import BaseModel, Field
 from ai_novel.api.dependencies import get_workspace_root, require_user
 from ai_novel.user.store import UserStore
 from ai_novel.user.models import User, ReadingProgress
-from ai_novel.utils import validate_path_segment
+from ai_novel.utils import resolve_project_location, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -70,11 +70,14 @@ def update_progress(
     user_store = _get_user_store()
     try:
         validate_path_segment(req.project_id, field_name="project_id")
+        located = resolve_project_location(get_workspace_root(), req.project_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     require_user(user_id, x_user_token)
-    manifest_path = get_workspace_root() / req.project_id / "manifest.json"
-    if manifest_path.is_file():
+    project_dir = located[0] if located is not None else None
+    canonical_id = located[1] if located is not None else req.project_id
+    manifest_path = (project_dir / "manifest.json") if project_dir is not None else None
+    if manifest_path is not None and manifest_path.is_file() and not manifest_path.is_symlink():
         try:
             manifest_data = json.loads(manifest_path.read_text(encoding="utf-8"))
         except Exception:
@@ -97,9 +100,17 @@ def update_progress(
                 status_code=400,
                 detail=f"chapter_seq {req.chapter_seq} exceeds published chapters ({current_chapter})",
             )
+        manifest_pid = manifest_data.get("project_id")
+        if isinstance(manifest_pid, str) and manifest_pid:
+            try:
+                validate_path_segment(manifest_pid, field_name="project_id")
+            except ValueError:
+                pass
+            else:
+                canonical_id = manifest_pid
     progress = ReadingProgress(
         user_id=user_id,
-        project_id=req.project_id,
+        project_id=canonical_id,
         current_chapter_seq=req.chapter_seq,
         current_chapter_title=req.chapter_title,
         percent=req.percent,
@@ -117,10 +128,14 @@ def get_progress(
     user_store = _get_user_store()
     try:
         validate_path_segment(project_id, field_name="project_id")
+        located = resolve_project_location(get_workspace_root(), project_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     require_user(user_id, x_user_token)
-    progress = _call_store(user_store.get_progress, user_id, project_id)
+    canonical_id = located[1] if located is not None else project_id
+    progress = _call_store(user_store.get_progress, user_id, canonical_id)
+    if progress is None and canonical_id != project_id:
+        progress = _call_store(user_store.get_progress, user_id, project_id)
     if not progress:
         return {"code": 0, "data": None, "message": "success"}
     return {

@@ -19,9 +19,11 @@ class _FakeSentenceTransformer:
 
     _dim = 64
 
-    def encode(self, texts: list[str], normalize_embeddings: bool = True) -> np.ndarray:
-        rows = np.zeros((len(texts), self._dim), dtype=np.float32)
-        for i, text in enumerate(texts):
+    def encode(self, texts: str | list[str], normalize_embeddings: bool = True) -> np.ndarray:
+        single = isinstance(texts, str)
+        items = [texts] if single else list(texts)
+        rows = np.zeros((len(items), self._dim), dtype=np.float32)
+        for i, text in enumerate(items):
             for ch in str(text):
                 bucket = int.from_bytes(hashlib.blake2b(ch.encode("utf-8"), digest_size=2).digest(), "little") % self._dim
                 rows[i, bucket] += 1.0
@@ -29,7 +31,7 @@ class _FakeSentenceTransformer:
                 norm = float(np.linalg.norm(rows[i]))
                 if norm > 0:
                     rows[i] /= norm
-        return rows
+        return rows[0] if single else rows
 
     def get_embedding_dimension(self) -> int:
         return self._dim

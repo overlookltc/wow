@@ -2,7 +2,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 import json
 
-from ai_novel.api.dependencies import get_project_dir_or_400, get_workspace_root
+from ai_novel.api.dependencies import get_workspace_root, resolve_project
 from ai_novel.interact.store import InteractStore
 
 logger = logging.getLogger(__name__)
@@ -12,7 +12,7 @@ router = APIRouter()
 
 @router.get("/api/novels/{project_id}/stats")
 def get_stats(project_id: str):
-    project_dir = get_project_dir_or_400(project_id)
+    project_dir, canonical_id = resolve_project(project_id)
     manifest_path = project_dir / "manifest.json"
     if not manifest_path.exists():
         raise HTTPException(status_code=404, detail="Novel not found")
@@ -32,8 +32,8 @@ def get_stats(project_id: str):
     total_words = progress.get("total_published_words", 0)
 
     store = InteractStore(project_dir)
-    plot_choices = store.list_plot_choices(project_id)
-    polls = store.list_character_polls(project_id)
+    plot_choices = store.list_plot_choices(canonical_id)
+    polls = store.list_character_polls(canonical_id)
 
     total_interactions = len(plot_choices) + len(polls)
     total_votes = sum(pc.total_votes for pc in plot_choices) + sum(p.total_votes for p in polls)
@@ -47,7 +47,7 @@ def get_stats(project_id: str):
             conn = DBManager.get(platform_db)
             row = conn.execute(
                 "SELECT COUNT(DISTINCT user_id) FROM reading_progress WHERE project_id = ?",
-                (project_id,),
+                (canonical_id,),
             ).fetchone()
             total_readers = row[0] if row else 0
     except Exception:

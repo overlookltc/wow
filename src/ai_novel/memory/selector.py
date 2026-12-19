@@ -51,17 +51,43 @@ def _flatten_task_terms(value: Any) -> list[str]:
     return []
 
 
+def _collect_character_tokens(value: Any) -> list[str]:
+    """Extract character names/ids from normal and malformed asset structures."""
+    tokens: list[str] = []
+
+    def visit(item: Any) -> None:
+        if isinstance(item, str):
+            text = item.strip()
+            if text:
+                tokens.append(text)
+        elif isinstance(item, dict):
+            known_keys = ("char_id", "character_id", "name", "character", "id")
+            found_known = False
+            for key in known_keys:
+                if key in item:
+                    found_known = True
+                    visit(item[key])
+            if not found_known:
+                for key, nested in item.items():
+                    if isinstance(key, str) and key.strip():
+                        visit(key)
+                    visit(nested)
+        elif isinstance(item, (list, tuple, set)):
+            for nested in item:
+                visit(nested)
+
+    visit(value)
+    return tokens
+
+
 def _extract_active_characters(task_input: dict[str, Any]) -> list[str]:
     characters: list[str] = []
-    n4 = task_input.get("n4_decision", {})
-    if isinstance(n4, dict):
-        pass
     bs = task_input.get("beat_sheet", {})
     if isinstance(bs, dict):
         assets = bs.get("character_assets_used", [])
-        if isinstance(assets, list):
-            characters.extend(assets)
-    return list(set(characters))
+        characters.extend(_collect_character_tokens(assets))
+    # Preserve deterministic order while dropping duplicates.
+    return list(dict.fromkeys(characters))
 
 
 class L0Selector:
@@ -105,4 +131,29 @@ class L0Selector:
         if not query:
             return []
 
-        return self.l3b.search(query, top_k=10)
+        hits = self.l3b.search(query, top_k=10)
+        active_characters = set(_extract_active_characters(task_input))
+        if not active_characters:
+            return hits
+
+        filtered: list[dict[str, Any]] = []
+        for hit in hits:
+            if not isinstance(hit, dict) or hit.get("partition") != "events":
+                filtered.append(hit)
+                continue
+            metadata = hit.get("metadata") if isinstance(hit.get("metadata"), dict) else {}
+            chars_value = hit.get("characters")
+            if chars_value is None and "characters_involved" in hit:
+                chars_value = hit.get("characters_involved")
+            if chars_value is None:
+                chars_value = metadata.get("characters")
+            if chars_value is None and "characters_involved" in metadata:
+                chars_value = metadata.get("characters_involved")
+            if chars_value is None:
+                # No character metadata: keep the hit rather than discarding it.
+                filtered.append(hit)
+                continue
+            hit_characters = set(_collect_character_tokens(chars_value))
+            if hit_characters & active_characters:
+                filtered.append(hit)
+        return filtered[:10]

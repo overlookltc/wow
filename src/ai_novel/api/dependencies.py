@@ -8,7 +8,7 @@ from ai_novel.interact.service import InteractService
 from ai_novel.interact.store import InteractStore
 from ai_novel.user.models import User
 from ai_novel.user.store import UserStore
-from ai_novel.utils import safe_join, validate_path_segment
+from ai_novel.utils import resolve_project_location, safe_join, validate_path_segment
 
 
 def get_workspace_root() -> Path:
@@ -27,11 +27,25 @@ def get_project_dir_or_400(project_id: str) -> Path:
         raise HTTPException(status_code=400, detail=str(e))
 
 
+def resolve_project(project_id: str) -> tuple[Path, str]:
+    """Resolve a project by safe directory name or manifest.project_id.
+
+    Returns (project_dir, canonical_project_id). Directory names remain the
+    filesystem locator; manifest.project_id is the canonical data/DB id.
+    Raises 400 for unsafe/traversal ids and 404 when no project matches.
+    """
+    try:
+        resolved = resolve_project_location(get_workspace_root(), project_id)
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    if resolved is None:
+        raise HTTPException(status_code=404, detail="Novel not found")
+    return resolved
+
+
 def require_novel(project_id: str) -> Path:
     """404 before any repository is built when the novel has no manifest."""
-    project_dir = get_project_dir_or_400(project_id)
-    if not (project_dir / "manifest.json").is_file():
-        raise HTTPException(status_code=404, detail="Novel not found")
+    project_dir, _canonical_id = resolve_project(project_id)
     return project_dir
 
 
