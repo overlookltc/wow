@@ -25,11 +25,12 @@ from ai_novel.models import (
     StateChanges,
 )
 
+from ai_novel.utils import is_placeholder
+
 logger = logging.getLogger(__name__)
 
 # Prompt-template values the model sometimes echoes back verbatim.
 _PLACEHOLDER_TITLES = {"string", "title"}
-_PLACEHOLDER = re.compile(r"<[^<>]*>")
 RECORD_MARKER = "[SUMMARY_JSON]"
 _UNMARKED_RECORD = re.compile(r'\n\s*(?:```(?:json)?\s*)?\{\s*"(?:chapter_id|title|summary_200)"\s*:')
 _PART_LABEL = re.compile(r"[*_#>\s]*part\s+(?:1:?\s*the\s+chapter|2:?\s*the\s+record)[.:*_\s]*", re.IGNORECASE)
@@ -57,7 +58,7 @@ def _text(value: Any) -> str:
         return ""
     if isinstance(value, str):
         text = value.strip()
-        return "" if _PLACEHOLDER.fullmatch(text) else text
+        return "" if is_placeholder(text) else text
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False)
     return str(value)

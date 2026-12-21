@@ -240,7 +240,7 @@ Define the protagonist and the core supporting characters. Use `supporting_count
 
 3. **Manage seeds**
    - `seeds_to_plant`: new seeds. Plant few, and make them concrete.
-   - `seeds_to_resolve`: existing seeds that pay off now.
+   - `seeds_to_resolve`: SED_ ids of existing seeds that pay off now.
    - `seed_operations`: status changes for existing seeds, using their SED_ ids from the seed pool. Statuses in order: planted, foreshadowed, confirmed, advanced, climax, resolved.
    - If a seed has gone more than 5 chapters without progress, set `mandatory_recovery_command`.
 
@@ -256,7 +256,7 @@ Define the protagonist and the core supporting characters. Use `supporting_count
    - `selected_pov` is a character id. Default to "PROTAG". Switch only when another character has a scene the reader needs to live through directly.
    - `narrative_distance`: `close` (inside the character's head), `medium` (more observational), or `omniscient`.
    - If `revise_notes` contains "HARD CONSTRAINT: protagonist POV required", you must use PROTAG.
-   - Use a flashback only when the present story cannot land without it.
+   - Use a flashback only when the present story cannot land without it. Set `target_chapter` to the chapter it returns to, written as CH_ plus three digits, or leave it empty when no chapter shows that time.
 
 ## Output JSON
 {
@@ -269,7 +269,7 @@ Define the protagonist and the core supporting characters. Use `supporting_count
   },
   "held_back": ["<turn or reveal saved for later, and the chapter the plan gives it>"],
   "seeds_to_plant": ["<seed>"],
-  "seeds_to_resolve": ["<seed>"],
+  "seeds_to_resolve": ["<SED_ id>"],
   "seed_operations": [
     {"seed_id": "<SED_ id>", "new_status": "<status>", "reason": "<reason>"}
   ],

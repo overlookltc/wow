@@ -36,7 +36,7 @@ from ai_novel.orchestrator.scheduler import (
     parse_window,
     wall_clock,
 )
-from ai_novel.utils import validate_path_segment
+from ai_novel.utils import is_placeholder, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -55,7 +55,12 @@ __all__ = [
 def _string_list(value: Any) -> list[str]:
     if not isinstance(value, list):
         return []
-    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+    return [item.strip() for item in value if isinstance(item, str) and item.strip() and not is_placeholder(item)]
+
+
+def _text(value: Any, default: str = "") -> str:
+    """Model text as a non-empty string, or the default for null and other types."""
+    return value.strip() if isinstance(value, str) and value.strip() else default
 
 
 def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -771,12 +776,12 @@ class NovelOrchestrator:
                 for nc in new_chars:
                     if isinstance(nc, dict) and nc.get("name"):
                         raw_name = nc["name"]
-                        if not isinstance(raw_name, str) or not raw_name.strip():
+                        if not isinstance(raw_name, str) or not raw_name.strip() or is_placeholder(raw_name):
                             continue
                         if cg.find_node_by_name(raw_name) is not None:
                             continue
                         cid = cg.allocate_char_id()
-                        role = nc.get("role", "cameo")
+                        role = _text(nc.get("role"), "cameo")
                         tier = {
                             "core_supporting": "A",
                             "supporting": "B",
@@ -788,7 +793,7 @@ class NovelOrchestrator:
                             cid,
                             chapter_id,
                             role=role,
-                            key_action=f"First appearance: {nc.get('relationship_to_protagonist', '')}",
+                            key_action=f"First appearance: {_text(nc.get('relationship_to_protagonist'))}",
                         )
                         logger.info(
                             "Auto-registered new character: %s (tier=%s, role=%s)",
@@ -922,7 +927,7 @@ class NovelOrchestrator:
                 touched_seed_ids.add(new_seed.seed_id)
             for seed_title in _string_list(n4_decision.get("seeds_to_resolve")):
                 for s in sm.seeds:
-                    if s.title == seed_title and s.status != "resolved":
+                    if seed_title in (s.seed_id, s.title, s.content) and s.status != "resolved":
                         sm.apply_operation(
                             SeedOperation(
                                 seed_id=s.seed_id,
@@ -1001,11 +1006,11 @@ class NovelOrchestrator:
                 if fb.get("enabled") or fb_flag is True:
                     tl.add_flashback(
                         present_chapter=chapter_id,
-                        story_time=fb.get("story_time", ""),
-                        pov_character=fb.get("pov_character", "PROTAG"),
-                        trigger=fb.get("trigger", ""),
-                        duration=fb.get("flashback_type", "partial_scene"),
-                        key_revelation=fb.get("key_revelation", ""),
+                        story_time=_text(fb.get("story_time")),
+                        pov_character=_text(fb.get("pov_character"), "PROTAG"),
+                        trigger=_text(fb.get("trigger")),
+                        duration=_text(fb.get("flashback_type"), "partial_scene"),
+                        key_revelation=_text(fb.get("key_revelation")),
                         conn=conn,
                     )
         except Exception:

@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from typing import Any, Callable
 
 from ai_novel.agents.prompts import get_prompt
@@ -176,6 +177,12 @@ def _character_name(l2_store: L2Store, char_id: str) -> str:
     return char_id
 
 
+def _chapter_id(value: Any) -> str:
+    """The stored id for "CH_001", "Chapter 1", or 1; empty when no chapter is named."""
+    number = re.search(r"(\d{1,6})\s*$", str(value)) if isinstance(value, (str, int)) and not isinstance(value, bool) else None
+    return f"CH_{int(number.group(1)):03d}" if number else ""
+
+
 def _flashback_annotation(decision: dict[str, Any]) -> dict[str, Any] | None:
     """N4's flashback annotation when a flashback is enabled, else None."""
     pov = decision.get("pov_decision")
@@ -343,8 +350,8 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
         # Inject snapshot data if flashback is enabled
         fb_annotation = _flashback_annotation(n4_state)
         if fb_annotation is not None:
-            target_chapter = fb_annotation.get("target_chapter", "")
-            if isinstance(target_chapter, str) and target_chapter:
+            target_chapter = _chapter_id(fb_annotation.get("target_chapter"))
+            if target_chapter:
                 from ai_novel.memory.timeline_engine import TimelineEngine
                 tl_project_id = (
                     getattr(l1_buffer, "project_id", None)

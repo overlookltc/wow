@@ -188,9 +188,13 @@ class SeedManager:
         for op_dict in ops:
             if not isinstance(op_dict, dict):
                 continue
+            seed_id, new_status = op_dict.get("seed_id"), op_dict.get("new_status")
+            if not isinstance(seed_id, str) or not isinstance(new_status, str):
+                logger.warning("Ignoring seed operation without a usable id and status: %r", op_dict)
+                continue
             op = SeedOperation(
-                seed_id=op_dict.get("seed_id", ""),
-                new_status=op_dict.get("new_status", ""),
+                seed_id=seed_id,
+                new_status=new_status,
                 reason=op_dict.get("reason", ""),
                 chapter=chapter,
             )

@@ -14,18 +14,18 @@ from typing import Any
 from pydantic import ValidationError
 
 from ai_novel.models import Lie, LieClue
+from ai_novel.utils import is_placeholder
 
 logger = logging.getLogger(__name__)
 
 MAX_TELLS_PER_CHAPTER = 2
 # Readers are fooled together with the protagonist; they may suspect first in one lie out of four.
 READER_FIRST_ONE_IN = 4
-_PLACEHOLDER = re.compile(r"<[^<>]*>")
 
 
 def _text(value: Any) -> str:
     text = value.strip() if isinstance(value, str) else ""
-    return "" if _PLACEHOLDER.fullmatch(text) else text
+    return "" if is_placeholder(text) else text
 
 
 def _chapter(value: Any) -> int | None:

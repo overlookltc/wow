@@ -15,6 +15,11 @@ def strip_unstorable_chars(text: str) -> str:
     return _UNSTORABLE_CHARS.sub("", text)
 
 
+def is_placeholder(text: str) -> bool:
+    """True for a value such as "<name>" that a model copied from its prompt."""
+    return re.fullmatch(r"<[^<>]*>", text.strip()) is not None
+
+
 def validate_path_segment(value: str, *, field_name: str) -> str:
     if not isinstance(value, str) or not value or value in {".", ".."}:
         raise ValueError(f"invalid path segment for {field_name}")
