@@ -1,9 +1,12 @@
-import json
-from pathlib import Path
+"""PostgreSQL-backed 4-layer hierarchical compression for L1 chapter summaries."""
+from __future__ import annotations
+
 from typing import Any
 
+import psycopg
 
-from ai_novel.utils import atomic_write_json
+from ai_novel.memory.l1_buffer import L1Buffer
+from ai_novel.utils import validate_path_segment
 
 
 class L1Compressor:
@@ -22,41 +25,40 @@ class L1Compressor:
     LEVEL_2_END = 50
     LEVEL_3_START = 51
 
-    def __init__(self, project_root: Path | str):
-        self.root = Path(project_root)
-        self.compress_dir = self.root / "l1_buffer"
-        self.compress_dir.mkdir(parents=True, exist_ok=True)
-        self._cache_path = self.compress_dir / "compressed_history.json"
+    def __init__(self, project_id: str):
+        self.project_id = validate_path_segment(project_id, field_name="project_id")
+        self._l1 = L1Buffer(self.project_id)
 
-    def _load_summaries(self) -> list[dict[str, Any]]:
-        summaries_path = self.compress_dir / "chapter_summaries.json"
-        if not summaries_path.exists():
-            return []
-        data = json.loads(summaries_path.read_text(encoding="utf-8"))
-        return data.get("entries", [])
+    def _load_summaries(
+        self,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        return self._l1.get_chapter_summaries(conn=conn)
 
     def _extract_seq(self, entry: dict[str, Any]) -> int:
         cid = entry.get("chapter_id", "CH_000")
         try:
-            return int(cid.split("_")[-1])
+            return int(str(cid).split("_")[-1])
         except (ValueError, IndexError):
             return 0
 
-    def get_leveled_history(self) -> dict[str, Any]:
-        summaries = self._load_summaries()
+    def get_leveled_history(
+        self,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, Any]:
+        summaries = self._load_summaries(conn=conn)
         summaries.sort(key=self._extract_seq)
 
-        level0 = []
-        level1 = []
-        level2 = []
-        level3 = []
+        level0: list[dict[str, Any]] = []
+        level1: list[dict[str, Any]] = []
+        level2: list[dict[str, Any]] = []
+        level3: list[dict[str, Any]] = []
         max_seq = self._extract_seq(summaries[-1]) if summaries else 0
 
         for entry in summaries:
             seq = self._extract_seq(entry)
             if seq <= 0:
                 continue
-            # 1 = latest chapter. Bands follow the class docstring, not absolute seq.
             rank = max_seq - seq + 1
 
             if rank >= self.LEVEL_3_START:
@@ -68,54 +70,46 @@ class L1Compressor:
             else:
                 level0.append(entry)
 
-        # Level 0: keep only last N full summaries
         level0 = level0[-self.LEVEL_0_WINDOW:]
 
-        # Level 1: keep summary_200 strings
-        level1_slim = []
-        for e in level1:
-            summary = e.get("summary_200") or e.get("title", "")
-            level1_slim.append({
+        level1_slim = [
+            {
                 "chapter_id": e.get("chapter_id"),
-                "summary": summary,
-            })
-
-        # Level 2: aggregate into volume summaries
-        level2_agg = self._aggregate_by_volume(level2)
-
-        # Level 3: aggregate into era summaries
-        level3_agg = self._aggregate_by_volume(level3)
+                "summary": e.get("summary_200") or e.get("title", ""),
+            }
+            for e in level1
+        ]
 
         return {
             "level0_full": level0,
             "level1_summaries": level1_slim,
-            "level2_volume_agg": level2_agg,
-            "level3_era_agg": level3_agg,
+            "level2_volume_agg": self._aggregate_by_volume(level2),
+            "level3_era_agg": self._aggregate_by_volume(level3),
         }
 
     def _aggregate_by_volume(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not entries:
             return []
-        titles = []
-        texts = []
-        first_ch = None
-        last_ch = None
+        texts: list[str] = []
+        first_ch: str | None = None
+        last_ch: str | None = None
         for e in entries:
-            cid = e.get("chapter_id", "")
-            texts.append(e.get("summary_200", ""))
-            titles.append(e.get("title", ""))
+            cid = str(e.get("chapter_id", ""))
+            texts.append(str(e.get("summary_200", "")))
             if first_ch is None:
                 first_ch = cid
             last_ch = cid
-        return [{
-            "chapter_range": f"{first_ch} - {last_ch}",
-            "chapter_count": len(entries),
-            "aggregate_summary": " ".join(texts)[:500],
-        }]
+        return [
+            {
+                "chapter_range": f"{first_ch} - {last_ch}",
+                "chapter_count": len(entries),
+                "aggregate_summary": " ".join(texts)[:500],
+            }
+        ]
 
-    def save(self) -> None:
-        leveled = self.get_leveled_history()
-        atomic_write_json(self._cache_path, leveled, ensure_ascii=False)
+    def save(self, conn: psycopg.Connection[Any] | None = None) -> None:
+        leveled = self.get_leveled_history(conn=conn)
+        self._l1.set_compressed_history(leveled, conn=conn)
 
     def _cache_matches_summaries(
         self,
@@ -133,7 +127,11 @@ class L1Compressor:
         level3 = cache.get("level3_era_agg")
         if not all(isinstance(level, list) for level in (level0, level1, level2, level3)):
             return False
-        cached_latest = level0[-1].get("chapter_id") if level0 and isinstance(level0[-1], dict) else None
+        cached_latest = (
+            level0[-1].get("chapter_id")
+            if level0 and isinstance(level0[-1], dict)
+            else None
+        )
         if cached_latest != expected_latest:
             return False
         try:
@@ -146,12 +144,9 @@ class L1Compressor:
             return False
         return cached_count == expected_count
 
-    def load(self) -> dict[str, Any]:
-        if self._cache_path.exists():
-            try:
-                cache = json.loads(self._cache_path.read_text(encoding="utf-8"))
-            except (json.JSONDecodeError, OSError):
-                cache = None
-            if isinstance(cache, dict) and self._cache_matches_summaries(cache, self._load_summaries()):
-                return cache
-        return self.get_leveled_history()
+    def load(self, conn: psycopg.Connection[Any] | None = None) -> dict[str, Any]:
+        cache = self._l1.get_compressed_history(conn=conn)
+        summaries = self._load_summaries(conn=conn)
+        if isinstance(cache, dict) and self._cache_matches_summaries(cache, summaries):
+            return cache
+        return self.get_leveled_history(conn=conn)

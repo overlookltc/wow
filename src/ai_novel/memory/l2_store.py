@@ -238,6 +238,14 @@ class L2Store:
             ).fetchone()
         return row is not None
 
+    def clear(self, conn: psycopg.Connection[Any] | None = None) -> int:
+        with _write_conn(conn) as c:
+            cur = c.execute(
+                "DELETE FROM l2_documents WHERE project_id = %s",
+                (self.project_id,),
+            )
+            return int(cur.rowcount or 0)
+
     @staticmethod
     def directory_size_bytes(
         project_id: str,
