@@ -2,6 +2,7 @@ import argparse
 import json
 import logging
 import os
+import re
 import sys
 import uuid
 from contextlib import contextmanager
@@ -83,8 +84,12 @@ def _pg_session() -> Iterator[None]:
 
 _DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
 _DEFAULT_LLM_MODEL = "deepseek-flash"
-# Reasoning models count their thinking against this limit; one call used 24,700 tokens.
+# Reasoning models count their thinking against this limit; one call used 53,800 tokens.
 _LLM_MAX_TOKENS = 64000
+# A reply is not streamed, so nothing arrives until the whole chapter is written. The longest
+# call so far took 268 s. Without a limit, a stalled service would hold the project lock forever.
+_LLM_TIMEOUT_SECONDS = 1200.0
+_LLM_CONNECT_TIMEOUT_SECONDS = 30.0
 
 
 def _llm_endpoint() -> tuple[str, str]:
@@ -110,6 +115,16 @@ def _llm_endpoint() -> tuple[str, str]:
     return base_url, model
 
 
+def _llm_max_tokens() -> int:
+    """Output limit from the environment; some services refuse a request above their own cap."""
+    raw = (os.environ.get("DEEPSEEK_MAX_TOKENS") or "").strip()
+    if not raw:
+        return _LLM_MAX_TOKENS
+    if not re.fullmatch(r"[1-9][0-9]{3,6}", raw):
+        raise LLMNotConfiguredError("DEEPSEEK_MAX_TOKENS must be a whole number from 1000 to 9999999.")
+    return int(raw)
+
+
 def _build_llm():
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
@@ -122,6 +137,7 @@ def _build_llm():
         return MissingLLM()
 
     base_url, model = _llm_endpoint()
+    max_tokens = _llm_max_tokens()
     try:
         from langchain_openai import ChatOpenAI
     except ImportError as e:
@@ -136,7 +152,9 @@ def _build_llm():
         temperature=0.8,
         # ChatOpenAI renames its own max_tokens option to max_completion_tokens, which
         # DeepSeek and many compatible services do not document. Send the common name.
-        extra_body={"max_tokens": _LLM_MAX_TOKENS},
+        extra_body={"max_tokens": max_tokens},
+        # Connect, read, write, and wait for a free connection.
+        timeout=(_LLM_CONNECT_TIMEOUT_SECONDS, _LLM_TIMEOUT_SECONDS, _LLM_CONNECT_TIMEOUT_SECONDS, _LLM_CONNECT_TIMEOUT_SECONDS),
     )
 
     class LangChainLLM:
@@ -145,10 +163,17 @@ def _build_llm():
 
         def invoke(self, prompt: str) -> str:
             msg = self.chat.invoke([("human", prompt)])
-            if (msg.response_metadata or {}).get("finish_reason") == "length":
+            reason = (msg.response_metadata or {}).get("finish_reason")
+            if reason == "length":
                 raise LLMOutputTruncatedError(
-                    f"The model stopped at its output limit (max_tokens={_LLM_MAX_TOKENS}); "
+                    f"The model stopped at its output limit (max_tokens={max_tokens}); "
                     "the incomplete text was discarded."
+                )
+            # Services also report interruptions, such as insufficient_system_resource. Some
+            # compatible ones send no reason at all, which says nothing about the text.
+            if reason not in (None, "", "stop"):
+                raise LLMOutputTruncatedError(
+                    f"The service ended the reply early ({reason}); the incomplete text was discarded."
                 )
             return str(msg.content)
 

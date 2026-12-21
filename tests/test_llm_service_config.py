@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
 
 import pytest
@@ -25,6 +26,7 @@ def llm_server():
 
         def do_POST(self):
             seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
+            time.sleep(reply.get("delay", 0))
             body = json.dumps({
                 "id": "1", "object": "chat.completion", "created": 1, "model": "m",
                 "choices": [{"index": 0, "finish_reason": reply["finish_reason"],
@@ -44,6 +46,12 @@ def llm_server():
     finally:
         server.shutdown()
         server.server_close()
+
+
+def _use_service(monkeypatch, url: str) -> None:
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "any-key")
+    monkeypatch.setenv("DEEPSEEK_BASE_URL", url)
+    monkeypatch.setenv("DEEPSEEK_MODEL", "other-model")
 
 
 def test_requests_go_to_the_configured_service_with_an_output_limit(monkeypatch, llm_server):
@@ -66,6 +74,52 @@ def test_truncated_output_is_an_error(monkeypatch, llm_server):
     monkeypatch.setenv("DEEPSEEK_MODEL", "other-model")
     with pytest.raises(cli.LLMOutputTruncatedError, match="max_tokens=64000"):
         cli._build_llm().invoke("hi")
+
+
+@pytest.mark.parametrize("reason", ["insufficient_system_resource", "aborted", "content_filter"])
+def test_interrupted_output_is_an_error(monkeypatch, llm_server, reason):
+    url, _, reply = llm_server
+    reply.update(finish_reason=reason, content="half a chap")
+    _use_service(monkeypatch, url)
+    with pytest.raises(cli.LLMOutputTruncatedError, match=reason):
+        cli._build_llm().invoke("hi")
+
+
+def test_service_that_gives_no_reason_is_accepted(monkeypatch, llm_server):
+    url, _, reply = llm_server
+    reply.update(finish_reason=None)
+    _use_service(monkeypatch, url)
+    assert cli._build_llm().invoke("hi") == "done"
+
+
+def test_stalled_service_does_not_hold_the_run_forever(monkeypatch, llm_server):
+    url, _, reply = llm_server
+    _use_service(monkeypatch, url)
+    limits = cli._build_llm().chat.root_client.timeout
+    assert tuple(limits)[:2] == (30.0, 1200.0)
+
+    reply.update(delay=1.5)
+    monkeypatch.setattr(cli, "_LLM_TIMEOUT_SECONDS", 0.2)
+    llm = cli._build_llm()
+    llm.chat.root_client.max_retries = 0
+    with pytest.raises(Exception, match="(?i)timed out"):
+        llm.invoke("hi")
+
+
+def test_output_limit_can_be_lowered(monkeypatch, llm_server):
+    url, seen, _ = llm_server
+    _use_service(monkeypatch, url)
+    monkeypatch.setenv("DEEPSEEK_MAX_TOKENS", " 8000 ")
+    cli._build_llm().invoke("hi")
+    assert seen[0][1]["max_tokens"] == 8000
+
+
+@pytest.mark.parametrize("value", ["0", "-5", "999", "1e5", "nan", "many", "10000000"])
+def test_unusable_output_limit_is_refused(monkeypatch, value):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "any-key")
+    monkeypatch.setenv("DEEPSEEK_MAX_TOKENS", value)
+    with pytest.raises(cli.LLMNotConfiguredError, match="DEEPSEEK_MAX_TOKENS"):
+        cli._build_llm()
 
 
 @pytest.mark.parametrize(
