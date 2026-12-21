@@ -229,9 +229,12 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
             target_chapter = fb_annotation.get("target_chapter", "")
             if isinstance(target_chapter, str) and target_chapter:
                 from ai_novel.memory.timeline_engine import TimelineEngine
-                tl_root = l1_buffer.root if l1_buffer else None
-                if tl_root:
-                    tl = TimelineEngine(tl_root)
+                tl_project_id = (
+                    getattr(l1_buffer, "project_id", None)
+                    or getattr(l2_store, "project_id", None)
+                )
+                if tl_project_id:
+                    tl = TimelineEngine(tl_project_id)
                     snap = tl.get_snapshot(target_chapter)
                     if snap:
                         task_input["snapshot_data"] = snap

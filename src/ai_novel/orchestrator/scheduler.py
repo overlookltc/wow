@@ -1,27 +1,24 @@
-"""Time-slotted scheduler for AI Novel serialization.
+"""PostgreSQL-backed time-slotted scheduler for AI Novel serialization.
 
-Replaces the legacy PublishingQueue with a window-based scheduling model:
-- Each project gets a daily time window (e.g. "02:00-06:00").
-- The scheduler (via cron + run-cycle) processes projects sequentially
-  within their windows, one chapter per cycle invocation.
-- Window conflict detection prevents overlapping project schedules.
+Uses ``FOR UPDATE OF q SKIP LOCKED`` inside short transactions paired with
+``PGPool.advisory_lock`` around slow LLM generation so multiple workers can
+run concurrently without double-generating or holding long DB transactions.
 """
+from __future__ import annotations
 
-import json
 import logging
-from datetime import datetime, timezone, timedelta
-from pathlib import Path
+from datetime import date, datetime, timedelta, timezone
 from typing import Any, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from filelock import FileLock, Timeout
+import psycopg
 
-from ai_novel.models import ProjectManifest
-from ai_novel.db.connection import DBManager
+from ai_novel.db.pg_pool import PGPool
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.memory.l2_store import L2Store
+from ai_novel.models import ProjectManifest
 from ai_novel.orchestrator.scheduler_config import DEFAULT_TIMEZONE, SchedulerConfig
-from ai_novel.utils import load_project_manifest, safe_join, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -105,26 +102,6 @@ def _hours_to_hm(h: float) -> tuple[int, int]:
     return hour % 24, minute
 
 
-def _count_votes_in_batches(
-    conn: Any,
-    table: str,
-    id_column: str,
-    ids: list[Any],
-    batch_size: int = 500,
-) -> int:
-    total = 0
-    for start in range(0, len(ids), batch_size):
-        chunk = ids[start:start + batch_size]
-        placeholders = ",".join("?" for _ in chunk)
-        row = conn.execute(
-            f"SELECT COUNT(*) FROM {table} WHERE {id_column} IN ({placeholders})",
-            chunk,
-        ).fetchone()
-        if row is not None:
-            total += int(row[0])
-    return total
-
-
 def _format_span(start: float, end: float) -> str:
     sh, sm = _hours_to_hm(start)
     eh, em = _hours_to_hm(end)
@@ -172,18 +149,14 @@ def compute_next_scheduled(
     candidate = now + timedelta(hours=frequency_hours)
     ch = _now_hours(candidate)
 
-    # check if candidate is inside the window
-    in_win = False
     if end > start:
         in_win = start <= ch < end
     else:
-        # cross-midnight window
         in_win = ch >= start or ch < end
 
     if in_win:
         return candidate
 
-    # snap to next window start
     sh, sm = _hours_to_hm(start)
     next_win = candidate.replace(hour=sh, minute=sm, second=0, microsecond=0)
     if next_win <= candidate:
@@ -205,7 +178,6 @@ def find_free_slots(
         or window_hours <= 0
     ):
         return []
-    # Convert occupied windows (which may exceed 24 for cross-midnight) to 0-24 segments
     segments: list[tuple[float, float]] = []
     for s, e in occupied_windows:
         if e > 24:
@@ -214,7 +186,6 @@ def find_free_slots(
         else:
             segments.append((s, e))
 
-    # Merge overlapping segments
     segments.sort()
     merged: list[tuple[float, float]] = []
     for s, e in segments:
@@ -223,7 +194,6 @@ def find_free_slots(
         else:
             merged.append((s, e))
 
-    # Find gaps between merged segments
     free: list[tuple[float, float]] = []
     cursor = 0.0
     for s, e in merged:
@@ -233,7 +203,6 @@ def find_free_slots(
     if cursor < 24.0:
         free.append((cursor, 24.0))
 
-    # Subdivide free gaps into window_hours-sized slots
     result: list[tuple[float, float]] = []
     for s, e in free:
         duration = e - s
@@ -252,245 +221,58 @@ def find_free_slots(
     return result[:10]
 
 
-# ── schedulers ────────────────────────────────────────────────────────
-
-class PublishingQueue:
-    """Legacy queue — retained for backward compatibility only.
-
-    New code should use TimeSlottedScheduler.
-    """
-
-    def __init__(self, queue_path: Path | str):
-        self.path = Path(queue_path)
-        self.path.parent.mkdir(parents=True, exist_ok=True)
-        self.lock_path = self.path.with_suffix(".lock")
-        novel_db = self.path.parent / "novel.db"
-        self._db = QueueRepository(novel_db)
-
-    # ── backward-compat JSON stubs for existing tests ──────────────
-
-    def _load(self) -> dict[str, Any]:
-        """Legacy JSON loader — kept for test compatibility."""
+def _window_sort_key(schedule: dict[str, Any]) -> tuple[int, float]:
+    window = (schedule or {}).get("preferred_time_window")
+    if window:
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, FileNotFoundError):
-            return {"queue": []}
+            start, _ = parse_window(window)
+            return (0, start)
+        except ValueError:
+            return (0, 999.0)
+    return (1, 0.0)
 
-    def _save(self, data: dict[str, Any]) -> None:
-        """Legacy JSON saver — kept for test compatibility."""
-        from ai_novel.utils import atomic_write_json
-        atomic_write_json(self.path, data)
 
-    # ── core ops (delegate to SQLite) ──────────────────────────────
-
-    def add(self, session_id: str, scheduled_at: datetime) -> None:
-        # legacy JSON write
-        with FileLock(str(self.lock_path)):
-            data = self._load()
-            data["queue"] = [
-                i for i in data["queue"]
-                if not (i["session_id"] == session_id and i["status"] in ("pending", "running"))
-            ]
-            data["queue"].append({"session_id": session_id, "scheduled_at": scheduled_at.isoformat(), "status": "pending"})
-            self._save(data)
-        self._db.upsert(session_id, scheduled_at)
-
-    def pop_ready(self) -> dict[str, Any] | None:
-        with FileLock(str(self.lock_path)):
-            data = self._load()
-            now = datetime.now(timezone.utc)
-            for item in data["queue"]:
-                if item["status"] == "pending":
-                    scheduled = datetime.fromisoformat(item["scheduled_at"])
-                    if scheduled.tzinfo is None:
-                        scheduled = scheduled.replace(tzinfo=timezone.utc)
-                    if scheduled <= now:
-                        item["status"] = "running"
-                        self._save(data)
-                        return item
-        return self._db.pop_ready()
-
-    def complete(self, session_id: str) -> None:
-        with FileLock(str(self.lock_path)):
-            data = self._load()
-            data["queue"] = [i for i in data["queue"] if not (i["session_id"] == session_id and i["status"] == "running")]
-            self._save(data)
-        self._db.complete(session_id)
+def _coerce_day(value: date | str | None, fallback: date) -> date:
+    if isinstance(value, datetime):
+        return value.date()
+    if isinstance(value, date):
+        return value
+    if isinstance(value, str) and value.strip():
+        return date.fromisoformat(value.strip())
+    return fallback
 
 
 class TimeSlottedScheduler:
-    """Window-based scheduler for multi-project novel serialization.
+    """Stateless PostgreSQL-backed window scheduler for multi-project serialization."""
 
-    Usage (cron every 5 min):
-        scheduler = TimeSlottedScheduler(workspace_root)
-        scheduler.run_cycle(llm)
-    """
+    def __init__(self) -> None:
+        self.config = SchedulerConfig.load()
+        self._projects = ProjectRepository()
+        self._queue = QueueRepository()
 
-    def __init__(self, workspace_root: Path | str):
-        self.workspace = Path(workspace_root)
-        self.config = SchedulerConfig.load(self.workspace)
-        self._lock_path = self.workspace / ".scheduler.lock"
-
-    def ensure_config_file(self) -> None:
-        """Persist default scheduler config for mutating entrypoints only."""
-        if not self.config.path.exists():
-            self.config = SchedulerConfig.load(self.workspace, create_if_missing=True)
+    def ensure_config(self, conn: psycopg.Connection[Any] | None = None) -> SchedulerConfig:
+        """Ensure the singleton ``scheduler_config`` row exists and refresh cache."""
+        self.config = SchedulerConfig.load(create_if_missing=True, conn=conn)
+        return self.config
 
     # ── project discovery ──────────────────────────────────────────
 
-    def _safe_discovered_dir(self, entry: Path) -> Path | None:
-        """Resolve a workspace entry as a project dir, rejecting symlink escapes."""
-        try:
-            if entry.is_symlink():
-                raise ValueError("symlink project directory is not allowed")
-            return safe_join(self.workspace, entry.name)
-        except ValueError as exc:
-            logger.warning("skipping unsafe project directory %s: %s", entry.name, exc)
-            return None
+    def discover_projects(self, conn: psycopg.Connection[Any] | None = None) -> list[ProjectManifest]:
+        """Return all projects registered in PostgreSQL."""
+        return self._projects.list_all(conn=conn)
 
-    def _manifest_matches_project_dir(self, manifest: ProjectManifest, proj_dir: Path) -> bool:
-        """Validate manifest.project_id is a safe segment matching the directory name."""
-        proj_dir = Path(proj_dir)
-        if proj_dir.is_symlink():
-            logger.warning(
-                "skipping project directory %s: symlink project directory is not allowed",
-                proj_dir.name,
-            )
-            return False
-        try:
-            validate_path_segment(manifest.project_id, field_name="project_id")
-            resolved = safe_join(self.workspace, manifest.project_id)
-        except ValueError as exc:
-            logger.warning(
-                "skipping project directory %s with invalid manifest.project_id %r: %s",
-                proj_dir.name, manifest.project_id, exc,
-            )
-            return False
-        if manifest.project_id != proj_dir.name:
-            logger.warning(
-                "skipping project directory %s: manifest.project_id %r does not match directory name",
-                proj_dir.name, manifest.project_id,
-            )
-            return False
-        manifest_path = proj_dir / "manifest.json"
-        if manifest_path.is_symlink() or not manifest_path.is_file():
-            logger.warning(
-                "skipping project directory %s: invalid manifest.json",
-                proj_dir.name,
-            )
-            return False
-        if resolved != proj_dir.resolve():
-            logger.warning(
-                "skipping project directory %s: resolved manifest path escapes project directory",
-                proj_dir.name,
-            )
-            return False
-        return True
-
-    def discover_projects(self) -> list[tuple[ProjectManifest, Path]]:
-        """Scan workspace for all Option A-valid projects with manifest.json."""
-        results: list[tuple[ProjectManifest, Path]] = []
-        if not self.workspace.exists():
-            return results
-        for d in sorted(self.workspace.iterdir()):
-            if d.is_symlink() or not d.is_dir():
-                continue
-            proj_dir = self._safe_discovered_dir(d)
-            if proj_dir is None:
-                continue
-            mf = proj_dir / "manifest.json"
-            if mf.is_symlink():
-                logger.warning(
-                    "skipping project with invalid manifest: %s (symlink manifest.json is not allowed)",
-                    d.name,
-                )
-                continue
-            if not mf.is_file():
-                continue
-            try:
-                manifest = load_project_manifest(proj_dir)
-            except (OSError, ValueError) as exc:
-                logger.warning("skipping project %s with invalid manifest: %s", d.name, exc)
-                continue
-            if not self._manifest_matches_project_dir(manifest, proj_dir):
-                continue
-            results.append((manifest, proj_dir))
-        return results
-
-    def invalid_manifest_ids(self) -> list[str]:
-        """Project folders on disk that are not valid Option A projects.
-
-        Includes corrupt/unparseable manifests, manifest.project_id mismatch,
-        symlink manifests, and symlink project directories. Directories with
-        no manifest at all are not projects and are ignored.
-        """
-        invalid: list[str] = []
-        if not self.workspace.exists():
-            return invalid
-        for d in sorted(self.workspace.iterdir()):
-            if d.is_symlink():
-                try:
-                    has_manifest = (d / "manifest.json").is_file()
-                except OSError:
-                    has_manifest = False
-                if d.is_dir() or has_manifest:
-                    logger.warning("skipping unsafe project directory %s", d.name)
-                    invalid.append(d.name)
-                continue
-            if not d.is_dir():
-                continue
-            try:
-                proj_dir = safe_join(self.workspace, d.name)
-            except ValueError as exc:
-                logger.warning("skipping unsafe project directory %s: %s", d.name, exc)
-                invalid.append(d.name)
-                continue
-            mf = proj_dir / "manifest.json"
-            if mf.is_symlink():
-                invalid.append(d.name)
-                continue
-            if not mf.exists():
-                continue
-            try:
-                load_project_manifest(proj_dir)
-            except (OSError, ValueError):
-                invalid.append(d.name)
-        return invalid
-
-    def get_serializing_projects(self) -> list[tuple[ProjectManifest, Path]]:
+    def get_serializing_projects(self, conn: psycopg.Connection[Any] | None = None) -> list[ProjectManifest]:
         """Return only projects with status == 'serializing', sorted by window start."""
-        projects = [
-            (m, d) for m, d in self.discover_projects() if m.status == "serializing"
-        ]
-        # sort: projects with a time window come first, ordered by window start;
-        # projects without a window come last
-        def _sort_key(item: tuple[ProjectManifest, Path]) -> tuple[int, float]:
-            m = item[0]
-            window = m.schedule.get("preferred_time_window")
-            if window:
-                try:
-                    start, _ = parse_window(window)
-                    return (0, start)
-                except ValueError:
-                    return (0, 999)
-            return (1, 0)
-
-        projects.sort(key=_sort_key)
+        projects = self._projects.list_all(status="serializing", conn=conn)
+        projects.sort(key=lambda m: (_window_sort_key(m.schedule), m.project_id))
         return projects
 
     # ── window matching ────────────────────────────────────────────
 
-    def find_active_project(
-        self, now: datetime
-    ) -> tuple[ProjectManifest, Path] | None:
-        """Return the first serializing project whose time window contains 'now'.
-
-        Projects without a window are always eligible (matched last).
-        Projects with a window are only eligible during their window.
-        """
-        projects = self.get_serializing_projects()
+    def find_active_project(self, now: datetime) -> ProjectManifest | None:
+        """Return the first serializing project whose time window contains 'now'."""
         local = wall_clock(now, self.config.timezone)
-        for manifest, proj_dir in projects:
+        for manifest in self.get_serializing_projects():
             window = manifest.schedule.get("preferred_time_window")
             try:
                 in_win = is_in_window(local, window)
@@ -498,7 +280,7 @@ class TimeSlottedScheduler:
                 logger.warning("skipping project %s with invalid window %r", manifest.project_id, window)
                 continue
             if in_win:
-                return manifest, proj_dir
+                return manifest
         return None
 
     def local_day(self, now: datetime | None = None) -> str:
@@ -509,86 +291,33 @@ class TimeSlottedScheduler:
     def is_project_daily_complete(
         self,
         manifest: ProjectManifest,
-        day: str | None = None,
-        proj_dir: Path | None = None,
+        day: date | str | None = None,
+        conn: psycopg.Connection[Any] | None = None,
     ) -> bool:
         """Check if the project has reached its daily chapter limit."""
-        max_ch = manifest.schedule.get("max_chapters_per_day", 1)
-        if proj_dir is None:
-            try:
-                validate_path_segment(manifest.project_id, field_name="project_id")
-                proj_dir = safe_join(self.workspace, manifest.project_id)
-            except ValueError as exc:
-                raise ValueError(f"invalid project_id {manifest.project_id!r}: {exc}") from exc
-        if not self._manifest_matches_project_dir(manifest, proj_dir):
-            raise ValueError(
-                f"manifest.project_id {manifest.project_id!r} does not match project directory {Path(proj_dir).name!r}"
-            )
-        proj_dir = Path(proj_dir).resolve()
-        novel_db = proj_dir / "novel.db"
-        repo = QueueRepository(novel_db)
-        cnt = repo.get_chapters_today(proj_dir.name, day=day or self.local_day())
+        max_ch = int(manifest.schedule.get("max_chapters_per_day", 1) or 1)
+        cnt = self._queue.get_chapters_today(
+            manifest.project_id,
+            day=day or self.local_day(),
+            conn=conn,
+        )
         return cnt >= max_ch
-
-    def reconcile_committed_chapter(
-        self,
-        manifest: ProjectManifest,
-        proj_dir: Path,
-        *,
-        orch: Any,
-        day: str | None = None,
-        now: datetime | None = None,
-        repo: QueueRepository | None = None,
-    ) -> dict[str, Any] | None:
-        """Record progress committed before record_run landed.
-
-        Shared by run_cycle and the manual CLI continue/run paths so a crash
-        between final_commit and queue accounting cannot bypass the daily cap.
-        """
-        proj_dir = Path(proj_dir)
-        pid = proj_dir.name
-        repo = repo or QueueRepository(proj_dir / "novel.db")
-        entry = repo.get(pid)
-        accounted = int((entry or {}).get("last_chapter_seq") or 0)
-        current = int(manifest.progress.get("current_chapter", 0) or 0)
-        if current <= accounted:
-            return None
-        moment = now or datetime.now(timezone.utc)
-        local = wall_clock(moment, self.config.timezone)
-        day_value = day or local.date().isoformat()
-        freq = manifest.schedule.get("frequency_hours", 24)
-        window = manifest.schedule.get("preferred_time_window")
-        try:
-            next_at = as_utc(compute_next_scheduled(local, freq, window))
-        except (ValueError, TypeError):
-            logger.warning(
-                "invalid preferred_time_window %r for %s; scheduling without window",
-                window, pid,
-            )
-            next_at = as_utc(compute_next_scheduled(local, freq, None))
-        repo.record_run(pid, current, next_at, day=day_value)
-        manifest.schedule["next_scheduled_at"] = next_at.isoformat()
-        orch._write_manifest(proj_dir, manifest)
-        return {
-            "project_id": pid,
-            "chapter_seq": current,
-            "next_scheduled_at": next_at.isoformat(),
-        }
 
     # ── conflict detection ─────────────────────────────────────────
 
     def detect_conflicts(
-        self, exclude_project_id: str, new_window: str | None
+        self,
+        exclude_project_id: str,
+        new_window: str | None,
+        conn: psycopg.Connection[Any] | None = None,
     ) -> list[dict[str, Any]]:
         """Return list of projects whose windows overlap with new_window."""
         if new_window is None:
             return []
         new_start, new_end = parse_window(new_window)
         conflicts: list[dict[str, Any]] = []
-        for manifest, _ in self.discover_projects():
+        for manifest in self._projects.list_all(statuses=("init", "serializing"), conn=conn):
             if manifest.project_id == exclude_project_id:
-                continue
-            if manifest.status not in ("init", "serializing"):
                 continue
             existing = manifest.schedule.get("preferred_time_window")
             if existing is None:
@@ -607,14 +336,16 @@ class TimeSlottedScheduler:
                 })
         return conflicts
 
-    def suggest_alternatives(self, window_hours: float | None = None) -> list[str]:
+    def suggest_alternatives(
+        self,
+        window_hours: float | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[str]:
         """Suggest available time windows as formatted strings."""
         if window_hours is None:
             window_hours = float(self.config.default_window_hours)
-        occupied = []
-        for manifest, _ in self.discover_projects():
-            if manifest.status not in ("init", "serializing"):
-                continue
+        occupied: list[tuple[float, float]] = []
+        for manifest in self._projects.list_all(statuses=("init", "serializing"), conn=conn):
             w = manifest.schedule.get("preferred_time_window")
             if w:
                 try:
@@ -624,156 +355,294 @@ class TimeSlottedScheduler:
         slots = find_free_slots(occupied, window_hours)
         return [f"{format_window_hours(s)}-{format_window_hours(e)}" for s, e in slots]
 
-    # ── run cycle ──────────────────────────────────────────────────
+    # ── run cycle claiming ─────────────────────────────────────────
 
-    def run_cycle(self, llm: Any) -> dict[str, Any]:
-        """Execute one scheduling cycle.
+    def _claim_pending_due(
+        self,
+        now: datetime,
+        local: datetime,
+        today: date,
+        cooldown: timedelta,
+    ) -> tuple[str | None, bool]:
+        """Atomically claim one due pending serializing project in a short transaction.
 
-        Called by cron every 5 min. Acquires a file lock, finds the active
-        project, generates one chapter, and exits.
-
-        Returns:
-            dict with keys: status, project_id, chapter_seq, message
+        Returns ``(project_id, skipped_cooldown)``.
         """
-        from ai_novel.orchestrator.app import NovelOrchestrator
+        skipped_cooldown = False
+        with PGPool.transaction() as conn:
+            # Ensure every serializing project has a queue row before locking.
+            conn.execute(
+                """
+                INSERT INTO publishing_queue (project_id, scheduled_at, status, updated_at)
+                SELECT p.project_id, %s, 'pending', %s
+                FROM projects p
+                WHERE p.status = 'serializing'
+                  AND NOT EXISTS (
+                      SELECT 1 FROM publishing_queue q WHERE q.project_id = p.project_id
+                  )
+                ON CONFLICT (project_id) DO NOTHING
+                """,
+                (now, now),
+            )
+            rows = conn.execute(
+                """
+                SELECT q.project_id, q.scheduled_at, q.last_run_at,
+                       q.chapters_today, q.today_date,
+                       p.schedule, p.progress
+                FROM publishing_queue q
+                JOIN projects p ON p.project_id = q.project_id
+                WHERE p.status = 'serializing'
+                  AND q.status = 'pending'
+                  AND q.scheduled_at <= %s
+                ORDER BY q.scheduled_at ASC, q.project_id ASC
+                FOR UPDATE OF q SKIP LOCKED
+                """,
+                (now,),
+            ).fetchall()
 
-        self.ensure_config_file()
+            rows.sort(
+                key=lambda r: (
+                    _window_sort_key(r["schedule"] or {}),
+                    as_utc(r["scheduled_at"]),
+                    r["project_id"],
+                )
+            )
 
-        # 1. acquire lock (timeout from config, in seconds)
-        lock_timeout = self.config.lock_timeout_seconds
-        lock = FileLock(str(self._lock_path))
-        try:
-            lock.acquire(timeout=lock_timeout)
-        except Timeout:
-            return {"status": "locked", "message": "Another cycle is running"}
-
-        pid: str | None = None
-        repo: QueueRepository | None = None
-
-        try:
-            now = datetime.now(timezone.utc)
-            local = wall_clock(now, self.config.timezone)
-            day = local.date().isoformat()
-            invalid = self.invalid_manifest_ids()
-            if invalid:
-                return {
-                    "status": "error",
-                    "message": "invalid manifest: " + ", ".join(invalid),
-                }
-            orch = NovelOrchestrator(self.workspace, llm)
-
-            # 2. find active project (skip daily-complete and cooling projects)
-            projects = self.get_serializing_projects()
-            found = None
-            skipped_cooldown = False
-            cooldown = timedelta(minutes=self.config.cooldown_minutes)
-            for manifest, proj_dir in projects:
-                window = manifest.schedule.get("preferred_time_window")
+            for row in rows:
+                pid = row["project_id"]
+                schedule = dict(row["schedule"] or {})
+                window = schedule.get("preferred_time_window")
                 try:
                     in_win = is_in_window(local, window)
                 except ValueError:
-                    logger.warning("skipping project %s with invalid window %r", manifest.project_id, window)
+                    logger.warning("skipping project %s with invalid window %r", pid, window)
                     continue
                 if not in_win:
                     continue
-                if self.is_project_daily_complete(manifest, day=day, proj_dir=proj_dir):
+
+                max_ch = int(schedule.get("max_chapters_per_day", 1) or 1)
+                chapters_today = int(row["chapters_today"] or 0) if row["today_date"] == today else 0
+                if chapters_today >= max_ch:
                     continue
-                dir_pid = proj_dir.name
-                candidate_repo = QueueRepository(proj_dir / "novel.db")
-                entry = candidate_repo.get(dir_pid)
-                if entry is None:
-                    candidate_repo.upsert(dir_pid, now)
-                    entry = candidate_repo.get(dir_pid)
-                if entry and entry.get("last_run_at"):
-                    last_run = datetime.fromisoformat(entry["last_run_at"])
-                    if last_run.tzinfo is None:
-                        last_run = last_run.replace(tzinfo=timezone.utc)
-                    if now - last_run < cooldown:
-                        skipped_cooldown = True
-                        continue
-                found = (manifest, proj_dir, candidate_repo)
-                break
 
-            if found is None:
-                self._run_maintenance(orch, self.workspace, "")
-                if skipped_cooldown:
-                    return {
-                        "status": "cooldown",
-                        "message": f"Cooldown active ({self.config.cooldown_minutes}min)",
-                    }
-                return {"status": "idle", "message": "No project in active window"}
+                last_run_at = row["last_run_at"]
+                if last_run_at is not None and now - as_utc(last_run_at) < cooldown:
+                    skipped_cooldown = True
+                    continue
 
-            manifest, proj_dir, repo = found
-            pid = proj_dir.name
+                conn.execute(
+                    """
+                    UPDATE publishing_queue
+                    SET status = 'running', updated_at = %s
+                    WHERE project_id = %s
+                    """,
+                    (now, pid),
+                )
+                return pid, skipped_cooldown
 
-            # A commit can land before record_run. Count that chapter before
-            # generating another one, using the progress already on disk.
-            reconciled = self.reconcile_committed_chapter(
-                manifest, proj_dir, orch=orch, day=day, now=now, repo=repo
+        return None, skipped_cooldown
+
+    def _list_stale_running_candidates(
+        self,
+        local: datetime,
+        today: date,
+        stale_cutoff: datetime,
+    ) -> list[str]:
+        """List serializing projects stuck in 'running' past ``lock_timeout_minutes``."""
+        candidates: list[str] = []
+        with PGPool.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT q.project_id, q.updated_at, q.chapters_today, q.today_date, p.schedule
+                FROM publishing_queue q
+                JOIN projects p ON p.project_id = q.project_id
+                WHERE p.status = 'serializing'
+                  AND q.status = 'running'
+                  AND q.updated_at <= %s
+                ORDER BY q.updated_at ASC, q.project_id ASC
+                """,
+                (stale_cutoff,),
+            ).fetchall()
+
+        for row in rows:
+            pid = row["project_id"]
+            schedule = dict(row["schedule"] or {})
+            window = schedule.get("preferred_time_window")
+            try:
+                if not is_in_window(local, window):
+                    continue
+            except ValueError:
+                logger.warning("skipping stale project %s with invalid window %r", pid, window)
+                continue
+            max_ch = int(schedule.get("max_chapters_per_day", 1) or 1)
+            chapters_today = int(row["chapters_today"] or 0) if row["today_date"] == today else 0
+            if chapters_today >= max_ch:
+                continue
+            candidates.append(pid)
+        return candidates
+
+    def _reclaim_stale_running(self, pid: str, now: datetime, stale_cutoff: datetime) -> bool:
+        """Re-verify and refresh a stale 'running' row while holding its advisory lock."""
+        with PGPool.transaction() as conn:
+            row = conn.execute(
+                """
+                SELECT q.project_id
+                FROM publishing_queue q
+                JOIN projects p ON p.project_id = q.project_id
+                WHERE q.project_id = %s
+                  AND p.status = 'serializing'
+                  AND q.status = 'running'
+                  AND q.updated_at <= %s
+                FOR UPDATE OF q SKIP LOCKED
+                """,
+                (pid, stale_cutoff),
+            ).fetchone()
+            if row is None:
+                return False
+            conn.execute(
+                "UPDATE publishing_queue SET updated_at = %s WHERE project_id = %s",
+                (now, pid),
             )
-            if reconciled is not None:
-                self._run_maintenance(orch, self.workspace, pid)
-                return {"status": "reconciled", **reconciled}
+            return True
 
-            # 5. generate chapter
-            next_chapter = manifest.progress.get("current_chapter", 0) + 1
-            repo.set_running(pid)
+    def _reset_to_pending(self, pid: str) -> None:
+        try:
+            with PGPool.transaction() as conn:
+                conn.execute(
+                    """
+                    UPDATE publishing_queue
+                    SET status = 'pending', updated_at = %s
+                    WHERE project_id = %s
+                    """,
+                    (datetime.now(timezone.utc), pid),
+                )
+        except Exception:
+            logger.exception("failed to reset %s to pending; stale recovery will reclaim it later", pid)
+
+    def _execute_claimed_project(
+        self,
+        orch: Any,
+        pid: str,
+        local: datetime,
+        today: date,
+    ) -> dict[str, Any]:
+        """Generate and commit one chapter for ``pid`` while its advisory lock is held."""
+        try:
+            manifest = self._projects.get(pid)
+            if manifest is None or manifest.status != "serializing":
+                self._reset_to_pending(pid)
+                return {
+                    "status": "idle",
+                    "project_id": pid,
+                    "message": f"Project {pid} is no longer serializing",
+                }
+
+            next_chapter = int(manifest.progress.get("current_chapter", 0) or 0) + 1
             result = orch.run_chapter_for_project(pid, next_chapter)
 
-            # re-read manifest (may have changed to suspended)
-            manifest = load_project_manifest(proj_dir)
-
-            if manifest.status == "serializing":
-                orch.final_commit(pid, result)
-
-                # re-read manifest after final_commit (which updated progress)
-                manifest = load_project_manifest(proj_dir)
-
-                # compute next scheduled time
+            manifest = self._projects.get(pid)
+            if manifest is not None and manifest.status == "serializing":
                 freq = manifest.schedule.get("frequency_hours", 24)
                 window = manifest.schedule.get("preferred_time_window")
-                next_at = as_utc(compute_next_scheduled(local, freq, window))
+                try:
+                    next_at = as_utc(compute_next_scheduled(local, freq, window))
+                except (ValueError, TypeError):
+                    logger.warning(
+                        "invalid preferred_time_window %r for %s; scheduling without window",
+                        window, pid,
+                    )
+                    next_at = as_utc(compute_next_scheduled(local, freq, None))
 
-                repo.record_run(pid, next_chapter, next_at, day=day)
-                manifest.schedule["next_scheduled_at"] = next_at.isoformat()
-                orch._write_manifest(proj_dir, manifest)
-
-                # 6. daily maintenance (expire choices, weekly polls)
-                self._run_maintenance(orch, proj_dir, pid)
-
+                orch.final_commit(
+                    pid,
+                    result,
+                    queue_update={
+                        "chapter_seq": next_chapter,
+                        "next_scheduled_at": next_at,
+                        "day": today,
+                    },
+                )
+                self._run_maintenance(orch, pid)
                 return {
                     "status": "generated",
                     "project_id": pid,
                     "chapter_seq": next_chapter,
                     "next_scheduled_at": next_at.isoformat(),
                 }
-            else:
-                # circuit breaker triggered — mark as pending for next window
-                repo.set_idle(pid)
-                self._run_maintenance(orch, self.workspace, pid)
-                return {
-                    "status": "suspended",
-                    "project_id": pid,
-                    "chapter_seq": next_chapter,
-                    "message": "Quality gate suspended the project",
-                }
 
-        except Exception:
-            logger.exception("run_cycle failed for %s", pid or "unknown")
-            # ensure project is not left in 'running' state
-            if pid and repo:
-                try:
-                    repo.set_idle(pid)
-                except Exception:
-                    logger.exception("failed to reset %s to idle; it may stay marked running", pid)
-            return {"status": "error", "project_id": pid, "message": "Unexpected error during cycle"}
-        finally:
-            try:
-                lock.release()
-            except Exception:
-                logger.warning("scheduler lock release failed", exc_info=True)
+            # Circuit breaker triggered — do not auto-retry suspended projects.
+            self._reset_to_pending(pid)
+            self._run_maintenance(orch, pid)
+            return {
+                "status": "suspended",
+                "project_id": pid,
+                "chapter_seq": next_chapter,
+                "message": "Quality gate suspended the project",
+            }
+        except Exception as exc:
+            logger.exception("run_cycle failed for %s", pid)
+            self._reset_to_pending(pid)
+            return {
+                "status": "error",
+                "project_id": pid,
+                "message": str(exc) or "Unexpected error during cycle",
+            }
 
-    def _run_maintenance(self, orch: Any, proj_dir: Path, pid: str) -> None:
+    # ── run cycle ──────────────────────────────────────────────────
+
+    def run_cycle(self, llm: Any) -> dict[str, Any]:
+        """Execute one scheduling cycle without holding long PG transactions.
+
+        Short PG transaction claims a due ``serializing`` project row with
+        ``FOR UPDATE OF q SKIP LOCKED`` and sets it to ``running``. Slow LLM
+        generation and single-transaction chapter commit then execute outside
+        that transaction under ``PGPool.advisory_lock("project:" + pid)``.
+        """
+        from ai_novel.orchestrator.app import NovelOrchestrator
+
+        self.ensure_config()
+        now = datetime.now(timezone.utc)
+        local = wall_clock(now, self.config.timezone)
+        today = local.date()
+        cooldown = timedelta(minutes=self.config.cooldown_minutes)
+        stale_cutoff = now - timedelta(seconds=self.config.lock_timeout_seconds)
+        orch = NovelOrchestrator(llm)
+
+        # 1. Try claiming a due pending serializing project in a short transaction.
+        pid, skipped_cooldown = self._claim_pending_due(now, local, today, cooldown)
+        if pid is not None:
+            lock_key = f"project:{pid}"
+            with PGPool.advisory_lock(lock_key) as acquired:
+                if not acquired:
+                    self._reset_to_pending(pid)
+                    return {
+                        "status": "locked",
+                        "project_id": pid,
+                        "message": "Project advisory lock is held by another worker",
+                    }
+                return self._execute_claimed_project(orch, pid, local, today)
+
+        # 2. Recover stale 'running' jobs whose advisory lock is no longer held.
+        for stale_pid in self._list_stale_running_candidates(local, today, stale_cutoff):
+            lock_key = f"project:{stale_pid}"
+            with PGPool.advisory_lock(lock_key) as acquired:
+                if not acquired:
+                    continue
+                if not self._reclaim_stale_running(stale_pid, now, stale_cutoff):
+                    continue
+                logger.warning("Reclaimed stale running job for project %s", stale_pid)
+                return self._execute_claimed_project(orch, stale_pid, local, today)
+
+        # 3. No eligible project claimed — run daily maintenance once.
+        self._run_maintenance(orch, "")
+        if skipped_cooldown:
+            return {
+                "status": "cooldown",
+                "message": f"Cooldown active ({self.config.cooldown_minutes}min)",
+            }
+        return {"status": "idle", "message": "No project in active window"}
+
+    def _run_maintenance(self, orch: Any, pid: str) -> None:
         """Daily maintenance: expire stale choices and trigger weekly polls."""
         try:
             orch._daily_maintenance()
@@ -783,86 +652,79 @@ class TimeSlottedScheduler:
     # ── status display ─────────────────────────────────────────────
 
     def get_status_table(self, verbose: bool = False) -> str:
-        """Generate a human-readable status table for all projects."""
+        """Generate a human-readable status table using a single PG connection."""
         sep = "─" * 110
         header = f" {'项目':<12} {'状态':<6}  {'窗口':<12} {'进度':<6} {'总章/字':<10} {'互动':<8} {'记忆':<8} {'上次运行':<16}"
         lines = [header, sep]
-        for manifest, proj_dir in self.discover_projects():
-            pid = manifest.project_id
-            status = manifest.status
-            window = manifest.schedule.get("preferred_time_window") or "-"
-            max_ch = manifest.schedule.get("max_chapters_per_day", 1)
 
-            novel_db = proj_dir / "novel.db"
-            has_novel_db = not novel_db.is_symlink() and novel_db.exists()
-            if has_novel_db:
-                repo = QueueRepository(novel_db)
-                chapters_today = repo.get_chapters_today(pid, day=self.local_day())
-                entry = repo.get(pid)
-            else:
-                repo = None
-                chapters_today = 0
-                entry = None
-            progress_str = f"{chapters_today}/{max_ch}"
+        today = _coerce_day(self.local_day(), datetime.now(timezone.utc).date())
+        with PGPool.connection() as conn:
+            rows = conn.execute(
+                """
+                SELECT
+                    p.project_id,
+                    p.status,
+                    p.title,
+                    p.schedule,
+                    p.progress,
+                    q.last_run_at,
+                    q.chapters_today,
+                    q.today_date,
+                    COALESCE(pv.cnt, 0) + COALESCE(cv.cnt, 0) AS vote_count
+                FROM projects p
+                LEFT JOIN publishing_queue q ON q.project_id = p.project_id
+                LEFT JOIN (
+                    SELECT project_id, COUNT(*) AS cnt FROM plot_votes GROUP BY project_id
+                ) pv ON pv.project_id = p.project_id
+                LEFT JOIN (
+                    SELECT project_id, COUNT(*) AS cnt FROM character_votes GROUP BY project_id
+                ) cv ON cv.project_id = p.project_id
+                ORDER BY p.created_at ASC, p.project_id ASC
+                """
+            ).fetchall()
 
-            total_chapters = manifest.progress.get("current_chapter", 0)
-            total_words = manifest.progress.get("total_published_words", 0)
-            words_k = f"{total_words / 1000:.1f}K" if total_words >= 1000 else str(total_words)
-            chapters_str = f"{total_chapters}章/{words_k}"
+            for row in rows:
+                pid = row["project_id"]
+                status = row["status"]
+                schedule = dict(row["schedule"] or {})
+                progress = dict(row["progress"] or {})
+                window = schedule.get("preferred_time_window") or "-"
+                max_ch = int(schedule.get("max_chapters_per_day", 1) or 1)
 
-            # interactions count (actual votes from platform.db)
-            interactions = ""
-            try:
-                platform_db = self.workspace / "platform.db"
-                if (
-                    platform_db.exists()
-                    and not platform_db.is_symlink()
-                    and has_novel_db
-                ):
-                    pdb = DBManager.get(platform_db)
-                    novel_conn = DBManager.get(novel_db)
-                    choice_ids = [r[0] for r in novel_conn.execute(
-                        "SELECT choice_id FROM plot_choices WHERE project_id = ?", (pid,)
-                    ).fetchall()]
-                    poll_ids = [r[0] for r in novel_conn.execute(
-                        "SELECT poll_id FROM character_polls WHERE project_id = ?", (pid,)
-                    ).fetchall()]
-                    total = _count_votes_in_batches(
-                        pdb, "plot_votes", "choice_id", choice_ids
-                    )
-                    total += _count_votes_in_batches(
-                        pdb, "character_votes", "poll_id", poll_ids
-                    )
-                    interactions = f"{total}票" if total > 0 else "-"
+                chapters_today = int(row["chapters_today"] or 0) if row["today_date"] == today else 0
+                progress_str = f"{chapters_today}/{max_ch}"
+
+                total_chapters = int(progress.get("current_chapter", 0) or 0)
+                total_words = int(progress.get("total_published_words", 0) or 0)
+                words_k = f"{total_words / 1000:.1f}K" if total_words >= 1000 else str(total_words)
+                chapters_str = f"{total_chapters}章/{words_k}"
+
+                vote_count = int(row["vote_count"] or 0)
+                interactions = f"{vote_count}票" if vote_count > 0 else "-"
+
+                try:
+                    size = L2Store.directory_size_bytes(pid, conn=conn)
+                    memory_str = f"{size // 1024}KB" if size is not None else "-"
+                except Exception:
+                    memory_str = "-"
+
+                last_run_raw = row["last_run_at"]
+                if last_run_raw is not None:
+                    last_run = as_utc(last_run_raw).isoformat()[:16].replace("T", " ")
                 else:
-                    interactions = "-"
-            except Exception:
-                interactions = "-"
+                    last_run = "-"
 
-            # L2 memory size
-            memory_str = ""
-            try:
-                size = L2Store.directory_size_bytes(proj_dir)
-                memory_str = f"{size // 1024}KB" if size is not None else "-"
-            except Exception:
-                memory_str = "-"
+                status_cn = {
+                    "init": "待确认",
+                    "serializing": "连载中",
+                    "suspended": "已熔断",
+                    "completed": "已完结",
+                }.get(status, status)
 
-            # last run
-            last_run = ""
-            if entry and entry.get("last_run_at"):
-                last_run = str(entry["last_run_at"])[:16].replace("T", " ")
-            else:
-                last_run = "-"
-
-            status_cn = {
-                "init": "待确认", "serializing": "连载中",
-                "suspended": "已熔断", "completed": "已完结",
-            }.get(status, status)
-
-            title = (manifest.title or pid)[:12]
-            lines.append(
-                f" {title:<12}  {status_cn:<6}  {window:<12}  {progress_str:<6}  {chapters_str:<10}  {interactions:<8}  {memory_str:<8}  {last_run:<16}"
-            )
-            if verbose:
-                lines.append(f"   PID: {pid}")
+                title = (row["title"] or pid)[:12]
+                lines.append(
+                    f" {title:<12}  {status_cn:<6}  {window:<12}  {progress_str:<6}  {chapters_str:<10}  {interactions:<8}  {memory_str:<8}  {last_run:<16}"
+                )
+                if verbose:
+                    lines.append(f"   PID: {pid}")
         return "\n".join(lines)

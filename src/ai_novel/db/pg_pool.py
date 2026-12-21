@@ -231,6 +231,92 @@ class PGPool:
                 yield conn
 
     @classmethod
+    @contextmanager
+    def advisory_lock(cls, lock_key: str) -> Iterator[bool]:
+        """Acquire a session-level PostgreSQL advisory lock on an idle pooled connection.
+
+        Yields ``True`` if the lock was acquired, ``False`` if another session
+        currently holds it. The connection stays outside any transaction block
+        while yielded so slow operations (such as LLM calls) never hold an
+        open ``idle in transaction`` snapshot. If unlocking fails or the
+        connection breaks, the connection is closed and discarded rather than
+        being returned to the pool with a held lock.
+        """
+        if not isinstance(lock_key, str) or not lock_key.strip():
+            raise ValueError(f"lock_key must be a non-empty string, got {lock_key!r}.")
+        pool = cls._get_pool()
+        conn = pool.getconn()
+        orig_autocommit = conn.autocommit
+        acquired = False
+        poisoned = False
+        try:
+            if not conn.autocommit:
+                conn.rollback()
+                conn.autocommit = True
+            row = conn.execute(
+                "SELECT pg_try_advisory_lock(hashtextextended(%s, 0)) AS acquired",
+                (lock_key,),
+            ).fetchone()
+            acquired = bool(row["acquired"] if isinstance(row, dict) else row[0])
+            yield acquired
+        finally:
+            if acquired:
+                try:
+                    if conn.closed or conn.broken:
+                        poisoned = True
+                    else:
+                        if not conn.autocommit:
+                            conn.rollback()
+                            conn.autocommit = True
+                        unlock_row = conn.execute(
+                            "SELECT pg_advisory_unlock(hashtextextended(%s, 0)) AS unlocked",
+                            (lock_key,),
+                        ).fetchone()
+                        unlocked = bool(
+                            unlock_row["unlocked"]
+                            if isinstance(unlock_row, dict)
+                            else unlock_row[0]
+                        )
+                        if not unlocked:
+                            logger.warning(
+                                "pg_advisory_unlock returned false for lock_key=%r; discarding connection.",
+                                lock_key,
+                            )
+                            poisoned = True
+                except Exception:
+                    logger.warning(
+                        "Failed to release advisory lock for lock_key=%r; discarding connection.",
+                        lock_key,
+                        exc_info=True,
+                    )
+                    poisoned = True
+            if not poisoned:
+                try:
+                    if not conn.closed and not conn.broken and conn.autocommit != orig_autocommit:
+                        conn.autocommit = orig_autocommit
+                except Exception:
+                    logger.warning(
+                        "Failed to restore autocommit on advisory lock connection; discarding.",
+                        exc_info=True,
+                    )
+                    poisoned = True
+            if poisoned:
+                try:
+                    conn.close()
+                except Exception:
+                    logger.warning(
+                        "Error closing poisoned advisory lock connection.",
+                        exc_info=True,
+                    )
+            try:
+                pool.putconn(conn)
+            except Exception:
+                logger.warning(
+                    "Error returning advisory lock connection to pool.",
+                    exc_info=True,
+                )
+
+    @classmethod
     def close(cls) -> None:
         """Close the active connection pool (idempotent)."""
         with cls._lock:

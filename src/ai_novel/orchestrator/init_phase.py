@@ -1,13 +1,25 @@
+"""Project initialization phase running LLM calls in an in-memory staging L2 view.
+
+None of the four serial LLM calls run inside a PostgreSQL transaction. Once all
+13 L2 modules are derived and validated in memory, ``persist()`` writes the
+``projects`` row, all 13 ``l2_documents`` rows, and the initial ``l1_buffers``
+row atomically inside a single short ``PGPool.transaction()``.
+"""
+from __future__ import annotations
+
+import copy
 import json
 import logging
-from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
-from ai_novel.memory.l2_store import L2Store
-from ai_novel.memory.context_assembly import assemble_context
+import psycopg
+
 from ai_novel.agents.prompts import get_prompt
-from ai_novel.models import EnhancedDirection
-from ai_novel.utils import extract_json
+from ai_novel.memory.context_assembly import assemble_context
+from ai_novel.memory.l2_store import L2Store, _DEFAULT_MODULE_SPECS
+from ai_novel.models import AMSDocument, EnhancedDirection, ProjectManifest
+from ai_novel.utils import extract_json, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -16,6 +28,92 @@ LLMType = Any
 
 class InitPhaseError(RuntimeError):
     """A core init step produced unusable output; the project must not be created."""
+
+
+class ProjectAlreadyExists(Exception):
+    """Raised when init is asked to rebuild a project that already exists."""
+
+    def __init__(self, project_id: str):
+        self.project_id = project_id
+        super().__init__(f"Project '{project_id}' already exists. Refusing to reinitialize.")
+
+
+class _StagingL2Store(L2Store):
+    """In-memory L2Store view used during init before anything is persisted to PG."""
+
+    def __init__(self, project_id: str):
+        super().__init__(project_id)
+        self._docs: dict[str, AMSDocument] = {}
+
+    def write(
+        self,
+        doc: AMSDocument,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        if not isinstance(doc, AMSDocument):
+            raise TypeError(f"Expected AMSDocument, got {type(doc).__name__}")
+        module_name = validate_path_segment(doc.module_name, field_name="module_name")
+        self._docs[module_name] = doc.model_copy(deep=True)
+
+    def read(
+        self,
+        module_name: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> AMSDocument | None:
+        safe_module = validate_path_segment(module_name, field_name="module_name")
+        doc = self._docs.get(safe_module)
+        return doc.model_copy(deep=True) if doc is not None else None
+
+    def read_payload(
+        self,
+        module_name: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, Any]:
+        doc = self.read(module_name)
+        return copy.deepcopy(doc.payload) if doc is not None else {}
+
+    def read_all(
+        self,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, AMSDocument]:
+        return {k: v.model_copy(deep=True) for k, v in sorted(self._docs.items())}
+
+    def delete(
+        self,
+        module_name: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> bool:
+        safe_module = validate_path_segment(module_name, field_name="module_name")
+        return self._docs.pop(safe_module, None) is not None
+
+    def clear(self, conn: psycopg.Connection[Any] | None = None) -> int:
+        count = len(self._docs)
+        self._docs.clear()
+        return count
+
+    def list_modules(
+        self,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[str]:
+        return sorted(self._docs.keys())
+
+    def init_defaults(
+        self,
+        _project_id: str | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        for agent_id, module_name in _DEFAULT_MODULE_SPECS:
+            self.write(
+                AMSDocument(
+                    agent_id=agent_id,
+                    module_name=module_name,
+                    module_type="L2_GLOBAL_STATE",
+                    update_timestamp=now,
+                    updated_by="system",
+                    payload={},
+                )
+            )
 
 
 def _format_enhanced_preferences(direction: EnhancedDirection) -> str:
@@ -71,10 +169,12 @@ def _parse_core_output(raw: str, step: str) -> dict[str, Any]:
 
 
 class InitPhaseRunner:
-    def __init__(self, project_dir: Path, llm: LLMType):
-        self.project_dir = project_dir
+    """Stages all init LLM calls and L2 derivation in memory, then persists atomically."""
+
+    def __init__(self, project_id: str, llm: LLMType):
+        self.project_id = validate_path_segment(project_id, field_name="project_id")
         self.llm = llm
-        self.l2 = L2Store(project_dir)
+        self.l2: L2Store = _StagingL2Store(self.project_id)
 
     def _write_l2_payload(self, module_name: str, payload: dict[str, Any]) -> None:
         doc = self.l2.read(module_name)
@@ -203,7 +303,6 @@ class InitPhaseRunner:
         protagonist = psycho.get("protagonist") if isinstance(psycho.get("protagonist"), dict) else {}
         supporting = psycho.get("supporting") if isinstance(psycho.get("supporting"), list) else []
 
-        # Build name → ID map and ID list
         node_ids: list[str] = []
         if protagonist and protagonist.get("name"):
             cg.get_or_create_node(
@@ -220,7 +319,6 @@ class InitPhaseRunner:
                 cg.get_or_create_node(cid, name=char.get("name", f"角色{i}"), char_type="supporting", tier=tier)
                 node_ids.append(cid)
 
-        # Directly create edges from node list — PROTAG ↔ every supporting, supporting ↔ supporting
         if "PROTAG" in node_ids:
             for cid in node_ids:
                 if cid != "PROTAG":
@@ -231,14 +329,14 @@ class InitPhaseRunner:
                     cg.add_edge(from_id=a, to_id=b, relation_type="ally", direction="friendly")
 
         cg.update_metrics()
-        payload = cg.to_payload()
-        self._write_l2_payload("Character_Graph", payload)
+        self._write_l2_payload("Character_Graph", cg.to_payload())
 
     def generate_proposal(
         self,
         direction: str,
         preferences: EnhancedDirection | None = None,
     ) -> str:
+        """Render the proposal markdown string from staged L2 modules (no disk writes)."""
         genre = self.l2.read_payload("Genre_Engine")
         world = self.l2.read_payload("World_Codex")
         story = self.l2.read_payload("Story_Graph")
@@ -263,7 +361,7 @@ class InitPhaseRunner:
 
         preferences_block = _format_enhanced_preferences(preferences) if preferences else ""
         protagonist_card = psycho.get("protagonist") if isinstance(psycho.get("protagonist"), dict) else {}
-        proposal = f"""# 《创作方案确认书》
+        return f"""# 《创作方案确认书》
 
 ## 创作方向
 {direction}{preferences_block}
@@ -292,14 +390,12 @@ class InitPhaseRunner:
 ---
 **状态**: 待确认 | 回复「确认」即可开工
 """
-        path = self.project_dir / "project_proposal.md"
-        path.write_text(proposal, encoding="utf-8")
-        return str(path)
 
     def run(self, direction: str | EnhancedDirection) -> str:
+        """Execute all 4 LLM steps and derive all 13 L2 modules in memory."""
         preferences = direction if isinstance(direction, EnhancedDirection) else None
         direction_str = direction.to_direction_string() if isinstance(direction, EnhancedDirection) else direction
-        self.l2.init_defaults(self.project_dir.name)
+        self.l2.init_defaults(self.project_id)
         genre = self.run_genre_specialist(direction)
         world = self.run_world_builder(direction, genre)
         story = self.run_narrative_designer(direction, world)
@@ -319,6 +415,55 @@ class InitPhaseRunner:
         if preferences is not None:
             return self.generate_proposal(direction_str, preferences=preferences)
         return self.generate_proposal(direction_str)
+
+    def persist(
+        self,
+        manifest: ProjectManifest,
+        *,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> ProjectManifest:
+        """Atomically persist project metadata, all 13 staged L2 modules, and initial L1 buffer."""
+        from ai_novel.db.pg_pool import PGPool
+        from ai_novel.db.project_repo import ProjectRepository
+
+        if manifest.project_id != self.project_id:
+            raise ValueError(
+                f"Manifest project_id {manifest.project_id!r} does not match runner project_id {self.project_id!r}"
+            )
+
+        staged_docs = self.l2.read_all()
+        expected_modules = {name for _, name in _DEFAULT_MODULE_SPECS}
+        missing = sorted(expected_modules - set(staged_docs.keys()))
+        if missing:
+            raise InitPhaseError(
+                f"Staged L2 state is incomplete for '{self.project_id}'; missing modules: {', '.join(missing)}"
+            )
+
+        def _do_persist(c: psycopg.Connection[Any]) -> ProjectManifest:
+            project_repo = ProjectRepository()
+            try:
+                created = project_repo.create(manifest, conn=c)
+            except psycopg.errors.UniqueViolation as exc:
+                raise ProjectAlreadyExists(self.project_id) from exc
+
+            real_l2 = L2Store(self.project_id)
+            for module_name in sorted(staged_docs):
+                real_l2.write(staged_docs[module_name], conn=c)
+
+            c.execute(
+                """
+                INSERT INTO l1_buffers (project_id)
+                VALUES (%s)
+                ON CONFLICT (project_id) DO NOTHING
+                """,
+                (self.project_id,),
+            )
+            return created
+
+        if conn is not None:
+            return _do_persist(conn)
+        with PGPool.transaction() as c:
+            return _do_persist(c)
 
     def _init_voice_fingerprints(self, psycho: dict[str, Any]) -> None:
         fingerprints = {}
@@ -386,10 +531,9 @@ class InitPhaseRunner:
         })
 
     def _init_tension_architecture(self) -> None:
-        from ai_novel.memory.tension_tracker import TensionTracker
+        from ai_novel.memory.tension_tracker import _DEFAULT_PAYLOAD
 
-        tracker = TensionTracker(self.project_dir)
-        tracker.save(tracker.load())
+        self._write_l2_payload("Tension_Architecture", copy.deepcopy(_DEFAULT_PAYLOAD))
 
     def _init_seed_pool(self, story: dict[str, Any]) -> None:
         sg_doc = self.l2.read("Story_Graph")
@@ -402,7 +546,6 @@ class InitPhaseRunner:
             _ensure_type(seed_pool, "convergence_protocol", dict, {})
             _ensure_type(sg_doc.payload, "active_seeds", list, [])
 
-            # Migrate old seeds[] to seed_pool.seeds[] as structured seeds
             legacy_seeds = sg_doc.payload.get("seeds")
             if not isinstance(legacy_seeds, list):
                 legacy_seeds = []
@@ -419,7 +562,6 @@ class InitPhaseRunner:
                     seed_pool["seeds"].append(seed.model_dump())
                     sg_doc.payload["active_seeds"].append(str(seed_title))
 
-            # Per-volume convergence gates come from a fixed template, not the LLM.
             from ai_novel.memory.seed_manager import build_volume_gates
             conv = seed_pool["convergence_protocol"]
             if not isinstance(conv.get("per_volume_gates"), list) or not conv["per_volume_gates"]:
