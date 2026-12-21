@@ -1,7 +1,6 @@
 """Stateless PostgreSQL-backed user service."""
 from __future__ import annotations
 
-import secrets
 from typing import Any
 
 import psycopg
@@ -28,13 +27,18 @@ class UserService:
         conn: psycopg.Connection[Any] | None = None,
     ) -> User:
         user = self.store.get_user(user_id, conn=conn)
+        if user is not None and user.api_token:
+            return user
+        # Another caller may be doing the same: write only what is missing, then return
+        # what is stored, so nobody is handed a token that was overwritten.
         if user is None:
-            user = User(user_id=user_id)
-            self.store.save_user(user, conn=conn)
-        elif not user.api_token:
-            user = user.model_copy(update={"api_token": secrets.token_hex(16)})
-            self.store.save_user(user, conn=conn)
-        return user
+            self.store.create_user(User(user_id=user_id), conn=conn)
+        else:
+            self.store.fill_blank_api_token(user_id, conn=conn)
+        stored = self.store.get_user(user_id, conn=conn)
+        if stored is None:
+            raise ValueError(f"User '{user_id}' could not be created")
+        return stored
 
     def update_progress(
         self,

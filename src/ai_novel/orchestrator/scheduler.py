@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import logging
 from datetime import date, datetime, timedelta, timezone
-from typing import Any, Optional
+from typing import Any, Collection, Optional
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import psycopg
@@ -363,6 +363,7 @@ class TimeSlottedScheduler:
         local: datetime,
         today: date,
         cooldown: timedelta,
+        exclude: Collection[str] = (),
     ) -> tuple[str | None, bool]:
         """Atomically claim one eligible pending serializing project using per-row SKIP LOCKED.
 
@@ -372,7 +373,8 @@ class TimeSlottedScheduler:
         expected window time) and does not block intra-day multi-chapter runs.
 
         Locking one candidate row at a time avoids locking out unrelated pending
-        projects when two workers run concurrently.
+        projects when two workers run concurrently. ``exclude`` lists projects this
+        cycle already found busy.
         """
         skipped_cooldown = False
         # 1. Ensure every serializing project has a queue row before discovery.
@@ -416,6 +418,8 @@ class TimeSlottedScheduler:
         candidates: list[str] = []
         for row in rows:
             pid = row["project_id"]
+            if pid in exclude:
+                continue
             schedule = dict(row["schedule"] or {})
             window = schedule.get("preferred_time_window")
             try:
@@ -654,19 +658,18 @@ class TimeSlottedScheduler:
         stale_cutoff = now - timedelta(seconds=self.config.lock_timeout_seconds)
         orch = NovelOrchestrator(llm)
 
-        # 1. Try claiming a due pending serializing project in a short transaction.
-        pid, skipped_cooldown = self._claim_pending_due(now, local, today, cooldown)
-        if pid is not None:
-            lock_key = f"project:{pid}"
-            with PGPool.advisory_lock(lock_key) as acquired:
-                if not acquired:
-                    self._reset_to_pending(pid)
-                    return {
-                        "status": "locked",
-                        "project_id": pid,
-                        "message": "Project advisory lock is held by another worker",
-                    }
-                return self._execute_claimed_project(orch, pid, local, today)
+        # 1. Try claiming a due pending serializing project in a short transaction. A
+        # project someone else holds (e.g. a manual ``continue``) must not stall the rest.
+        busy: list[str] = []
+        while True:
+            pid, skipped_cooldown = self._claim_pending_due(now, local, today, cooldown, exclude=busy)
+            if pid is None:
+                break
+            with PGPool.advisory_lock(f"project:{pid}") as acquired:
+                if acquired:
+                    return self._execute_claimed_project(orch, pid, local, today)
+            self._reset_to_pending(pid)
+            busy.append(pid)
 
         # 2. Recover stale 'running' jobs whose advisory lock is no longer held.
         for stale_pid in self._list_stale_running_candidates(local, today, stale_cutoff):
@@ -678,6 +681,13 @@ class TimeSlottedScheduler:
                     continue
                 logger.warning("Reclaimed stale running job for project %s", stale_pid)
                 return self._execute_claimed_project(orch, stale_pid, local, today)
+
+        if busy:
+            return {
+                "status": "locked",
+                "project_id": busy[0],
+                "message": "Project advisory lock is held by another worker",
+            }
 
         # 3. No eligible project claimed — run daily maintenance once.
         self._run_maintenance(orch, "")

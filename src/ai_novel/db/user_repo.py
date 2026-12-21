@@ -57,7 +57,7 @@ def _ensure_user(conn: psycopg.Connection[Any], user_id: str) -> None:
         """
         INSERT INTO users (user_id, openid, nickname, api_token, created_at, updated_at)
         VALUES (%s, %s, %s, %s, %s, %s)
-        ON CONFLICT (user_id) DO NOTHING
+        ON CONFLICT DO NOTHING
         """,
         (user_id, user_id, "一个安静的读者", secrets.token_hex(16), now, now),
     )
@@ -91,6 +91,53 @@ class UserRepository:
     """Stateless PostgreSQL repository for reader identity and activity."""
 
     # ---- users ----
+
+    def create_user(
+        self,
+        user,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> bool:
+        """Insert a new reader; return ``False`` and change nothing if the id is taken."""
+        from ai_novel.user.models import User
+
+        if not isinstance(user, User):
+            raise TypeError(f"expected User, got {type(user).__name__}")
+        user.api_token = user.api_token or secrets.token_hex(16)
+        with _write_conn(conn) as c:
+            # No conflict target: a concurrent insert may hit ``openid`` before ``user_id``.
+            row = c.execute(
+                """
+                INSERT INTO users (
+                    user_id, openid, nickname, avatar_url, settings, api_token, created_at, updated_at
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT DO NOTHING
+                RETURNING user_id
+                """,
+                (
+                    user.user_id,
+                    user.user_id,
+                    user.nickname,
+                    user.avatar,
+                    _jsonb(user.settings),
+                    user.api_token,
+                    _to_utc(user.joined_at),
+                    _now_utc(),
+                ),
+            ).fetchone()
+        return row is not None
+
+    def fill_blank_api_token(
+        self,
+        user_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        """Give a reader without a token one, never replacing a token already handed out."""
+        with _write_conn(conn) as c:
+            c.execute(
+                "UPDATE users SET api_token = %s, updated_at = %s WHERE user_id = %s AND api_token = ''",
+                (secrets.token_hex(16), _now_utc(), user_id),
+            )
 
     def save_user(
         self,

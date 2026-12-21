@@ -35,7 +35,7 @@ alembic upgrade head
 | `DATABASE_URL` | PostgreSQL 连接串（例如 `postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel`） |
 | `TEST_DATABASE_URL` | 独立测试库连接串（库名必须包含 `test`） |
 | `DB_POOL_MIN_SIZE` | 连接池最小连接数，默认 `2` |
-| `DB_POOL_MAX_SIZE` | 连接池最大连接数，默认 `20` |
+| `DB_POOL_MAX_SIZE` | 连接池最大连接数，至少为 `2`，默认 `20` |
 | `DEEPSEEK_API_KEY` | DeepSeek 密钥，生成章节时必填 |
 | `DEEPSEEK_MODEL` | 模型名，默认 `deepseek-flash` |
 | `EMBEDDING_LOCAL_MODEL` | 本地 embedding 模型，默认 `BAAI/bge-small-zh-v1.5`（512 维） |

@@ -35,7 +35,7 @@ Without `DEEPSEEK_API_KEY`, generation commands refuse to write chapter text. Se
 | `DATABASE_URL` | PostgreSQL connection URL (for example `postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel`) |
 | `TEST_DATABASE_URL` | Isolated PostgreSQL URL for pytest (database name must contain `test`) |
 | `DB_POOL_MIN_SIZE` | Minimum `psycopg_pool` connections. Default `2` |
-| `DB_POOL_MAX_SIZE` | Maximum `psycopg_pool` connections. Default `20` |
+| `DB_POOL_MAX_SIZE` | Maximum `psycopg_pool` connections, at least `2`. Default `20` |
 | `DEEPSEEK_API_KEY` | DeepSeek key. Required for chapter generation |
 | `DEEPSEEK_MODEL` | Model name. Default `deepseek-flash` |
 | `EMBEDDING_LOCAL_MODEL` | Local embedding model. Default `BAAI/bge-small-zh-v1.5` (512 dimensions) |

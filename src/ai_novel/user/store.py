@@ -26,6 +26,15 @@ class UserStore:
         validate_path_segment(user.user_id, field_name="user_id")
         self._db.save_user(user, conn=conn)
 
+    def create_user(self, user: User, conn: psycopg.Connection[Any] | None = None) -> bool:
+        """Insert a new reader; ``False`` if the id is already taken."""
+        validate_path_segment(user.user_id, field_name="user_id")
+        return self._db.create_user(user, conn=conn)
+
+    def fill_blank_api_token(self, user_id: str, conn: psycopg.Connection[Any] | None = None) -> None:
+        validate_path_segment(user_id, field_name="user_id")
+        self._db.fill_blank_api_token(user_id, conn=conn)
+
     def get_user(self, user_id: str, conn: psycopg.Connection[Any] | None = None) -> User | None:
         validate_path_segment(user_id, field_name="user_id")
         return self._db.get_user(user_id, conn=conn)

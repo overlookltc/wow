@@ -9,6 +9,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
 
+import psycopg
 from dotenv import load_dotenv
 
 from ai_novel.db.chapter_repo import ChapterRepository, export_project_chapters
@@ -354,6 +355,14 @@ def main():
         print("Error: Input ended unexpectedly (EOF).", file=sys.stderr)
         sys.exit(1)
     except (LLMNotConfiguredError, InitPhaseError, ProjectAlreadyExists, ValueError) as e:
+        print(f"Error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except psycopg.Error as e:
+        logger.debug("command failed", exc_info=True)
+        print(f"Error: database error: {e}", file=sys.stderr)
+        sys.exit(1)
+    except OSError as e:
+        logger.debug("command failed", exc_info=True)
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
@@ -736,7 +745,9 @@ def _main():
                 uid = args.user_id or f"u_{uuid.uuid4().hex[:8]}"
                 validate_path_segment(uid, field_name="user_id")
                 user = User(user_id=uid, nickname=args.nickname)
-                svc.store.save_user(user)
+                if not svc.store.create_user(user):
+                    print(f"Error: User '{uid}' already exists.", file=sys.stderr)
+                    sys.exit(1)
                 stored = svc.store.get_user(uid) or user
                 print(json.dumps(stored.model_dump(mode="json"), indent=2, ensure_ascii=False))
             elif sub == "info":

@@ -27,6 +27,8 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_POOL_MIN_SIZE = 2
 DEFAULT_POOL_MAX_SIZE = 20
+# ``advisory_lock`` keeps one connection while the locked work uses another.
+MIN_POOL_MAX_SIZE = 2
 DEFAULT_VECTOR_DIM = 512
 
 _VECTOR_TYPE_RE = re.compile(r"^vector\((\d+)\)$")
@@ -93,9 +95,14 @@ def parse_pool_size(value: int | str, *, name: str) -> int:
 
 
 def validate_pool_bounds(min_size: int | str, max_size: int | str) -> tuple[int, int]:
-    """Validate pool min_size / max_size bounds (positive ints, min <= max)."""
+    """Validate pool min_size / max_size bounds (positive ints, min <= max, max >= 2)."""
     min_val = parse_pool_size(min_size, name="DB_POOL_MIN_SIZE")
     max_val = parse_pool_size(max_size, name="DB_POOL_MAX_SIZE")
+    if max_val < MIN_POOL_MAX_SIZE:
+        raise ValueError(
+            f"DB_POOL_MAX_SIZE must be >= {MIN_POOL_MAX_SIZE}, got {max_val}: "
+            "a project lock and the work it protects each need a connection."
+        )
     if min_val > max_val:
         raise ValueError(
             f"DB_POOL_MIN_SIZE ({min_val}) must be <= DB_POOL_MAX_SIZE ({max_val})."

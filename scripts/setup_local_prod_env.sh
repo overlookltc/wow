@@ -17,6 +17,17 @@ load_env_var() {
     grep "^${key}=" "$DEV_ENV" 2>/dev/null | head -1 | cut -d= -f2-
 }
 
+# 输出 DATABASE_URL=... 行。值用单引号包裹：连接串中的 & ? $ 等字符在 source 时会被 shell 解释。
+database_url_line() {
+    local url
+    url="$(load_env_var "DATABASE_URL")"
+    case "$url" in
+        \"*\"|\'*\') url="${url:1:${#url}-2}" ;;
+    esac
+    url="${url:-postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel}"
+    printf "DATABASE_URL='%s'\n" "$(printf '%s' "$url" | sed "s/'/'\\\\''/g")"
+}
+
 echo "=== AI Novel DeepAgents - 本地预生产环境初始化 ==="
 echo "项目根目录: $PROJECT_ROOT"
 
@@ -32,17 +43,20 @@ fi
 if [ -f "$ENV_FILE" ] && grep -q "DEEPSEEK_API_KEY=sk-" "$ENV_FILE" 2>/dev/null; then
     chmod 600 "$ENV_FILE"
     echo "[SKIP] .env.prod.local 已存在且包含 API Key"
+    if ! grep -qE '^(export[[:space:]]+)?DATABASE_URL=.' "$ENV_FILE"; then
+        # 旧版（SQLite 时期）生成的文件没有 DATABASE_URL；前置换行以防文件末尾缺少换行符。
+        { echo ""; database_url_line; } >> "$ENV_FILE"
+        echo "[OK] 向 .env.prod.local 补充 DATABASE_URL"
+    fi
 else
     EXISTING_KEY=""
     EXISTING_MODEL="deepseek-flash"
-    EXISTING_DB_URL=""
 
     if [ -f "$DEV_ENV" ]; then
         EXISTING_KEY="$(load_env_var "DEEPSEEK_API_KEY")"
         EXISTING_MODEL="$(load_env_var "DEEPSEEK_MODEL")"
-        EXISTING_DB_URL="$(load_env_var "DATABASE_URL")"
         [ -n "$EXISTING_KEY" ] && echo "[OK] 从 .env 同步 DEEPSEEK_API_KEY"
-        [ -n "$EXISTING_DB_URL" ] && echo "[OK] 从 .env 同步 DATABASE_URL"
+        [ -n "$(load_env_var "DATABASE_URL")" ] && echo "[OK] 从 .env 同步 DATABASE_URL"
     fi
 
     # umask 077 makes a newly created file 600 from the start. For an existing
@@ -64,7 +78,7 @@ DEEPSEEK_API_KEY=${EXISTING_KEY}
 DEEPSEEK_MODEL=${EXISTING_MODEL:-deepseek-flash}
 
 # Database (PostgreSQL 16 + pgvector)
-DATABASE_URL=${EXISTING_DB_URL:-postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel}
+$(database_url_line)
 DB_POOL_MIN_SIZE=2
 DB_POOL_MAX_SIZE=20
 EOF
