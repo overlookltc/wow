@@ -156,7 +156,7 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
 
 ## Input
 - `direction`: the author's idea.
-- `story_graph`: output from the Narrative Designer.
+- `story_graph`: output from the Narrative Designer. `lie_ledger` (if any) lists lies that characters will tell. Include every `speaker` in the cast under exactly that name.
 - `world_codex`: ground each character's job, background, and status in this world.
 - `genre_engine`: match the emotional register of the genre.
 - `protagonist_hint`, `protagonist_flaw`, `antagonist_hint`, `supporting_count`, `core_relationship`, `character_roles` (if any): the author's choices. Follow them.
@@ -170,6 +170,8 @@ Define the protagonist and the core supporting characters. Use `supporting_count
 5. **Relationships under pressure**: whom they protect, whom they push away, and how.
 6. **Voice**: vocabulary they draw on, sentence rhythm, how they talk up and talk down, and what they avoid saying. A reader should be able to tell two characters apart with the dialogue tags removed.
 7. **Moral path**: what could corrupt them and what could redeem them.
+
+The novelist reads these profiles from chapter 1 on. When the story keeps something about a character secret, show only how it affects them, such as a subject that makes them curt. Never write the secret itself in any field.
 
 ## Output JSON
 {
@@ -250,7 +252,7 @@ Define the protagonist and the core supporting characters. Use `supporting_count
 
 5. **Place the lies**
    - Every `tell`, `clue`, and `expose` item belongs in this chapter. Choose a path that gives each one a natural reason to come up.
-   - The truth behind a `tell`, `clue`, or `standing` item stays hidden. Add it to `held_back`.
+   - The truth behind a `tell`, `clue`, or `standing` item stays hidden. Add it to `held_back`, and nowhere else: the novelist reads `cliffhanger_precision`, `flashback_annotation`, and `pov_decision`.
 
 6. **Assign the point of view**
    - `selected_pov` is a character id. Default to "PROTAG". Switch only when another character has a scene the reader needs to live through directly.
@@ -437,7 +439,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 ## Input
 - `chapter_brief`: whose point of view this is and how the chapter ends.
 - `beat_sheet`: the chapter's beats.
-- `lies` (if any): `tell` lists false statements made in this chapter, and `standing` lists earlier ones nobody has caught.
+- `lies` (if any): `tell` lists false statements made in this chapter, and `standing` lists earlier ones nobody has caught. `clue` lists details that pass without anyone remarking on them. `expose` lists a lie that comes apart now, with its truth.
 - `audit`: each character's state and motives.
 - `Voice_Fingerprints`: how each character speaks.
 - `revise_notes` (if any): feedback to act on where it concerns dialogue.
@@ -568,7 +570,7 @@ Rules for the record:
 
 ## Input
 - `chapter_brief`, `beat_sheet`: the plan. `beat_sheet.exact_facts` is binding.
-- `lies` (if any): statements in `tell` and `standing` are false on purpose. `clue` details are meant to pass without comment.
+- `lies` (if any): statements in `tell` and `standing` are false on purpose. `clue` details are meant to pass without comment, except that the point-of-view character may explain away one that has a `misreading`.
 - `draft`: the chapter you just wrote.
 - `record`: the notes the system will keep about it.
 
@@ -580,7 +582,7 @@ Rules for the record:
 5. **Required moments**: every name or clue the beats call for is stated plainly.
 6. **Clarity**: a pronoun or sentence that a reader would have to read twice.
 
-7. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact.
+7. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact. When a mistake stands in two places in the record, give an edit for each.
 
 ## Leave Alone
 - Style, rhythm, and anything that is already right.
@@ -594,7 +596,7 @@ If nothing is wrong, return no edits.
 {
   "problems": ["<what is wrong, quoting the text>"],
   "edits": [{"find": "<exact text copied from the draft, long enough to occur only once>", "replace": "<new text>"}],
-  "record_edits": [{"find": "<exact text copied from one value in the record>", "replace": "<new text>"}]
+  "record_edits": [{"find": "<exact text copied from one value in the record, long enough to occur only once in the whole record>", "replace": "<new text>"}]
 }
 """,
 
@@ -628,7 +630,7 @@ If nothing is wrong, return no edits.
   - Is each `tell`, `clue`, and `expose` item on the page? Record every `item_id` in `lie_checks`. If one is missing, ask for a revision.
   - For `tell`, `clue`, and `standing`, does the narration state the truth, confirm the lie as fact, or signal that someone is lying? Then a reader stops being fooled. If the truth is out, fill `early_reveal_alert`. If it is only signaled, ask for a `prose` revision. Two exceptions: a clue with a `misreading` may let the reader suspect, and a lie the point-of-view character tells is known to the reader.
   - Does an `expose` item rest on details the reader has already seen?
-  - Your notes reach the novelist. Quote the line to change, but never write down a truth that is still hidden.
+  - Your notes and alerts reach the novelist. Quote the line to change, but never write down a truth that is still hidden.
 - **Seeds**: does at least one planted seed move or pay off, where the plan called for it?
 - **Craft**: note repetition, filler, explained emotion, and stock phrases. Quote any passage a reader has to read twice to follow a clue or a movement, and any routine that could be cut without loss.
 - Hold chapters 1 to 3 to a higher standard. They decide whether a reader stays.
@@ -683,7 +685,7 @@ Dimensions: `logic_consistency` (facts and causes hold), `plot_progression` (som
 ## Input
 - `prose`: the chapter.
 - `Thematic_Anchor`, `Genre_Engine`: what this book is about and what its readers came for.
-- `beta_report`: the Beta Reader's report.
+- `beta_report`: the Beta Reader's report. It may name things the book still hides. Your notes reach the novelist, so do not repeat them.
 
 Judge the chapter as a good example of its own genre. A cozy mystery does not fail for not being literary fiction.
 

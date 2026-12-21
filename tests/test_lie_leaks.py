@@ -1,0 +1,158 @@
+"""Routes by which a hidden truth could reach the novelist, and records that must match the text."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from ai_novel.agents.prompts import get_prompt
+from ai_novel.agents.self_check import correct_chapter
+from ai_novel.factory.quality_gate import EARLY_REVEAL
+from ai_novel.memory.l1_buffer import L1Buffer
+from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers, plan_lies, record_chapter, without_truth
+from ai_novel.orchestrator.app import NovelOrchestrator
+from tests.test_chapter_retry import INIT, N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM, draft
+from tests.test_english_prompt_pipeline import _task, _tasks
+from tests.test_lie_ledger import VOLUMES, lie
+from tests.test_lies_in_chapters import TRUTH, _book, _ledger, _write
+
+
+# ── who learns the truth ──────────────────────────────────────────────
+
+def test_cast_is_created_without_the_truth(pg_pool):
+    story = {**json.loads(INIT[2]), "lies": [lie()]}
+    llm = RecordingLLM([INIT[0], INIT[1], json.dumps(story), INIT[3]])
+    NovelOrchestrator(llm).init_project("lie novel")
+    cast = llm.prompts[3]
+    assert _task(cast)["story_graph"]["lie_ledger"] == [{"speaker": lie()["speaker"], "claim": lie()["claim"]}]
+    assert TRUTH not in cast and lie()["motive"] not in cast and lie()["clues"][0]["detail"] not in cast
+
+
+def test_view_without_truth_survives_damaged_entries():
+    story = {"arc": "a", "lie_ledger": ["junk", *plan_lies([lie()], VOLUMES), None]}
+    assert without_truth(story) == {"arc": "a", "lie_ledger": [{"speaker": lie()["speaker"], "claim": lie()["claim"]}]}
+    assert without_truth({"arc": "a", "lie_ledger": []}) == {"arc": "a", "lie_ledger": []}
+    assert without_truth({"arc": "a"}) == {"arc": "a"}
+
+
+def test_critic_is_not_told_who_lies(pg_pool):
+    orch, pid = _book([lie()])
+    llm = _write(orch, pid, 1)
+    critic = next(p for p in llm.prompts if "You are Agent 9" in p)
+    assert TRUTH not in critic and "lie_ledger" not in critic
+
+
+@pytest.mark.parametrize("verdict", ["Revise", "Reject"])
+def test_alert_does_not_carry_the_truth_to_the_writers(pg_pool, verdict):
+    review = {**json.loads(N8_PASS), "verdict": verdict, "revision_scope": "plan", "early_reveal_alert": f"The narration says that {TRUTH}", "revision_notes": "Cut the line about the harbor."}
+    orch, pid = _book([lie()])
+    if verdict == "Revise":
+        replies = [N4, *draft("v1"), json.dumps(review), *draft("v2"), N8_PASS, N9_PASS, N10]
+    else:
+        replies = [N4, *draft("v1"), json.dumps(review), N4, *draft("v2"), N8_PASS, N9_PASS, N10]
+    orch.llm = llm = RecordingLLM(replies)
+    orch.run_chapter_for_project(pid, 1)
+    for agent in ("Agent 6", "Agent 7"):
+        last = _tasks(llm, agent)[-1]
+        assert TRUTH not in json.dumps(last)
+        assert any(EARLY_REVEAL in note for note in last["revise_notes"])
+        assert any("Cut the line about the harbor." in note for note in last["revise_notes"])
+
+
+def test_agents_whose_words_reach_the_novelist_are_told_so():
+    for agent in ("character-psychologist-init", "narrative-designer", "character-psychologist", "plot-architect", "beta-reader", "book-critic"):
+        assert "the novelist" in get_prompt(agent).lower()
+    assert "Your notes and alerts reach the novelist" in get_prompt("beta-reader")
+
+
+def test_sensible_excuse_for_a_clue_reaches_planners_and_writers():
+    excuse = "Tides run late in fog."
+    ledger = plan_lies([lie(reader_first=True, misreading=excuse), lie(), lie(tell_chapter=2, clues=[{"chapter": 3, "detail": "d"}], expose_chapter=4), lie(tell_chapter=2, clues=[{"chapter": 3, "detail": "e"}], expose_chapter=4)], VOLUMES)
+    planned = lies_for_planners(record_chapter(ledger, 1), 2)
+    assert [item.get("misreading") for item in planned["clue"]] == [excuse, None]
+    assert [item.get("misreading") for item in lies_for_writers(planned)["clue"]] == [excuse, None]
+
+
+# ── what the reviewer reports ─────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        {"LIE_001:tell": "missing (he never says it)"}, {"LIE_001:tell": "not_on_page"}, {"LIE_001:tell": "absent"},
+        {"LIE_001:tell": None}, {"LIE_001:tell": {"status": "missing"}}, {" lie_001:tell ": "missing"},
+        [{"item_id": "LIE_001:tell", "status": "missing"}], {"LIE_001:tell": False}, {"LIE_001:tell": "No"},
+    ],
+)
+def test_anything_but_on_the_page_stays_due(checks, caplog):
+    assert record_chapter(plan_lies([lie()], VOLUMES), 1, checks)[0]["told_in"] is None
+    assert "stays due" in caplog.text
+
+
+@pytest.mark.parametrize(
+    "checks",
+    [
+        {"LIE_001:tell": "on_page"}, {"LIE_001:tell": "On page."}, {"LIE_001:tell": "on the page"}, {"LIE_001:tell": True},
+        {"lie_001:TELL": {"status": "on_page"}}, [{"item_id": "LIE_001:tell", "status": "on_page"}, "junk"],
+    ],
+)
+def test_items_on_the_page_are_recorded(checks):
+    assert record_chapter(plan_lies([lie()], VOLUMES), 1, checks)[0]["told_in"] == 1
+
+
+# ── the record follows the text ───────────────────────────────────────
+
+def _edit(find: str, replace: str) -> dict[str, str]:
+    return {"find": find, "replace": replace}
+
+
+TEXT = "The clock said 6:50.\n\nDale took the blue cup.\n\nRain fell.\n\nThe clock said 6:50."
+
+
+def _record(**changes) -> dict:
+    return {"summary_200": "At 6:50 Dale takes the blue cup. Ruth is innocent.", "claims": [], **changes}
+
+
+def test_record_keeps_the_old_wording_when_the_text_does():
+    report = {
+        "edits": [_edit("The clock said 6:50.", "The clock said 6:30."), _edit("blue cup", "green cup")],
+        "record_edits": [_edit("At 6:50", "At 6:30"), _edit("blue cup", "green cup"), _edit("Ruth is innocent", "Ruth says she is innocent")],
+    }
+    prose, record, refused = correct_chapter(TEXT, _record(), report)
+    assert "6:30" not in prose and "green cup" in prose
+    assert record["summary_200"] == "At 6:50 Dale takes the green cup. Ruth says she is innocent."
+    assert len(refused) == 2
+
+
+def test_record_follows_a_correction_the_text_took():
+    report = {"edits": [_edit("Dale took the blue cup", "Dale took the red cup")], "record_edits": [_edit("the blue cup", "the red cup")]}
+    prose, record, refused = correct_chapter(TEXT, _record(), report)
+    assert "red cup" in prose and "red cup" in record["summary_200"] and refused == []
+
+
+def test_record_may_repeat_a_change_the_text_took_in_another_place():
+    report = {
+        "edits": [_edit("The clock said 6:50.", "Dale said the clock was slow."), _edit("Rain fell.", "Rain fell on Dale.")],
+        "record_edits": [_edit("Ruth is innocent", "Dale is innocent")],
+    }
+    prose, record, _ = correct_chapter(TEXT, _record(summary_200="Ruth is innocent."), {**report, "edits": report["edits"] + [_edit("the blue cup", "Ruth's blue cup")]})
+    assert "Rain fell on Dale." in prose and record["summary_200"] == "Dale is innocent."
+
+
+@pytest.mark.parametrize("edits", [None, "x", ["junk", {"find": 3}], [_edit("", "")]])
+def test_malformed_corrections_change_nothing(edits):
+    assert correct_chapter(TEXT, _record(), {"edits": edits, "record_edits": edits})[:2] == (TEXT, _record())
+
+
+def test_claim_that_was_emptied_is_dropped():
+    record = _record(claims=[{"speaker": "Owen", "claim": "I was home."}, {"speaker": "Ruth", "claim": "I saw him."}])
+    fixed = correct_chapter(TEXT, record, {"record_edits": [_edit("I was home.", "")]})[1]
+    assert fixed["claims"] == [{"speaker": "Ruth", "claim": "I saw him."}]
+
+
+@pytest.mark.self_check
+def test_published_record_agrees_with_the_published_text(pg_pool):
+    orch, pid = _book([])
+    check = json.dumps({"edits": [_edit("Rain.", "Rain, and by the clock in the hall it was 6:30 already.")], "record_edits": [_edit("Rain falls at 6:50", "Rain falls at 6:30")]})
+    _write(orch, pid, 1, record={"title": "T", "summary_200": "Rain falls at 6:50."}, check=check)
+    assert L1Buffer(pid).get_chapter_summaries()[0]["summary_200"] == "Rain falls at 6:50."
+    assert _ledger(pid) == []

@@ -327,7 +327,7 @@ def test_missing_premise_is_left_out(pg_pool):
 def test_early_reveal_is_a_reason_for_the_next_attempt():
     report = {"verdict": "Reject", "scores": {}, "early_reveal_alert": "The forgery is proved in chapter 2."}
     outcome = evaluate_attempt({"n7_prose": "text", "n8_beta_report": report})
-    assert "Reveal used too early: The forgery is proved in chapter 2." in outcome["reasons"]
+    assert outcome["reasons"][0].startswith("Reveal used too early") and "forgery" not in str(outcome["reasons"])
 
 
 # ── continuity between chapters ───────────────────────────────────────

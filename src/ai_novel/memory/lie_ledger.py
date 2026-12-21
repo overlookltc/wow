@@ -181,17 +181,48 @@ def lies_for_writers(planned: dict[str, list[dict[str, Any]]]) -> dict[str, list
     }
 
 
+def without_truth(story_graph: dict[str, Any]) -> dict[str, Any]:
+    """The story plan for an agent whose own words reach the page: who will lie and what they say."""
+    ledger = story_graph.get("lie_ledger")
+    if not ledger:
+        return story_graph
+    lies = [lie for lie in map(_load, ledger if isinstance(ledger, list) else []) if lie is not None]
+    return {**story_graph, "lie_ledger": [{"speaker": lie.speaker, "claim": lie.claim} for lie in lies]}
+
+
+def _reported(checks: Any) -> dict[str, Any]:
+    """The reviewer's findings by item id, from an object or a list of objects."""
+    if isinstance(checks, list):
+        checks = {c.get("item_id"): c.get("status") for c in checks if isinstance(c, dict)}
+    if not isinstance(checks, dict):
+        return {}
+    return {
+        str(key).strip().upper(): value.get("status") if isinstance(value, dict) else value
+        for key, value in checks.items()
+    }
+
+
+def _found(status: Any) -> bool:
+    words = re.sub(r"[\W_]+", " ", str(status)).strip().lower()
+    return re.match(r"(on (the )?page|yes|true|present)\b", words) is not None
+
+
 def record_chapter(ledger: Any, chapter_seq: int, checks: Any = None) -> list[Any]:
-    """Mark what the published chapter used. Items the reviewer did not find stay due."""
-    checks = checks if isinstance(checks, dict) else {}
+    """Mark what the published chapter used.
+
+    An item the reviewer does not mention counts as used, since the chapter passed. One reported
+    with any status other than "on_page" stays due.
+    """
+    reported = _reported(checks)
     updated = list(ledger) if isinstance(ledger, list) else []
 
     def on_page(lie: Lie, suffix: str) -> bool:
-        state = checks.get(f"{lie.lie_id}:{suffix}")
-        missing = state is False or (isinstance(state, str) and state.strip().lower() in ("missing", "no", "false"))
-        if missing:
-            logger.warning("%s:%s was not on the page in chapter %d; it stays due", lie.lie_id, suffix, chapter_seq)
-        return not missing
+        item_id = f"{lie.lie_id}:{suffix}"
+        used = item_id.upper() not in reported or _found(reported[item_id.upper()])
+        if not used:
+            logger.warning("%s was not on the page in chapter %d (%r); it stays due",
+                           item_id, chapter_seq, reported[item_id.upper()])
+        return used
 
     for index, lie, tell, clues, expose in _schedule(ledger, chapter_seq):
         if tell and on_page(lie, "tell"):

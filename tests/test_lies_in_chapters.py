@@ -85,7 +85,7 @@ def test_step_the_reviewer_missed_stays_due(pg_pool):
     assert sorted(_groups(_write(orch, pid, 2), "Agent 7")) == ["tell"]
 
 
-def test_book_without_lies_gets_the_same_prompts_as_before(pg_pool):
+def test_book_without_lies_is_told_nothing_about_them(pg_pool):
     orch, pid = _book([])
     llm = _write(orch, pid, 1)
     assert all("lies" not in _task(prompt) for prompt in llm.prompts)

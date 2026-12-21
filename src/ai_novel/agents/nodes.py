@@ -4,7 +4,7 @@ import re
 from typing import Any, Callable
 
 from ai_novel.agents.prompts import get_prompt
-from ai_novel.agents.self_check import apply_edits, apply_record_edits
+from ai_novel.agents.self_check import correct_chapter
 from ai_novel.agents.summary_parser import coerce_chapter_summary, split_record
 from ai_novel.factory.quality_gate import review_alerts
 from ai_novel.memory.context_assembly import assemble_context
@@ -500,12 +500,10 @@ def make_self_check(llm: LLMType, l2_store: L2Store):
             return {}
         if report is None:
             return {}
-        prose, refused = apply_edits(state.n7_prose, report.get("edits"))
+        prose, record, refused = correct_chapter(state.n7_prose, record, report)
         updates: dict[str, Any] = {"n7_prose": prose}
         if record:
-            record, bad = apply_record_edits(record, report.get("record_edits"))
             updates["chapter_summary"] = ChapterSummary.model_validate(record)
-            refused += bad
         if refused:
             logger.info("self-check for chapter %s: refused %d edit(s): %s",
                         state.chapter_seq, len(refused), "; ".join(refused))
@@ -534,9 +532,11 @@ def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
         )
         report = _run_review(llm, ctx, "verdict", "BetaReader(N8)")
         alerts = review_alerts(report)
-        if alerts and report.get("verdict") == "Pass":
-            logger.warning("BetaReader(N8) passed chapter %s with open alerts; revising", state.chapter_seq)
-            report = {**report, "verdict": "Revise"}
+        if alerts:
+            logger.warning("BetaReader(N8) raised alerts for chapter %s: %s", state.chapter_seq,
+                           {key: report[key] for key in report if key.endswith("_alert") and report[key]})
+            if report.get("verdict") == "Pass":
+                report = {**report, "verdict": "Revise"}
 
         # Feed-forward: if Revise/Reject, append notes for the next draft
         updates: dict[str, Any] = {"n8_beta_report": report}

@@ -1,7 +1,8 @@
 """Apply the writer's own small corrections to a draft, and refuse anything larger."""
 from __future__ import annotations
 
-from typing import Any, Callable
+import re
+from typing import Any, Callable, Iterable
 
 # A correction touches a passage, not a page.
 MAX_EDIT_WORDS = 120
@@ -10,7 +11,33 @@ MAX_EDIT_WORDS = 120
 CLOSING_PARAGRAPHS = 3
 MAX_CLOSING_GROWTH = 2
 NOT_UNIQUE = "quoted text is missing or not unique"
+MALFORMED = "malformed edit"
+_WORD = re.compile(r"\w+(?:[:.'’-]\w+)*")
 _RECORD_IDS = {"chapter_id", "id", "trigger_seed", "old_status", "new_status"}
+
+
+def correct_chapter(
+    prose: str, record: dict[str, Any] | None, report: dict[str, Any]
+) -> tuple[str, dict[str, Any] | None, list[str]]:
+    """Apply the corrections to the text and to its record, and return why any were refused."""
+    prose, done, failed = _apply(prose, report.get("edits"))
+    refused = [reason for _, reason in failed]
+    if record:
+        # Repeating a refused correction in the record would make it contradict the published text.
+        undone = _changed_words(edit for edit, _ in failed) - _changed_words(done)
+        record, bad = apply_record_edits(record, report.get("record_edits"), undone)
+        record["claims"] = [c for c in record.get("claims") or [] if c["speaker"].strip() and c["claim"].strip()]
+        refused += bad
+    return prose, record, refused
+
+
+def _changed_words(edits: Iterable[Any]) -> set[str]:
+    """Words that the edits add or remove, without short everyday ones."""
+    changed: set[str] = set()
+    for edit in edits:
+        if _bad_edit(edit) != MALFORMED:
+            changed |= set(_WORD.findall(edit["find"])) ^ set(_WORD.findall(edit["replace"]))
+    return {word for word in changed if len(word) > 3 or not word.islower()}
 
 
 def apply_edits(prose: str, edits: Any) -> tuple[str, list[str]]:
@@ -19,15 +46,22 @@ def apply_edits(prose: str, edits: Any) -> tuple[str, list[str]]:
     An edit must quote whole words that occur exactly once, and must not have been ambiguous
     before earlier edits, so it cannot land in the wrong place.
     """
-    refused: list[str] = []
+    prose, _, failed = _apply(prose, edits)
+    return prose, [reason for _, reason in failed]
+
+
+def _apply(prose: str, edits: Any) -> tuple[str, list[Any], list[tuple[Any, str]]]:
+    done: list[Any] = []
+    failed: list[tuple[Any, str]] = []
     draft = prose
     for edit in edits if isinstance(edits, list) else []:
         reason = _refusal(prose, edit, draft)
         if reason:
-            refused.append(reason)
+            failed.append((edit, reason))
         else:
             prose = prose.replace(edit["find"], edit["replace"])
-    return prose, refused
+            done.append(edit)
+    return prose, done, failed
 
 
 def _matches(text: str, find: str) -> list[bool]:
@@ -63,7 +97,7 @@ def _bad_edit(edit: Any) -> str | None:
     find = edit.get("find") if isinstance(edit, dict) else None
     replace = edit.get("replace") if isinstance(edit, dict) else None
     if not isinstance(find, str) or not isinstance(replace, str) or not find.strip():
-        return "malformed edit"
+        return MALFORMED
     if max(len(find.split()), len(replace.split())) > MAX_EDIT_WORDS:
         return "edit is too large"
     return None
@@ -79,12 +113,19 @@ def _closing_start(prose: str) -> int:
     return position
 
 
-def apply_record_edits(record: dict[str, Any], edits: Any) -> tuple[dict[str, Any], list[str]]:
-    """Correct the chapter record the same way: each edit must match one place in its text."""
+def apply_record_edits(
+    record: dict[str, Any], edits: Any, undone: Iterable[str] = ()
+) -> tuple[dict[str, Any], list[str]]:
+    """Correct the chapter record the same way: each edit must match one place in its text.
+
+    ``undone`` holds words from text corrections that were refused; edits that change them are too.
+    """
     refused: list[str] = []
     original = record
     for edit in edits if isinstance(edits, list) else []:
         problem = _bad_edit(edit)
+        if not problem and _changed_words([edit]) & set(undone):
+            problem = "the text keeps the old wording"
         if not problem:
             before: list[bool] = []
             hits: list[bool] = []

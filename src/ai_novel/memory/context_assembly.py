@@ -113,13 +113,17 @@ def _format_genre_engine(payload: dict[str, Any]) -> str:
     return " | ".join(parts) if parts else str(payload)
 
 
+# The author's idea may give away the twist, and N9's notes are read by the novelist.
+_HIDDEN_KEYS = {("editor", "Genre_Engine"): "direction", ("book-critic", "Story_Graph"): "lie_ledger"}
+
+
 def _format_l2_slice(name: str, payload: dict[str, Any], agent_id: str = "") -> str:
+    hidden = _HIDDEN_KEYS.get((agent_id, name))
+    if hidden in payload:
+        payload = {key: value for key, value in payload.items() if key != hidden}
     if name == "World_Codex":
         return f"    <{name}>{_format_world_codex(payload)}</{name}>"
     elif name == "Genre_Engine":
-        if agent_id == "editor":
-            # The author's idea may give away the twist, which the novelist must not know early.
-            payload = {key: value for key, value in payload.items() if key != "direction"}
         return f"    <{name}>{_format_genre_engine(payload)}</{name}>"
     else:
         return f"    <{name}>{payload}</{name}>"

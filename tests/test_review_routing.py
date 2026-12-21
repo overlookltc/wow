@@ -6,7 +6,7 @@ import json
 import pytest
 
 from ai_novel.db.chapter_repo import ChapterRepository
-from ai_novel.factory.quality_gate import review_alerts
+from ai_novel.factory.quality_gate import EARLY_REVEAL, review_alerts
 from ai_novel.orchestrator.app import evaluate_attempt
 from tests.test_chapter_retry import N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM, draft, new_project, run_graph
 from tests.test_english_prompt_pipeline import _order, _review, _tasks
@@ -55,7 +55,7 @@ def test_pass_with_an_open_alert_is_revised_with_the_alert_as_its_note(pg_pool):
     llm = RecordingLLM([N4, *draft("v1"), json.dumps(alert), *draft("v2"), N8_PASS, N9_PASS, N10])
     result = run_graph(llm)
     assert result["n7_prose"] == "v2" and _order(llm)[5:10] == ["8", "5", "3", "6", "7"]
-    assert _tasks(llm, "Agent 5")[1]["revise_notes"] == ["BetaReader: Reveal used too early: The letter names the killer."]
+    assert _tasks(llm, "Agent 5")[1]["revise_notes"] == [f"BetaReader: {EARLY_REVEAL}"]
 
 
 def test_alert_reaches_the_writer_even_without_notes(pg_pool):

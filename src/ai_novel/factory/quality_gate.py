@@ -7,8 +7,9 @@ N9_LOW_SCORE_LIMIT = 3
 _ALERTS = (
     ("ooc_alert", "Out of character"),
     ("world_violation_alert", "World rule broken"),
-    ("early_reveal_alert", "Reveal used too early"),
 )
+# The alert itself may spell out the secret, and these notes reach the agents who must not know it.
+EARLY_REVEAL = "Reveal used too early: this chapter gives away something a later chapter reveals"
 _NO_ALERT = {"", "none", "null", "n/a", "no", "false", "empty"}
 
 
@@ -59,11 +60,12 @@ def review_alerts(report: Any) -> list[str]:
     """The Beta Reader's open alerts as notes; "none" and similar words mean there is no alert."""
     if not isinstance(report, dict):
         return []
-    return [
-        f"{label}: {report[key]}"
-        for key, label in _ALERTS
-        if report.get(key) and str(report[key]).strip().rstrip(".").lower() not in _NO_ALERT
-    ]
+
+    def is_open(key: str) -> bool:
+        return bool(report.get(key)) and str(report[key]).strip().rstrip(".").lower() not in _NO_ALERT
+
+    alerts = [f"{label}: {report[key]}" for key, label in _ALERTS if is_open(key)]
+    return alerts + ([EARLY_REVEAL] if is_open("early_reveal_alert") else [])
 
 
 def scores_below_thresholds(
