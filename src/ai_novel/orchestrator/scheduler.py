@@ -572,6 +572,14 @@ class TimeSlottedScheduler:
             )
             return True
 
+    def _still_claimed(self, pid: str) -> bool:
+        """Whether the claimed row is still 'running'; a run that finished since set it back."""
+        with PGPool.connection() as conn:
+            row = conn.execute(
+                "SELECT status FROM publishing_queue WHERE project_id = %s", (pid,)
+            ).fetchone()
+        return row is not None and row["status"] == "running"
+
     def _reset_to_pending(self, pid: str) -> None:
         try:
             with PGPool.transaction() as conn:
@@ -692,7 +700,10 @@ class TimeSlottedScheduler:
                 break
             with PGPool.advisory_lock(f"project:{pid}") as acquired:
                 if acquired:
-                    return self._execute_claimed_project(orch, pid, local, today)
+                    if self._still_claimed(pid):
+                        return self._execute_claimed_project(orch, pid, local, today)
+                    # A manual run published a chapter between the claim and the lock.
+                    continue
             self._reset_to_pending(pid)
             busy.append(pid)
 
