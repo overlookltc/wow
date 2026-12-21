@@ -1,14 +1,28 @@
-import json
+"""PostgreSQL-backed timeline engine storing state in ``l2_documents`` via ``L2Store``."""
+from __future__ import annotations
+
+import copy
 import logging
 import re
-from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
-from ai_novel.memory.l2_store import coerce_ams_business, read_ams_envelope
-from ai_novel.models import TimelineEvent, TimeJump, FlashbackAnnotation, SnapshotData
-from ai_novel.utils import atomic_write_json
+import psycopg
+
+from ai_novel.memory.l2_store import L2Store
+from ai_novel.models import AMSDocument, FlashbackAnnotation, SnapshotData, TimeJump, TimelineEvent
+from ai_novel.utils import validate_path_segment
 
 logger = logging.getLogger(__name__)
+
+_MODULE_NAME = "Timeline_Engine"
+_SNAPSHOT_PREFIX = "Timeline_Snapshot_"
+_DEFAULT_PAYLOAD: dict[str, Any] = {
+    "calendar": {},
+    "events": [],
+    "time_jumps": [],
+    "flashback_registry": [],
+}
 
 
 def _next_event_id(events: list[dict[str, Any]]) -> str:
@@ -24,37 +38,45 @@ def _next_event_id(events: list[dict[str, Any]]) -> str:
     return f"EVT_{highest + 1:03d}"
 
 
+def _snapshot_module_name(chapter: str) -> str:
+    safe_chapter = validate_path_segment(chapter, field_name="chapter")
+    return validate_path_segment(f"{_SNAPSHOT_PREFIX}{safe_chapter}", field_name="snapshot_module")
+
+
 class TimelineEngine:
     """Manages event chronology, time jumps, flashbacks, and per-chapter snapshots."""
 
-    def __init__(self, project_root: Path | str):
-        self.root = Path(project_root)
-        self.timeline_dir = self.root / "l2_nusg"
-        self.timeline_dir.mkdir(parents=True, exist_ok=True)
-        self.snapshots_dir = self.timeline_dir / "snapshots"
-        self.snapshots_dir.mkdir(parents=True, exist_ok=True)
-        self._events_path = self.timeline_dir / "Timeline_Engine.json"
-        self._ams_envelope: dict[str, Any] | None = None
+    def __init__(self, project_id: str):
+        self.project_id = validate_path_segment(project_id, field_name="project_id")
+        self._l2 = L2Store(self.project_id)
 
-    def load(self) -> dict[str, Any]:
-        default = {"calendar": {}, "events": [], "time_jumps": [], "flashback_registry": []}
-        if not self._events_path.exists():
-            self._ams_envelope = None
+    def load(self, conn: psycopg.Connection[Any] | None = None) -> dict[str, Any]:
+        doc = self._l2.read(_MODULE_NAME, conn=conn)
+        default = copy.deepcopy(_DEFAULT_PAYLOAD)
+        if doc is None:
             return default
-        data = json.loads(self._events_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError(f"Timeline file is not a JSON object: {self._events_path}")
-        envelope, business = coerce_ams_business(data, default)
-        self._ams_envelope = envelope
+        business = dict(doc.payload)
+        for key, value in default.items():
+            if key not in business:
+                business[key] = value
         return business
 
-    def save(self, data: dict[str, Any]) -> None:
-        envelope = self._ams_envelope if self._ams_envelope is not None else read_ams_envelope(self._events_path)
-        if envelope is not None:
-            envelope["payload"] = data
-            self._ams_envelope = envelope
-            data = envelope
-        atomic_write_json(self._events_path, data, ensure_ascii=False)
+    def save(
+        self,
+        data: dict[str, Any],
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        if not isinstance(data, dict):
+            raise ValueError(f"Timeline payload must be a dict, got {type(data).__name__}")
+        doc = AMSDocument(
+            agent_id="timeline-engine",
+            module_name=_MODULE_NAME,
+            module_type="L2_GLOBAL_STATE",
+            update_timestamp=datetime.now(timezone.utc),
+            updated_by="timeline-engine",
+            payload=data,
+        )
+        self._l2.write(doc, conn=conn)
 
     def add_event(
         self,
@@ -67,8 +89,9 @@ class TimelineEngine:
         is_flashback: bool = False,
         flashback_depth: int = 0,
         parent_event: str | None = None,
+        conn: psycopg.Connection[Any] | None = None,
     ) -> str:
-        data = self.load()
+        data = self.load(conn=conn)
         eid = _next_event_id(data["events"])
         event = TimelineEvent(
             event_id=eid,
@@ -83,7 +106,7 @@ class TimelineEngine:
             parent_event=parent_event,
         )
         data["events"].append(event.model_dump())
-        self.save(data)
+        self.save(data, conn=conn)
         return eid
 
     def add_time_jump(
@@ -93,8 +116,9 @@ class TimelineEngine:
         duration: str,
         reason: str = "",
         state_freeze: dict[str, dict[str, Any]] | None = None,
+        conn: psycopg.Connection[Any] | None = None,
     ) -> str:
-        data = self.load()
+        data = self.load(conn=conn)
         jid = f"TJ_{len(data['time_jumps']) + 1:03d}"
         jump = TimeJump(
             jump_id=jid,
@@ -104,7 +128,7 @@ class TimelineEngine:
             state_freeze=state_freeze or {},
         )
         data["time_jumps"].append(jump.model_dump())
-        self.save(data)
+        self.save(data, conn=conn)
         return jid
 
     def add_flashback(
@@ -115,8 +139,9 @@ class TimelineEngine:
         trigger: str = "",
         duration: str = "partial_scene",
         key_revelation: str = "",
+        conn: psycopg.Connection[Any] | None = None,
     ) -> str:
-        data = self.load()
+        data = self.load(conn=conn)
         fid = f"FB_{len(data['flashback_registry']) + 1:03d}"
         fb = FlashbackAnnotation(
             flashback_id=fid,
@@ -128,10 +153,18 @@ class TimelineEngine:
             key_revelation=key_revelation,
         )
         data.setdefault("flashback_registry", []).append(fb.model_dump())
-        self.save(data)
+        self.save(data, conn=conn)
         return fid
 
-    def store_snapshot(self, chapter: str, story_time: str, character_states: dict[str, dict[str, Any]], world_state: dict[str, Any], active_seeds: list[str]) -> None:
+    def store_snapshot(
+        self,
+        chapter: str,
+        story_time: str,
+        character_states: dict[str, dict[str, Any]],
+        world_state: dict[str, Any],
+        active_seeds: list[str],
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
         ss = SnapshotData(
             snapshot_id=f"SS_{chapter}",
             chapter=chapter,
@@ -140,17 +173,31 @@ class TimelineEngine:
             world_snapshot=world_state,
             seeds_active=active_seeds,
         )
-        path = self.snapshots_dir / f"SS_{chapter}.json"
-        atomic_write_json(path, ss.model_dump(), ensure_ascii=False)
+        doc = AMSDocument(
+            agent_id="timeline-engine",
+            module_name=_snapshot_module_name(chapter),
+            module_type="L2_GLOBAL_STATE",
+            update_timestamp=datetime.now(timezone.utc),
+            updated_by="timeline-engine",
+            payload=ss.model_dump(mode="json"),
+        )
+        self._l2.write(doc, conn=conn)
 
-    def get_snapshot(self, chapter: str) -> dict[str, Any] | None:
-        path = self.snapshots_dir / f"SS_{chapter}.json"
-        if not path.exists():
-            return None
-        return json.loads(path.read_text(encoding="utf-8"))
+    def get_snapshot(
+        self,
+        chapter: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, Any] | None:
+        doc = self._l2.read(_snapshot_module_name(chapter), conn=conn)
+        return dict(doc.payload) if doc is not None else None
 
-    def get_events_since(self, chapter: str, event_type: str | None = None) -> list[dict[str, Any]]:
-        data = self.load()
+    def get_events_since(
+        self,
+        chapter: str,
+        event_type: str | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        data = self.load(conn=conn)
         events = data.get("events", [])
 
         def chapter_number(value: Any) -> int | None:
@@ -162,7 +209,8 @@ class TimelineEngine:
             result = []
         else:
             result = [
-                e for e in events
+                e
+                for e in events
                 if isinstance(e, dict)
                 and (num := chapter_number(e.get("chapter"))) is not None
                 and num > target

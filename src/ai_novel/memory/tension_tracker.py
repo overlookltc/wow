@@ -1,61 +1,98 @@
-import json
+"""PostgreSQL-backed tension tracker storing state in ``l2_documents`` via ``L2Store``."""
+from __future__ import annotations
+
+import copy
 import logging
-from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
-from ai_novel.memory.l2_store import coerce_ams_business, read_ams_envelope
+import psycopg
+
+from ai_novel.memory.l2_store import L2Store
 from ai_novel.models import AMSDocument
-from ai_novel.utils import atomic_write_json
+from ai_novel.utils import validate_path_segment
 
 logger = logging.getLogger(__name__)
 
+_MODULE_NAME = "Tension_Architecture"
 _BREATHING_MAX_TENSION = 3
 _CONSECUTIVE_PEAK_LIMIT = 3
 _DEVIATION_WARN_THRESHOLD = 2.0
+
+_DEFAULT_PAYLOAD: dict[str, Any] = {
+    "volume_curves": [],
+    "current_curve": {
+        "volume": 1,
+        "chapter_in_volume": 0,
+        "recent_tension": [],
+        "rolling_average": 0,
+        "next_chapter_target": 3,
+        "on_track": True,
+        "breathing_time": False,
+        "alerts": [],
+    },
+}
 
 
 class TensionTracker:
     """Per-volume tension curve management with breathing time enforcement."""
 
-    def __init__(self, project_root: Path | str):
-        self.root = Path(project_root)
-        self._path = self.root / "l2_nusg" / "Tension_Architecture.json"
-        self._ams_envelope: dict[str, Any] | None = None
+    def __init__(self, project_id: str):
+        self.project_id = validate_path_segment(project_id, field_name="project_id")
+        self._l2 = L2Store(self.project_id)
 
-    def load(self) -> dict[str, Any]:
-        default = {"volume_curves": [], "current_curve": {"volume": 1, "chapter_in_volume": 0, "recent_tension": [], "rolling_average": 0, "next_chapter_target": 3, "on_track": True, "breathing_time": False, "alerts": []}}
-        if not self._path.exists():
-            self._ams_envelope = None
+    def load(self, conn: psycopg.Connection[Any] | None = None) -> dict[str, Any]:
+        doc = self._l2.read(_MODULE_NAME, conn=conn)
+        default = copy.deepcopy(_DEFAULT_PAYLOAD)
+        if doc is None:
             return default
-        data = json.loads(self._path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError(f"Tension file is not a JSON object: {self._path}")
-        envelope, business = coerce_ams_business(data, default)
+        business = dict(doc.payload)
+        for key, value in default.items():
+            if key not in business:
+                business[key] = value
         if not isinstance(business.get("current_curve"), dict):
-            raise ValueError(f"Tension current_curve is not an object: {self._path}")
+            raise ValueError(
+                f"Tension current_curve is not an object for project '{self.project_id}'"
+            )
         if not isinstance(business.get("volume_curves"), list):
-            raise ValueError(f"Tension volume_curves is not a list: {self._path}")
-        self._ams_envelope = envelope
+            raise ValueError(
+                f"Tension volume_curves is not a list for project '{self.project_id}'"
+            )
         return business
 
-    def save(self, data: dict[str, Any]) -> None:
-        self._path.parent.mkdir(parents=True, exist_ok=True)
-        envelope = self._ams_envelope if self._ams_envelope is not None else read_ams_envelope(self._path)
-        base = AMSDocument(
+    def save(
+        self,
+        data: dict[str, Any],
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        if not isinstance(data, dict):
+            raise ValueError(f"Tension payload must be a dict, got {type(data).__name__}")
+        if not isinstance(data.get("current_curve"), dict):
+            raise ValueError(
+                f"Tension current_curve is not an object for project '{self.project_id}'"
+            )
+        if not isinstance(data.get("volume_curves"), list):
+            raise ValueError(
+                f"Tension volume_curves is not a list for project '{self.project_id}'"
+            )
+        doc = AMSDocument(
             agent_id="tension-tracker",
-            module_name="Tension_Architecture",
+            module_name=_MODULE_NAME,
             module_type="L2_GLOBAL_STATE",
+            update_timestamp=datetime.now(timezone.utc),
             updated_by="tension-tracker",
             payload=data,
-        ).model_dump(mode="json")
-        if envelope is not None:
-            base.update(envelope)
-        base["payload"] = data
-        self._ams_envelope = base
-        atomic_write_json(self._path, base, ensure_ascii=False)
+        )
+        self._l2.write(doc, conn=conn)
 
-    def update(self, chapter_tension_avg: float, chapter_in_volume: int, volume: int | None = None) -> dict[str, Any]:
-        data = self.load()
+    def update(
+        self,
+        chapter_tension_avg: float,
+        chapter_in_volume: int,
+        volume: int | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, Any]:
+        data = self.load(conn=conn)
         curve = data["current_curve"]
         if volume is not None:
             curve["volume"] = volume
@@ -68,9 +105,15 @@ class TensionTracker:
         curve["next_chapter_target"] = self._predict_next_target(curve, data.get("volume_curves", []))
         curve["alerts"] = []
 
-        return self._evaluate(curve, chapter_tension_avg, data)
+        return self._evaluate(curve, chapter_tension_avg, data, conn=conn)
 
-    def _evaluate(self, curve: dict[str, Any], avg: float, data: dict[str, Any]) -> dict[str, Any]:
+    def _evaluate(
+        self,
+        curve: dict[str, Any],
+        avg: float,
+        data: dict[str, Any],
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, Any]:
         verdict = "PASS"
         reason = ""
 
@@ -80,17 +123,22 @@ class TensionTracker:
             curve["alerts"].append(reason)
             curve["on_track"] = False
             data["current_curve"] = curve
-            self.save(data)
+            self.save(data, conn=conn)
             return {"verdict": verdict, "reason": reason, "curve": curve}
 
         if curve.get("breathing_time") and avg <= _BREATHING_MAX_TENSION:
             curve["breathing_time"] = False
 
         recent = curve.get("recent_tension", [])
-        if len(recent) >= _CONSECUTIVE_PEAK_LIMIT and all(t >= 9 for t in recent[-_CONSECUTIVE_PEAK_LIMIT:]):
+        if len(recent) >= _CONSECUTIVE_PEAK_LIMIT and all(
+            t >= 9 for t in recent[-_CONSECUTIVE_PEAK_LIMIT:]
+        ):
             curve["breathing_time"] = True
             verdict = "FORCE_BREATHE"
-            reason = f"High tension for {_CONSECUTIVE_PEAK_LIMIT} consecutive chapters — next chapter must be rest"
+            reason = (
+                f"High tension for {_CONSECUTIVE_PEAK_LIMIT} consecutive chapters "
+                "— next chapter must be rest"
+            )
             curve["alerts"].append(reason)
 
         target = curve.get("next_chapter_target", 5)
@@ -101,7 +149,7 @@ class TensionTracker:
 
         curve["on_track"] = verdict != "REJECT"
         data["current_curve"] = curve
-        self.save(data)
+        self.save(data, conn=conn)
 
         return {"verdict": verdict, "reason": reason, "curve": curve}
 

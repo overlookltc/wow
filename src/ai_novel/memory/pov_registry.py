@@ -1,53 +1,72 @@
-import json
+"""PostgreSQL-backed POV registry storing state in ``l2_documents`` via ``L2Store``."""
+from __future__ import annotations
+
+import copy
 import logging
 import re
-from pathlib import Path
+from datetime import datetime, timezone
 from typing import Any
 
-from ai_novel.memory.l2_store import coerce_ams_business, read_ams_envelope
-from ai_novel.models import POVCharacter, POVChapterAssignment, BalanceRules
-from ai_novel.utils import atomic_write_json
+import psycopg
+
+from ai_novel.memory.l2_store import L2Store
+from ai_novel.models import AMSDocument, BalanceRules, POVChapterAssignment, POVCharacter
+from ai_novel.utils import validate_path_segment
 
 logger = logging.getLogger(__name__)
+
+_MODULE_NAME = "POV_Registry"
+_DEFAULT_PAYLOAD: dict[str, Any] = {
+    "pov_characters": [],
+    "chapter_assignments": [],
+    "balance_rules": {},
+    "cross_pov_consistency": [],
+}
 
 
 class POVRegistry:
     """Manages POV character roster, chapter assignments, knowledge model, and balance rules."""
 
-    def __init__(self, project_root: Path | str):
-        self.root = Path(project_root)
-        self._registry_dir = self.root / "l2_nusg"
-        self._registry_dir.mkdir(parents=True, exist_ok=True)
-        self._registry_path = self._registry_dir / "POV_Registry.json"
-        self._ams_envelope: dict[str, Any] | None = None
+    def __init__(self, project_id: str):
+        self.project_id = validate_path_segment(project_id, field_name="project_id")
+        self._l2 = L2Store(self.project_id)
 
-    def load(self) -> dict[str, Any]:
-        default = {"pov_characters": [], "chapter_assignments": [], "balance_rules": {}, "cross_pov_consistency": []}
-        if not self._registry_path.exists():
-            self._ams_envelope = None
+    def load(self, conn: psycopg.Connection[Any] | None = None) -> dict[str, Any]:
+        doc = self._l2.read(_MODULE_NAME, conn=conn)
+        default = copy.deepcopy(_DEFAULT_PAYLOAD)
+        if doc is None:
             return default
-        data = json.loads(self._registry_path.read_text(encoding="utf-8"))
-        if not isinstance(data, dict):
-            raise ValueError(f"POV registry is not a JSON object: {self._registry_path}")
-        envelope, business = coerce_ams_business(data, default)
-        self._ams_envelope = envelope
+        business = dict(doc.payload)
+        for key, value in default.items():
+            if key not in business:
+                business[key] = value
         return business
 
-    def save(self, data: dict[str, Any]) -> None:
-        envelope = self._ams_envelope if self._ams_envelope is not None else read_ams_envelope(self._registry_path)
-        if envelope is not None:
-            envelope["payload"] = data
-            self._ams_envelope = envelope
-            data = envelope
-        atomic_write_json(self._registry_path, data, ensure_ascii=False)
+    def save(
+        self,
+        data: dict[str, Any],
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        if not isinstance(data, dict):
+            raise ValueError(f"POV registry payload must be a dict, got {type(data).__name__}")
+        doc = AMSDocument(
+            agent_id="pov-registry",
+            module_name=_MODULE_NAME,
+            module_type="L2_GLOBAL_STATE",
+            update_timestamp=datetime.now(timezone.utc),
+            updated_by="pov-registry",
+            payload=data,
+        )
+        self._l2.write(doc, conn=conn)
 
     def register_pov(
         self,
         char_id: str,
         chapter: str,
         distance: str = "close",
+        conn: psycopg.Connection[Any] | None = None,
     ) -> None:
-        data = self.load()
+        data = self.load(conn=conn)
         for pc in data["pov_characters"]:
             if pc["char_id"] == char_id:
                 return
@@ -57,7 +76,7 @@ class POVRegistry:
             narrative_voice={"distance": distance, "tense": "present_within_past"},
         )
         data["pov_characters"].append(pov.model_dump())
-        self.save(data)
+        self.save(data, conn=conn)
 
     def assign_chapter(
         self,
@@ -66,8 +85,9 @@ class POVRegistry:
         distance: str = "close",
         knowledge_used: list[str] | None = None,
         knowledge_gained: list[str] | None = None,
+        conn: psycopg.Connection[Any] | None = None,
     ) -> None:
-        data = self.load()
+        data = self.load(conn=conn)
         assignment = POVChapterAssignment(
             chapter=chapter,
             pov=pov_char,
@@ -76,17 +96,24 @@ class POVRegistry:
             knowledge_gained=knowledge_gained or [],
         )
         data["chapter_assignments"].append(assignment.model_dump())
-        self.save(data)
+        self.save(data, conn=conn)
 
-    def get_pov_for_chapter(self, chapter: str) -> str | None:
-        data = self.load()
+    def get_pov_for_chapter(
+        self,
+        chapter: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> str | None:
+        data = self.load(conn=conn)
         for a in data["chapter_assignments"]:
             if a["chapter"] == chapter:
                 return a["pov"]
         return None
 
-    def balance_check(self) -> dict[str, Any]:
-        data = self.load()
+    def balance_check(
+        self,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, Any]:
+        data = self.load(conn=conn)
         assignments = data.get("chapter_assignments", [])
         total = len(assignments)
         if total == 0:
@@ -137,20 +164,26 @@ class POVRegistry:
         cooldown_start_num = (
             last_chapter_num - cooldown + 1 if last_chapter_num is not None else None
         )
-        recent_chapter_strings = {
-            a.get("chapter", "") for a in assignments[-cooldown:]
-        } if cooldown else set()
+        recent_chapter_strings = (
+            {a.get("chapter", "") for a in assignments[-cooldown:]} if cooldown else set()
+        )
 
         def _is_recent(index: int | None = None, chapter: str | None = None) -> bool:
             if cooldown <= 0:
                 return False
             if chapter is not None and chapter_nums:
                 num = self._chapter_number(chapter)
-                if num is not None and cooldown_start_num is not None:
+                if num is not None and cooldown_start_num is not None and last_chapter_num is not None:
                     return cooldown_start_num <= num <= last_chapter_num
                 return chapter in recent_chapter_strings
             if index is not None:
-                if index >= 0 and chapter_nums and chapter_nums[index] is not None and cooldown_start_num is not None:
+                if (
+                    index >= 0
+                    and chapter_nums
+                    and chapter_nums[index] is not None
+                    and cooldown_start_num is not None
+                    and last_chapter_num is not None
+                ):
                     return cooldown_start_num <= chapter_nums[index] <= last_chapter_num
                 return (len(assignments) - 1 - index) < cooldown
             return False
@@ -162,8 +195,7 @@ class POVRegistry:
                 first_seen_indices[pov] = idx
 
         new_pov_chars: set[str] = {
-            pov for pov, idx in first_seen_indices.items()
-            if _is_recent(index=idx)
+            pov for pov, idx in first_seen_indices.items() if _is_recent(index=idx)
         }
         for pc in data.get("pov_characters", []):
             cid = pc.get("char_id")
@@ -212,7 +244,10 @@ class POVRegistry:
         match = re.search(r"(\d+)\s*$", str(chapter or ""))
         return int(match.group(1)) if match else None
 
-    def get_balance_rules(self) -> BalanceRules:
-        data = self.load()
+    def get_balance_rules(
+        self,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> BalanceRules:
+        data = self.load(conn=conn)
         rules_data = data.get("balance_rules", {})
         return BalanceRules(**rules_data) if rules_data else BalanceRules()

@@ -1,12 +1,76 @@
-import json
-import os
-from pathlib import Path
-from typing import Any
+"""PostgreSQL-backed store for L2 global state documents (``l2_documents``)."""
+from __future__ import annotations
 
+import json
+from contextlib import contextmanager
+from datetime import datetime, timezone
+from typing import Any, Iterator
+
+import psycopg
+from psycopg.types.json import Jsonb
 from pydantic import ValidationError
 
+from ai_novel.db.pg_pool import PGPool
 from ai_novel.models import AMSDocument
-from ai_novel.utils import atomic_write_json
+from ai_novel.utils import validate_path_segment
+
+_SELECT_COLUMNS = """
+    ams_version, agent_id, module_name, module_type, update_timestamp,
+    updated_by, data_freshness, downstream_dependencies, upstream_dependencies,
+    payload
+"""
+
+_DEFAULT_MODULE_SPECS: tuple[tuple[str, str], ...] = (
+    ("world-builder", "World_Codex"),
+    ("genre-specialist", "Genre_Engine"),
+    ("character-psychologist", "Psycho_Matrix"),
+    ("narrative-designer", "Story_Graph"),
+    ("dialog-specialist", "Voice_Fingerprints"),
+    ("editor", "Prose_Style_Guide"),
+    ("beta-reader", "QA_Thresholds"),
+    ("book-critic", "Thematic_Anchor"),
+    ("cover-designer", "Visual_DNA"),
+    ("character-psychologist", "Character_Graph"),
+    ("timeline-engine", "Timeline_Engine"),
+    ("pov-registry", "POV_Registry"),
+    ("tension-tracker", "Tension_Architecture"),
+)
+
+
+def _strict_json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _jsonb_dict(value: dict[str, Any]) -> Jsonb:
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected dict for JSONB payload, got {type(value).__name__}.")
+    return Jsonb(value, dumps=_strict_json_dumps)
+
+
+def _to_utc(value: datetime | None) -> datetime:
+    if value is None:
+        return datetime.now(timezone.utc)
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
+@contextmanager
+def _read_conn(conn: psycopg.Connection[Any] | None) -> Iterator[psycopg.Connection[Any]]:
+    if conn is not None:
+        yield conn
+        return
+    with PGPool.connection() as pooled:
+        yield pooled
+
+
+@contextmanager
+def _write_conn(conn: psycopg.Connection[Any] | None) -> Iterator[psycopg.Connection[Any]]:
+    if conn is not None:
+        yield conn
+        return
+    with PGPool.transaction() as pooled:
+        yield pooled
 
 
 def is_ams_document(document: dict[str, Any]) -> bool:
@@ -17,34 +81,11 @@ def is_ams_document(document: dict[str, Any]) -> bool:
     )
 
 
-def read_ams_envelope(path: Path) -> dict[str, Any] | None:
-    try:
-        text = path.read_text(encoding="utf-8")
-    except FileNotFoundError:
-        return None
-    try:
-        document = json.loads(text)
-    except json.JSONDecodeError as exc:
-        raise ValueError(f"Invalid JSON in AMS document {path}: {exc}") from exc
-    if not isinstance(document, dict):
-        raise ValueError(f"Invalid AMS document in {path}: expected a JSON object")
-    if is_ams_document(document):
-        return document
-    if any(key in document for key in ("ams_version", "module_name", "module_type", "payload")):
-        raise ValueError(f"Invalid AMS document structure in {path}")
-    # Legacy bare business-object format (pre-AMS Timeline/POV files).
-    return None
-
-
 def coerce_ams_business(
     document: dict[str, Any],
     defaults: dict[str, Any],
 ) -> tuple[dict[str, Any] | None, dict[str, Any]]:
-    """Return the AMS envelope, if any, and the business dict callers mutate.
-
-    Init writes Timeline_Engine and POV_Registry as AMS documents whose business
-    fields live under payload. Older files are a bare business dict.
-    """
+    """Return the AMS envelope, if any, and the business dict callers mutate."""
     if is_ams_document(document):
         business = document["payload"]
         envelope: dict[str, Any] | None = document
@@ -59,78 +100,200 @@ def coerce_ams_business(
     return envelope, business
 
 
+def _row_to_ams_document(project_id: str, row: dict[str, Any]) -> AMSDocument:
+    module_name = row["module_name"]
+    payload = row["payload"]
+    if not isinstance(payload, dict):
+        raise ValueError(
+            f"Invalid L2 payload for project '{project_id}', module '{module_name}': "
+            f"expected JSON object, got {type(payload).__name__}"
+        )
+    try:
+        return AMSDocument(
+            ams_version=row["ams_version"],
+            agent_id=row["agent_id"],
+            module_name=module_name,
+            module_type=row["module_type"],
+            update_timestamp=_to_utc(row["update_timestamp"]),
+            updated_by=row["updated_by"],
+            data_freshness=row["data_freshness"],
+            downstream_dependencies=list(row["downstream_dependencies"] or []),
+            upstream_dependencies=list(row["upstream_dependencies"] or []),
+            payload=payload,
+        )
+    except ValidationError as exc:
+        raise ValueError(
+            f"Failed to read L2 module '{module_name}' for project '{project_id}': {exc}"
+        ) from exc
+
+
 class L2Store:
-    def __init__(self, project_root: Path | str):
-        self.root = Path(project_root)
-        self.l2_dir = self.root / "l2_nusg"
-        self.l2_dir.mkdir(parents=True, exist_ok=True)
+    """Stateless PostgreSQL gateway for a project's ``l2_documents`` rows."""
 
-    def _path(self, module_name: str) -> Path:
-        return self.l2_dir / f"{module_name}.json"
+    def __init__(self, project_id: str):
+        self.project_id = validate_path_segment(project_id, field_name="project_id")
 
-    def write(self, doc: AMSDocument) -> None:
-        path = self._path(doc.module_name)
-        atomic_write_json(path, json.loads(doc.model_dump_json(indent=2)), ensure_ascii=False)
+    def write(
+        self,
+        doc: AMSDocument,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        if not isinstance(doc, AMSDocument):
+            raise TypeError(f"Expected AMSDocument, got {type(doc).__name__}")
+        module_name = validate_path_segment(doc.module_name, field_name="module_name")
+        payload_jsonb = _jsonb_dict(doc.payload)
+        updated_at = _to_utc(doc.update_timestamp)
+        with _write_conn(conn) as c:
+            c.execute(
+                """
+                INSERT INTO l2_documents (
+                    project_id, module_name, ams_version, agent_id, module_type,
+                    updated_by, data_freshness, downstream_dependencies,
+                    upstream_dependencies, payload, update_timestamp
+                )
+                VALUES (%s, %s, %s, %s, %s, %s, %s, %s, %s, %s, %s)
+                ON CONFLICT (project_id, module_name) DO UPDATE SET
+                    ams_version = EXCLUDED.ams_version,
+                    agent_id = EXCLUDED.agent_id,
+                    module_type = EXCLUDED.module_type,
+                    updated_by = EXCLUDED.updated_by,
+                    data_freshness = EXCLUDED.data_freshness,
+                    downstream_dependencies = EXCLUDED.downstream_dependencies,
+                    upstream_dependencies = EXCLUDED.upstream_dependencies,
+                    payload = EXCLUDED.payload,
+                    update_timestamp = EXCLUDED.update_timestamp
+                """,
+                (
+                    self.project_id,
+                    module_name,
+                    doc.ams_version,
+                    doc.agent_id,
+                    doc.module_type,
+                    doc.updated_by,
+                    doc.data_freshness,
+                    list(doc.downstream_dependencies or []),
+                    list(doc.upstream_dependencies or []),
+                    payload_jsonb,
+                    updated_at,
+                ),
+            )
 
-    def read(self, module_name: str) -> AMSDocument | None:
-        path = self._path(module_name)
-        try:
-            text = path.read_text(encoding="utf-8")
-        except FileNotFoundError:
+    def read(
+        self,
+        module_name: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> AMSDocument | None:
+        safe_module = validate_path_segment(module_name, field_name="module_name")
+        with _read_conn(conn) as c:
+            row = c.execute(
+                f"""
+                SELECT {_SELECT_COLUMNS}
+                FROM l2_documents
+                WHERE project_id = %s AND module_name = %s
+                """,
+                (self.project_id, safe_module),
+            ).fetchone()
+        if row is None:
             return None
-        try:
-            return AMSDocument.model_validate_json(text)
-        except ValidationError as exc:
-            raise ValueError(
-                f"Failed to read L2 module '{module_name}' from {path}: {exc}"
-            ) from exc
+        return _row_to_ams_document(self.project_id, row)
 
-    def read_payload(self, module_name: str) -> dict[str, Any]:
-        doc = self.read(module_name)
-        return doc.payload if doc else {}
+    def read_payload(
+        self,
+        module_name: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, Any]:
+        doc = self.read(module_name, conn=conn)
+        return dict(doc.payload) if doc else {}
+
+    def read_all(
+        self,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> dict[str, AMSDocument]:
+        with _read_conn(conn) as c:
+            rows = c.execute(
+                f"""
+                SELECT {_SELECT_COLUMNS}
+                FROM l2_documents
+                WHERE project_id = %s
+                ORDER BY module_name ASC
+                """,
+                (self.project_id,),
+            ).fetchall()
+        return {row["module_name"]: _row_to_ams_document(self.project_id, row) for row in rows}
+
+    def delete(
+        self,
+        module_name: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> bool:
+        safe_module = validate_path_segment(module_name, field_name="module_name")
+        with _write_conn(conn) as c:
+            row = c.execute(
+                """
+                DELETE FROM l2_documents
+                WHERE project_id = %s AND module_name = %s
+                RETURNING module_name
+                """,
+                (self.project_id, safe_module),
+            ).fetchone()
+        return row is not None
 
     @staticmethod
-    def directory_size_bytes(project_root: Path | str) -> int | None:
-        """Return total size of regular files under l2_nusg, skipping symlinks.
+    def directory_size_bytes(
+        project_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> int:
+        """Return total JSONB payload storage bytes for ``project_id`` in ``l2_documents``."""
+        safe_id = validate_path_segment(project_id, field_name="project_id")
+        with _read_conn(conn) as c:
+            row = c.execute(
+                """
+                SELECT COALESCE(SUM(pg_column_size(payload)), 0) AS total_bytes
+                FROM l2_documents
+                WHERE project_id = %s
+                """,
+                (safe_id,),
+            ).fetchone()
+        return int(row["total_bytes"]) if row is not None else 0
 
-        Returns None when the directory is missing, is a symlink, or is not a
-        directory, so callers can render an explicit read-only placeholder.
-        """
-        l2_dir = Path(project_root) / "l2_nusg"
-        if l2_dir.is_symlink() or not l2_dir.is_dir():
-            return None
-        total = 0
-        for root, dirs, files in os.walk(l2_dir, followlinks=False):
-            root_path = Path(root)
-            dirs[:] = [d for d in dirs if not (root_path / d).is_symlink()]
-            for name in files:
-                path = root_path / name
-                try:
-                    if path.is_symlink() or not path.is_file():
-                        continue
-                    total += path.stat().st_size
-                except OSError:
-                    continue
-        return total
+    def list_modules(
+        self,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[str]:
+        with _read_conn(conn) as c:
+            rows = c.execute(
+                """
+                SELECT module_name
+                FROM l2_documents
+                WHERE project_id = %s
+                ORDER BY module_name ASC
+                """,
+                (self.project_id,),
+            ).fetchall()
+        return [row["module_name"] for row in rows]
 
-    def list_modules(self) -> list[str]:
-        return [p.stem for p in self.l2_dir.glob("*.json")]
-
-    def filter(self, module_name: str, **kwargs: Any) -> dict[str, Any]:
-        payload = self.read_payload(module_name)
+    def filter(
+        self,
+        module_name: str,
+        conn: psycopg.Connection[Any] | None = None,
+        **kwargs: Any,
+    ) -> dict[str, Any]:
+        payload = self.read_payload(module_name, conn=conn)
         if module_name == "Character_Graph":
             characters = kwargs.get("characters")
             if characters:
                 nodes = payload.get("nodes", [])
                 char_set = set(characters)
                 matched = [
-                    n for n in nodes
+                    n
+                    for n in nodes
                     if isinstance(n, dict)
                     and (n.get("char_id") in char_set or n.get("name") in char_set)
                 ]
                 if matched:
                     matched_ids = {
-                        cid for n in matched
+                        cid
+                        for n in matched
                         if isinstance((cid := n.get("char_id")), str) and cid
                     }
                     payload["nodes"] = matched
@@ -138,27 +301,27 @@ class L2Store:
                     if not isinstance(edges, list):
                         edges = []
                     payload["edges"] = [
-                        e for e in edges
+                        e
+                        for e in edges
                         if isinstance(e, dict)
                         and (e.get("from_id") in matched_ids or e.get("to_id") in matched_ids)
                     ]
         return payload
 
-    def init_defaults(self, _project_id: str) -> None:
-        defaults = [
-            AMSDocument(agent_id="world-builder", module_name="World_Codex", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="genre-specialist", module_name="Genre_Engine", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="character-psychologist", module_name="Psycho_Matrix", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="narrative-designer", module_name="Story_Graph", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="dialog-specialist", module_name="Voice_Fingerprints", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="editor", module_name="Prose_Style_Guide", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="beta-reader", module_name="QA_Thresholds", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="book-critic", module_name="Thematic_Anchor", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="cover-designer", module_name="Visual_DNA", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="character-psychologist", module_name="Character_Graph", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="timeline-engine", module_name="Timeline_Engine", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="pov-registry", module_name="POV_Registry", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-            AMSDocument(agent_id="tension-tracker", module_name="Tension_Architecture", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
-        ]
-        for doc in defaults:
-            self.write(doc)
+    def init_defaults(
+        self,
+        _project_id: str | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        now = datetime.now(timezone.utc)
+        with _write_conn(conn) as c:
+            for agent_id, module_name in _DEFAULT_MODULE_SPECS:
+                doc = AMSDocument(
+                    agent_id=agent_id,
+                    module_name=module_name,
+                    module_type="L2_GLOBAL_STATE",
+                    update_timestamp=now,
+                    updated_by="system",
+                    payload={},
+                )
+                self.write(doc, conn=c)
