@@ -16,11 +16,13 @@ _RECORD_IDS = {"chapter_id", "id", "trigger_seed", "old_status", "new_status"}
 def apply_edits(prose: str, edits: Any) -> tuple[str, list[str]]:
     """Return the corrected prose and the reasons for any edits that were refused.
 
-    An edit must quote text that occurs exactly once, so it can never land in the wrong place.
+    An edit must quote whole words that occur exactly once, and must not have been ambiguous
+    before earlier edits, so it cannot land in the wrong place.
     """
     refused: list[str] = []
+    draft = prose
     for edit in edits if isinstance(edits, list) else []:
-        reason = _refusal(prose, edit)
+        reason = _refusal(prose, edit, draft)
         if reason:
             refused.append(reason)
         else:
@@ -28,8 +30,23 @@ def apply_edits(prose: str, edits: Any) -> tuple[str, list[str]]:
     return prose, refused
 
 
-def _refusal(prose: str, edit: Any) -> str | None:
-    problem = _bad_edit(edit) or (None if prose.count(edit["find"]) == 1 else NOT_UNIQUE)
+def _matches(text: str, find: str) -> list[bool]:
+    """One entry for each place ``find`` occurs: whether it starts and ends between words."""
+    def inside_word(at: int) -> bool:
+        return 0 < at < len(text) and text[at - 1].isalnum() and text[at].isalnum()
+
+    found = []
+    start = text.find(find)
+    while start >= 0:
+        found.append(not inside_word(start) and not inside_word(start + len(find)))
+        start = text.find(find, start + 1)
+    return found
+
+
+def _refusal(prose: str, edit: Any, draft: str) -> str | None:
+    problem = _bad_edit(edit)
+    if not problem and (_matches(prose, edit["find"]) != [True] or len(_matches(draft, edit["find"])) > 1):
+        problem = NOT_UNIQUE
     if problem:
         return problem
     find = edit["find"]
@@ -65,12 +82,15 @@ def _closing_start(prose: str) -> int:
 def apply_record_edits(record: dict[str, Any], edits: Any) -> tuple[dict[str, Any], list[str]]:
     """Correct the chapter record the same way: each edit must match one place in its text."""
     refused: list[str] = []
+    original = record
     for edit in edits if isinstance(edits, list) else []:
         problem = _bad_edit(edit)
         if not problem:
-            hits: list[int] = []
+            before: list[bool] = []
+            hits: list[bool] = []
+            _map_text(original, lambda text: _swap(text, edit, before))
             changed = _map_text(record, lambda text: _swap(text, edit, hits))
-            problem = None if sum(hits) == 1 else NOT_UNIQUE
+            problem = None if hits == [True] and len(before) <= 1 else NOT_UNIQUE
         if problem:
             refused.append(f"record: {problem}")
         else:
@@ -78,8 +98,8 @@ def apply_record_edits(record: dict[str, Any], edits: Any) -> tuple[dict[str, An
     return record, refused
 
 
-def _swap(text: str, edit: dict[str, str], hits: list[int]) -> str:
-    hits.append(text.count(edit["find"]))
+def _swap(text: str, edit: dict[str, str], hits: list[bool]) -> str:
+    hits.extend(_matches(text, edit["find"]))
     return text.replace(edit["find"], edit["replace"])
 
 

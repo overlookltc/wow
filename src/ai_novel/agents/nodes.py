@@ -4,6 +4,7 @@ from typing import Any, Callable
 
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.agents.self_check import apply_edits, apply_record_edits
+from ai_novel.agents.summary_parser import coerce_chapter_summary, split_record
 from ai_novel.factory.quality_gate import review_alerts
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
@@ -431,15 +432,11 @@ def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
         prose = strip_unstorable_chars(llm(ctx))
         # Edits to the text leave the last record usable if the model omits a new one.
         kept_summary = state.chapter_summary if state.revise_scope == "prose" else None
+        prose, record = split_record(prose)
         result: dict[str, Any] = {"n7_prose": prose, "chapter_summary": kept_summary}
-
-        marker = "[SUMMARY_JSON]"
-        if marker in prose:
-            parts = prose.split(marker, 1)
-            result["n7_prose"] = parts[0].rstrip()
-            summary_data = _parse_node_output(parts[1], "N7 [SUMMARY_JSON]", state.chapter_seq)
+        if record:
+            summary_data = _parse_node_output(record, "N7 [SUMMARY_JSON]", state.chapter_seq)
             if summary_data:
-                from ai_novel.agents.summary_parser import coerce_chapter_summary
                 summary, dropped = coerce_chapter_summary(summary_data, f"CH_{state.chapter_seq:03d}")
                 if dropped:
                     logger.warning("N7 [SUMMARY_JSON] for chapter %s: dropped %d malformed item(s): %s",

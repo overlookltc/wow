@@ -30,6 +30,26 @@ logger = logging.getLogger(__name__)
 # Prompt-template values the model sometimes echoes back verbatim.
 _PLACEHOLDER_TITLES = {"string", "title"}
 _PLACEHOLDER = re.compile(r"<[^<>]*>")
+RECORD_MARKER = "[SUMMARY_JSON]"
+_UNMARKED_RECORD = re.compile(r'\n\s*(?:```(?:json)?\s*)?\{\s*"(?:chapter_id|title|summary_200)"\s*:')
+_PART_LABEL = re.compile(r"[*_#>\s]*part\s+(?:1:?\s*the\s+chapter|2:?\s*the\s+record)[.:*_\s]*", re.IGNORECASE)
+
+
+def split_record(text: str) -> tuple[str, str]:
+    """Separate a chapter from its record, dropping the labels a model may put around them."""
+    unmarked = _UNMARKED_RECORD.search(text)
+    if RECORD_MARKER in text:
+        prose, record = text.split(RECORD_MARKER, 1)
+    elif unmarked:
+        prose, record = text[:unmarked.start()], text[unmarked.start():]
+    else:
+        prose, record = text, ""
+    lines = prose.split("\n")
+    while lines and (not lines[-1].strip("*_`#>- \t\r") or _PART_LABEL.fullmatch(lines[-1])):
+        lines.pop()
+    while lines and (not lines[0].strip() or _PART_LABEL.fullmatch(lines[0])):
+        lines.pop(0)
+    return "\n".join(lines).rstrip(), record
 
 
 def _text(value: Any) -> str:
