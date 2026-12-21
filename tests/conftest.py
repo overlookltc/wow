@@ -41,16 +41,6 @@ class _FakeSentenceTransformer:
 
 
 @pytest.fixture(autouse=True)
-def _isolated_db_state():
-    """Clear DB connections and schema init caches before/after every test."""
-    from ai_novel.db.connection import DBManager
-
-    DBManager.close_all()
-    yield
-    DBManager.close_all()
-
-
-@pytest.fixture(autouse=True)
 def _fake_embeddings_for_fast_tests(request, monkeypatch):
     if request.node.get_closest_marker("slow"):
         return

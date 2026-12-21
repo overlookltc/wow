@@ -1,4 +1,4 @@
-"""PostgreSQL 16 + pgvector connection pool (coexists with SQLite DBManager during migration).
+"""PostgreSQL 16 + pgvector connection pool.
 
 All runtime PostgreSQL access in ``src/ai_novel`` must go through ``PGPool``
 rather than calling ``psycopg.connect()`` or ``psycopg_pool.ConnectionPool()``

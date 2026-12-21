@@ -18,11 +18,7 @@ from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.models import ProjectManifest
 from ai_novel.orchestrator.app import NovelOrchestrator
 from ai_novel.orchestrator.scheduler_config import SchedulerConfig
-from ai_novel.utils import (
-    InvalidManifestError,
-    load_project_manifest,
-    validate_path_segment,
-)
+from ai_novel.utils import validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -33,8 +29,9 @@ class LLMNotConfiguredError(RuntimeError):
     """Raised when a command needs the LLM but no API key is configured."""
 
 
-# Demo-only fake LLM. Only used when AI_NOVEL_FAKE_LLM=1 is set explicitly.
 class SimpleLLM:
+    """Demo-only fake LLM. Only used when AI_NOVEL_FAKE_LLM=1 is set explicitly."""
+
     def invoke(self, _prompt: str) -> str:
         return "{}"
 
@@ -119,66 +116,6 @@ def _build_llm():
     return LangChainLLM(chat)
 
 
-# ── Legacy workspace helpers kept solely for P4/P5 orchestrator commands ──
-
-def _resolve_project_location(workspace: Path, project_id: str) -> tuple[Path, str] | None:
-    from ai_novel.utils import resolve_project_location
-
-    try:
-        located = resolve_project_location(workspace, project_id)
-    except ValueError as e:
-        print(f"Error: {e}", file=sys.stderr)
-        return None
-    if located is None:
-        print(f"Error: Project '{project_id}' not found.", file=sys.stderr)
-        return None
-    return located
-
-
-def _resolve_project_dir(workspace: Path, project_id: str) -> Path | None:
-    located = _resolve_project_location(workspace, project_id)
-    return located[0] if located else None
-
-
-def _same_named_project_dir_exists(workspace: Path, value: str) -> bool:
-    try:
-        validate_path_segment(value, field_name="project_id")
-    except ValueError:
-        return False
-    candidate = workspace / value
-    try:
-        return candidate.exists() or candidate.is_symlink()
-    except OSError:
-        return False
-
-
-def _resolve_project_selector(workspace: Path, arg: str, list_project_ids) -> str:
-    """Resolve a positional selector for legacy workspace commands."""
-    if _same_named_project_dir_exists(workspace, arg):
-        return arg
-    try:
-        idx = int(arg)
-    except (TypeError, ValueError):
-        return arg
-    project_ids = list_project_ids()
-    if 1 <= idx <= len(project_ids):
-        return project_ids[idx - 1]
-    print(f"Invalid index: {idx} (valid: 1-{len(project_ids)})", file=sys.stderr)
-    sys.exit(1)
-
-
-def _acquire_scheduler_lock(orch: NovelOrchestrator):
-    from filelock import FileLock, Timeout
-
-    lock = FileLock(str(orch._scheduler._lock_path))
-    try:
-        lock.acquire(timeout=orch._scheduler.config.lock_timeout_seconds)
-    except Timeout:
-        print("Another cycle is running (locked).")
-        return None
-    return lock
-
-
 # ── PostgreSQL selector & scheduling helpers ──────────────────────────────
 
 def _resolve_pg_project_selector(arg: str, projects: list[ProjectManifest]) -> str:
@@ -238,30 +175,6 @@ def _interactive_select_pg_novel(
         return None
     _invalid_interactive_choice(choice, len(projects))
     return projects[int(choice) - 1].project_id
-
-
-def _interactive_select_novel(workspace: Path, prompt: str = "选择小说") -> str | None:
-    """Legacy workspace interactive selector for P4/P5 commands."""
-    from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
-
-    sched = TimeSlottedScheduler(workspace)
-    novels = [
-        (m.project_id, m.title, m.status, m.progress.get("current_chapter", 0))
-        for m, _ in sched.discover_projects()
-    ]
-    if not novels:
-        print("No novels found.")
-        sys.exit(1)
-    print(f"\n  {prompt}:\n")
-    for i, (nid, title, status, ch) in enumerate(novels, 1):
-        print(f"  [{i}] {(title or nid)[:50]}")
-        print(f"       {status} | {ch} 章")
-    print()
-    choice = input("  输入序号 (q 退出): ").strip()
-    if choice.lower() == "q":
-        return None
-    _invalid_interactive_choice(choice, len(novels))
-    return novels[int(choice) - 1][0]
 
 
 def _check_pg_window_conflicts(
@@ -492,31 +405,30 @@ def main():
 
 def _main():
     args = _build_parser().parse_args(sys.argv[1:])
-    workspace = Path(os.environ.get("AI_NOVEL_WORKSPACE") or "workspace").resolve()
     cmd = args.command
 
-    # ── init (P4/P5 orchestrator entrypoint) ────────────────────────
+    # ── init (PG) ───────────────────────────────────────────────────
     if cmd == "init":
         llm = _build_llm()
-        if not args.direction:
-            if isinstance(llm, MissingLLM):
-                raise LLMNotConfiguredError(
-                    "DEEPSEEK_API_KEY is not set; refusing to start the interactive wizard. "
-                    "Set the key in .env (or AI_NOVEL_FAKE_LLM=1 for a local demo only)."
-                )
-            from ai_novel.cli_wizard import InitWizard
+        with _pg_session():
+            orch = NovelOrchestrator(llm)
+            if not args.direction:
+                if isinstance(llm, MissingLLM):
+                    raise LLMNotConfiguredError(
+                        "DEEPSEEK_API_KEY is not set; refusing to start the interactive wizard. "
+                        "Set the key in .env (or AI_NOVEL_FAKE_LLM=1 for a local demo only)."
+                    )
+                from ai_novel.cli_wizard import InitWizard
 
-            wizard = InitWizard(llm)
-            profile = wizard.run()
-            orch = NovelOrchestrator(workspace, llm)
-            pid = orch.init_project(profile)
-        else:
-            direction = " ".join(args.direction)
-            orch = NovelOrchestrator(workspace, llm)
-            pid = orch.init_project(direction)
+                wizard = InitWizard(llm)
+                profile = wizard.run()
+                pid, proposal = orch.init_project_with_proposal(profile)
+            else:
+                direction = " ".join(args.direction)
+                pid, proposal = orch.init_project_with_proposal(direction)
         print(f"Initialized project: {pid}")
-        print(f"Workspace: {workspace}")
-        print(f"Review proposal: {pid}/project_proposal.md")
+        print()
+        print(proposal)
         print(f"Next step: ai-novel confirm {pid} [--window HH:MM-HH:MM] [--max-chapters N]")
 
     # ── confirm (PG) ────────────────────────────────────────────────
@@ -676,11 +588,12 @@ def _main():
             if max_ch is not None:
                 print(f"  max chapters/day: {max_ch}")
 
-    # ── run-cycle (P4/P5 orchestrator entrypoint) ───────────────────
+    # ── run-cycle / schedule (PG) ───────────────────────────────────
     elif cmd in ("run-cycle", "schedule"):
         llm = _build_llm()
-        orch = NovelOrchestrator(workspace, llm)
-        result = orch.run_single_cycle()
+        with _pg_session():
+            orch = NovelOrchestrator(llm)
+            result = orch.run_single_cycle()
         status = result.get("status", "unknown")
         if status == "locked":
             print("Another cycle is running (locked).")
@@ -725,81 +638,51 @@ def _main():
                 cfg = SchedulerConfig.load(conn=conn)
         print(_format_pg_status_table(projects, queue_entries, cfg, verbose=args.verbose))
 
-    # ── continue (P4/P5 orchestrator entrypoint) ────────────────────
+    # ── continue (PG) ───────────────────────────────────────────────
     elif cmd == "continue":
-        from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
-
-        novels_data: list[dict] = []
-        sched = TimeSlottedScheduler(workspace)
-        for manifest, proj_dir in sched.discover_projects():
-            novels_data.append(
-                {
-                    "project_id": manifest.project_id,
-                    "title": manifest.title,
-                    "status": manifest.status,
-                    "current_chapter": manifest.progress.get("current_chapter", 0),
-                    "total_words": manifest.progress.get("total_published_words", 0),
-                }
-            )
-
-        serializing = [n for n in novels_data if n["status"] in ("serializing", "suspended")]
-        if not serializing:
-            print("No serializing novels found.")
-            sys.exit(1)
-
-        pid: str | None = None
-        if args.pid is not None:
-            pid = _resolve_project_selector(
-                workspace,
-                args.pid,
-                lambda: [n["project_id"] for n in serializing],
-            )
-
-        if pid is None:
-            print("\n  可续写的小说:\n")
-            for i, n in enumerate(serializing, 1):
-                title = (n["title"] or n["project_id"])[:40]
-                print(f"  [{i}] {title}")
-                print(f"       {n['status']} | 已写 {n['current_chapter']} 章 | {n['total_words']} 字")
-            print()
-            choice = input("  输入序号 (q 退出): ").strip()
-            if choice.lower() == "q":
-                return
-            _invalid_interactive_choice(choice, len(serializing))
-            pid = serializing[int(choice) - 1]["project_id"]
-
-        project_dir = _resolve_project_dir(workspace, pid)
-        if project_dir is None:
-            sys.exit(1)
-        llm = _build_llm()
-        orch = NovelOrchestrator(workspace, llm)
-        lock = _acquire_scheduler_lock(orch)
-        if lock is None:
-            sys.exit(1)
-        try:
-            manifest = load_project_manifest(project_dir)
-            if manifest.status not in ("serializing", "suspended"):
-                print(f"Error: Project '{pid}' is not serializing.")
+        with _pg_session():
+            proj_repo = ProjectRepository()
+            serializing = proj_repo.list_all(statuses=("serializing", "suspended"))
+            if not serializing:
+                print("No serializing novels found.")
                 sys.exit(1)
-            orch._scheduler.reconcile_committed_chapter(manifest, project_dir, orch=orch)
-            if orch._scheduler.is_project_daily_complete(manifest, proj_dir=project_dir):
-                print(f"Project '{pid}' completed daily chapters.")
-                return
-            seq = manifest.progress.get("current_chapter", 0) + 1
-            print(f"\nContinuing {manifest.title} — generating chapter {seq}...")
-            result = orch.run_chapter_for_project(pid, seq)
-            manifest = load_project_manifest(project_dir)
-            if manifest.status == "serializing":
-                orch.final_commit(pid, result)
-                orch.record_manual_chapter(pid)
-                print(f"Chapter {seq} generated and committed.")
+
+            if args.pid is not None:
+                pid = _resolve_pg_project_selector(args.pid, serializing)
             else:
-                print(f"Chapter {seq} suspended; not committed.")
-        except (InvalidManifestError, ValueError, FileNotFoundError) as e:
-            print(f"Error: {e}", file=sys.stderr)
-            sys.exit(1)
-        finally:
-            lock.release()
+                selected = _interactive_select_pg_novel(serializing, "可续写的小说")
+                if not selected:
+                    return
+                pid = selected
+
+            project = _require_pg_project_or_exit(pid)
+            llm = _build_llm()
+            orch = NovelOrchestrator(llm)
+            with PGPool.advisory_lock(f"project:{project.project_id}") as acquired:
+                if not acquired:
+                    print("Another cycle is running (locked).")
+                    sys.exit(1)
+                try:
+                    manifest = proj_repo.get(project.project_id)
+                    if manifest is None or manifest.status not in ("serializing", "suspended"):
+                        print(f"Error: Project '{project.project_id}' is not serializing.")
+                        sys.exit(1)
+                    if orch._scheduler.is_project_daily_complete(manifest):
+                        print(f"Project '{project.project_id}' completed daily chapters.")
+                        return
+                    seq = int(manifest.progress.get("current_chapter", 0) or 0) + 1
+                    print(f"\nContinuing {manifest.title} — generating chapter {seq}...")
+                    result = orch.run_chapter_for_project(project.project_id, seq)
+                    manifest = proj_repo.get(project.project_id)
+                    if manifest is not None and manifest.status == "serializing":
+                        orch.final_commit(project.project_id, result)
+                        orch.record_manual_chapter(project.project_id)
+                        print(f"Chapter {seq} generated and committed.")
+                    else:
+                        print(f"Chapter {seq} suspended; not committed.")
+                except (ValueError, FileNotFoundError) as e:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
 
     # ── delete (PG) ─────────────────────────────────────────────────
     elif cmd == "delete":
@@ -853,52 +736,37 @@ def _main():
             return
         print(f"Exported {len(written)} chapter(s) to {Path(args.out).resolve()}")
 
-    # ── maintain (P4/P5 orchestrator entrypoint) ────────────────────
+    # ── maintain (PG) ───────────────────────────────────────────────
     elif cmd == "maintain":
-        if args.all_projects:
-            if not workspace.exists():
-                print("Running maintenance on all projects...")
-                print("Maintenance complete.")
-                return
-            orch = NovelOrchestrator(workspace, None)
-            lock = _acquire_scheduler_lock(orch)
-            if lock is None:
-                sys.exit(1)
-            try:
-                print("Running maintenance on all projects...")
-                orch._daily_maintenance()
-                print("Maintenance complete.")
-            finally:
-                lock.release()
-            return
-
-        pid: str | None = None
-        if args.pid is not None:
-            from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
-
-            sched = TimeSlottedScheduler(workspace)
-            pid = _resolve_project_selector(
-                workspace,
-                args.pid,
-                lambda: [m.project_id for m, _ in sched.discover_projects()],
-            )
-        else:
-            pid = _interactive_select_novel(workspace, "选择要维护的小说")
-            if not pid:
+        with _pg_session():
+            orch = NovelOrchestrator(None)
+            if args.all_projects:
+                with PGPool.advisory_lock("maintenance:all") as acquired:
+                    if not acquired:
+                        print("Another maintenance run is active (locked).")
+                        sys.exit(1)
+                    print("Running maintenance on all projects...")
+                    orch._daily_maintenance()
+                    print("Maintenance complete.")
                 return
 
-        if _resolve_project_dir(workspace, pid) is None:
-            sys.exit(1)
-        orch = NovelOrchestrator(workspace, None)
-        lock = _acquire_scheduler_lock(orch)
-        if lock is None:
-            sys.exit(1)
-        try:
-            print(f"Running maintenance for: {pid}")
-            orch._daily_maintenance(pid)
-            print("Maintenance complete.")
-        finally:
-            lock.release()
+            projects = ProjectRepository().list_all()
+            if args.pid is not None:
+                pid = _resolve_pg_project_selector(args.pid, projects)
+            else:
+                selected = _interactive_select_pg_novel(projects, "选择要维护的小说")
+                if not selected:
+                    return
+                pid = selected
+
+            project = _require_pg_project_or_exit(pid)
+            with PGPool.advisory_lock(f"project:{project.project_id}") as acquired:
+                if not acquired:
+                    print("Another cycle is running (locked).")
+                    sys.exit(1)
+                print(f"Running maintenance for: {project.project_id}")
+                orch._daily_maintenance(project.project_id)
+                print("Maintenance complete.")
 
     # ── serve (stateless FastAPI server backed by DATABASE_URL) ─────
     elif cmd == "serve":
@@ -917,40 +785,36 @@ def _main():
             app_dir=str(Path(__file__).resolve().parents[1]),
         )
 
-    # ── run (P4/P5 orchestrator entrypoint) ─────────────────────────
+    # ── run (PG) ────────────────────────────────────────────────────
     elif cmd == "run":
-        pid = args.pid
-        seq = args.chapter_seq
-        project_dir = _resolve_project_dir(workspace, pid)
-        if project_dir is None:
-            sys.exit(1)
-        llm = _build_llm()
-        orch = NovelOrchestrator(workspace, llm)
-        lock = _acquire_scheduler_lock(orch)
-        if lock is None:
-            sys.exit(1)
-        try:
-            manifest = load_project_manifest(project_dir)
-            if manifest.status not in ("serializing", "suspended"):
-                print(f"Error: Project '{pid}' is not serializing.")
-                sys.exit(1)
-            orch._scheduler.reconcile_committed_chapter(manifest, project_dir, orch=orch)
-            if orch._scheduler.is_project_daily_complete(manifest, proj_dir=project_dir):
-                print(f"Project '{pid}' completed daily chapters.")
-                return
-            result = orch.run_chapter_for_project(pid, seq)
-            manifest = load_project_manifest(project_dir)
-            if manifest.status == "serializing":
-                orch.final_commit(pid, result)
-                orch.record_manual_chapter(pid)
-                print(f"Chapter {seq} generated and committed.")
-            else:
-                print(f"Chapter {seq} suspended; not committed.")
-        except (InvalidManifestError, ValueError, FileNotFoundError) as e:
-            print(f"Error: {e}", file=sys.stderr)
-            sys.exit(1)
-        finally:
-            lock.release()
+        with _pg_session():
+            project = _require_pg_project_or_exit(args.pid)
+            seq = args.chapter_seq
+            llm = _build_llm()
+            orch = NovelOrchestrator(llm)
+            with PGPool.advisory_lock(f"project:{project.project_id}") as acquired:
+                if not acquired:
+                    print("Another cycle is running (locked).")
+                    sys.exit(1)
+                try:
+                    manifest = ProjectRepository().get(project.project_id)
+                    if manifest is None or manifest.status not in ("serializing", "suspended"):
+                        print(f"Error: Project '{project.project_id}' is not serializing.")
+                        sys.exit(1)
+                    if orch._scheduler.is_project_daily_complete(manifest):
+                        print(f"Project '{project.project_id}' completed daily chapters.")
+                        return
+                    result = orch.run_chapter_for_project(project.project_id, seq)
+                    manifest = ProjectRepository().get(project.project_id)
+                    if manifest is not None and manifest.status == "serializing":
+                        orch.final_commit(project.project_id, result)
+                        orch.record_manual_chapter(project.project_id)
+                        print(f"Chapter {seq} generated and committed.")
+                    else:
+                        print(f"Chapter {seq} suspended; not committed.")
+                except (ValueError, FileNotFoundError) as e:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
 
     # ── user (PG) ───────────────────────────────────────────────────
     elif cmd == "user":
@@ -982,7 +846,7 @@ def _main():
                 if chapter_seq < 0 or chapter_seq > 1_000_000:
                     raise ValueError("chapter_seq must be between 0 and 1000000")
                 project = _require_pg_project_or_exit(args.project_id)
-                current_chapter = project.progress.get("current_chapter", 0)
+                current_chapter = int(project.progress.get("current_chapter", 0) or 0)
                 if chapter_seq > current_chapter:
                     raise ValueError(
                         f"chapter_seq {chapter_seq} exceeds published chapters ({current_chapter})"
@@ -1026,60 +890,46 @@ def _main():
                     )
                 )
 
-    # ── interact (PG, except legacy poll create) ────────────────────
+    # ── interact (PG) ───────────────────────────────────────────────
     elif cmd == "interact":
         from ai_novel.interact.service import InteractService
         from ai_novel.user.models import UserInteraction
         from ai_novel.user.service import UserService
 
         sub = args.interact_command
-        if sub == "poll" and args.poll_command == "create":
-            pid: str | None = None
-            if args.pid is not None:
-                from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
-
-                sched = TimeSlottedScheduler(workspace)
-                pid = _resolve_project_selector(
-                    workspace,
-                    args.pid,
-                    lambda: [m.project_id for m, _ in sched.discover_projects()],
-                )
-            else:
-                pid = _interactive_select_novel(workspace, "选择要创建角色投票的小说")
-                if not pid:
-                    return
-
-            from ai_novel.orchestrator.scheduler import wall_clock
-
-            located = _resolve_project_location(workspace, pid)
-            if located is None:
-                sys.exit(1)
-            project_dir, canonical_id = located
-            orch = NovelOrchestrator(workspace, None)
-            lock = _acquire_scheduler_lock(orch)
-            if lock is None:
-                sys.exit(1)
-            try:
-                interact = InteractService()
-                week_label = wall_clock(
-                    datetime.now(timezone.utc), orch._scheduler.config.timezone
-                ).strftime("%Y-W%W")
-                poll = orch._create_character_poll(project_dir, canonical_id, week_label, interact)
-                if poll is None:
-                    print(
-                        f"Error: failed to create character poll for '{canonical_id}' "
-                        "(missing Psycho_Matrix.json or no named characters).",
-                        file=sys.stderr,
-                    )
-                    sys.exit(1)
-                print(f"Character poll created for: {canonical_id} ({week_label})")
-            finally:
-                lock.release()
-            return
-
         with _pg_session():
             interact = InteractService()
-            if sub == "choices":
+            if sub == "poll" and args.poll_command == "create":
+                from ai_novel.orchestrator.scheduler import wall_clock
+
+                projects = ProjectRepository().list_all()
+                if args.pid is not None:
+                    pid = _resolve_pg_project_selector(args.pid, projects)
+                else:
+                    selected = _interactive_select_pg_novel(projects, "选择要创建角色投票的小说")
+                    if not selected:
+                        return
+                    pid = selected
+
+                project = _require_pg_project_or_exit(pid)
+                orch = NovelOrchestrator(None)
+                with PGPool.advisory_lock(f"project:{project.project_id}") as acquired:
+                    if not acquired:
+                        print("Another cycle is running (locked).")
+                        sys.exit(1)
+                    week_label = wall_clock(
+                        datetime.now(timezone.utc), orch._scheduler.config.timezone
+                    ).strftime("%Y-W%W")
+                    poll = orch._create_character_poll(project.project_id, week_label, interact)
+                    if poll is None:
+                        print(
+                            f"Error: failed to create character poll for '{project.project_id}' "
+                            "(missing Psycho_Matrix or no named characters).",
+                            file=sys.stderr,
+                        )
+                        sys.exit(1)
+                    print(f"Character poll created for: {project.project_id} ({week_label})")
+            elif sub == "choices":
                 project = _require_pg_project_or_exit(args.pid)
                 choices = interact.list_plot_choices(project.project_id)
                 print(

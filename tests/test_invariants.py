@@ -5,8 +5,6 @@ import subprocess
 import sys
 from pathlib import Path
 
-import pytest
-
 REPO_ROOT = Path(__file__).resolve().parents[1]
 SCRIPT = REPO_ROOT / "scripts" / "check_invariants.py"
 
@@ -43,7 +41,7 @@ def test_cli_script_exits_zero_on_clean_repo():
         timeout=60,
     )
     assert proc.returncode == 0, proc.stdout + proc.stderr
-    assert "violation" not in proc.stdout.lower() or "0 violation" in proc.stdout.lower()
+    assert "0 violation" in proc.stdout.lower()
 
 
 def test_single_extract_json_source_rejects_duplicate_definition(tmp_path):
@@ -76,7 +74,7 @@ def test_commit_chapter_forbids_exception_handler_without_raise(tmp_path):
         tmp_path,
         "src/ai_novel/orchestrator/app.py",
         "class NovelOrchestrator:\n"
-        "    def _commit_chapter(self, project_id, result):\n"
+        "    def _commit_chapter(self, project_id, result, *, conn):\n"
         "        try:\n"
         "            return 1\n"
         "        except Exception:\n"
@@ -91,7 +89,7 @@ def test_commit_chapter_allows_exception_handler_that_reraises(tmp_path):
         tmp_path,
         "src/ai_novel/orchestrator/app.py",
         "class NovelOrchestrator:\n"
-        "    def _commit_chapter(self, project_id, result):\n"
+        "    def _commit_chapter(self, project_id, result, *, conn):\n"
         "        try:\n"
         "            return 1\n"
         "        except Exception:\n"
@@ -100,53 +98,61 @@ def test_commit_chapter_allows_exception_handler_that_reraises(tmp_path):
     assert _rules_for(tmp_path) == []
 
 
-def test_db_forbids_naive_datetime_now_but_allows_timezone_aware(tmp_path):
-    _write(
-        tmp_path,
-        "src/ai_novel/db/naive.py",
-        "from datetime import datetime\ndef bad():\n    return datetime.now()\n",
-    )
+def test_naive_datetime_now_forbidden_in_db_orchestrator_and_memory(tmp_path):
+    for scope in ("db", "orchestrator", "memory"):
+        _write(
+            tmp_path,
+            f"src/ai_novel/{scope}/naive.py",
+            "from datetime import datetime\ndef bad():\n    return datetime.now()\n",
+        )
     violations = _rules_for(tmp_path)
-    assert any(v.rule == "no-naive-datetime-now-in-db" and "naive.py" in v.path for v in violations)
+    matched = [v for v in violations if v.rule == "no-naive-datetime-now"]
+    assert len(matched) == 3
+    assert {Path(v.path).parts[-2] for v in matched} == {"db", "orchestrator", "memory"}
 
     clean = tmp_path / "clean"
-    _write(
-        clean,
-        "src/ai_novel/db/aware.py",
-        "from datetime import datetime, timezone\ndef good():\n    return datetime.now(timezone.utc)\n",
-    )
+    for scope in ("db", "orchestrator", "memory"):
+        _write(
+            clean,
+            f"src/ai_novel/{scope}/aware.py",
+            "from datetime import datetime, timezone\ndef good():\n    return datetime.now(timezone.utc)\n",
+        )
     assert _rules_for(clean) == []
 
 
-def test_direct_sqlite3_connect_rejected_outside_connection_module(tmp_path):
+def test_sqlite3_forbidden_everywhere_in_src(tmp_path):
     _write(
         tmp_path,
-        "src/ai_novel/orchestrator/scheduler.py",
-        "import sqlite3\n"
-        "def status(platform_db):\n"
-        "    return sqlite3.connect(str(platform_db))\n",
-    )
-    violations = _rules_for(tmp_path)
-    matched = [v for v in violations if v.rule == "no-direct-sqlite3-connect"]
-    assert len(matched) == 1
-    assert "scheduler.py" in matched[0].path
-    assert "DBManager.get" in matched[0].fix
-    assert "DBManager.get" in str(matched[0])
-
-    clean = tmp_path / "clean"
-    _write(
-        clean,
         "src/ai_novel/db/connection.py",
         "import sqlite3\ndef open_db(path):\n    return sqlite3.connect(path)\n",
     )
     _write(
-        clean,
+        tmp_path,
         "src/ai_novel/orchestrator/scheduler.py",
-        "from ai_novel.db.connection import DBManager\n"
-        "def status(platform_db):\n"
-        "    return DBManager.get(platform_db)\n",
+        "from sqlite3 import connect as s_connect\ndef status(p):\n    return s_connect(str(p))\n",
     )
-    assert _rules_for(clean) == []
+    violations = _rules_for(tmp_path)
+    matched = [v for v in violations if v.rule == "no-direct-sqlite3-connect"]
+    assert len(matched) == 4
+    assert all("PGPool" in v.fix for v in matched)
+
+
+def test_filelock_import_forbidden_everywhere_in_src(tmp_path):
+    _write(
+        tmp_path,
+        "src/ai_novel/orchestrator/scheduler.py",
+        "from filelock import FileLock, Timeout\n",
+    )
+    _write(
+        tmp_path,
+        "src/ai_novel/cli.py",
+        "import filelock\n",
+    )
+    violations = _rules_for(tmp_path)
+    matched = [v for v in violations if v.rule == "no-filelock-import"]
+    assert len(matched) == 2
+    assert {Path(v.path).name for v in matched} == {"scheduler.py", "cli.py"}
+    assert all("advisory_lock" in v.fix for v in matched)
 
 
 def test_direct_psycopg_connect_and_pool_rejected_outside_pg_pool(tmp_path):
@@ -154,18 +160,24 @@ def test_direct_psycopg_connect_and_pool_rejected_outside_pg_pool(tmp_path):
         tmp_path,
         "src/ai_novel/db/user_repo.py",
         "import psycopg as pg\n"
-        "from psycopg import connect as pg_connect\n"
+        "from psycopg import connect as pg_connect, Connection as Conn, AsyncConnection\n"
         "import psycopg_pool as pp\n"
-        "from psycopg_pool import ConnectionPool as CP\n"
+        "from psycopg_pool import ConnectionPool as CP, AsyncConnectionPool as ACP\n"
         "def bad(dsn):\n"
         "    pg.connect(dsn)\n"
+        "    pg.Connection.connect(dsn)\n"
+        "    pg.AsyncConnection.connect(dsn)\n"
+        "    Conn.connect(dsn)\n"
+        "    AsyncConnection.connect(dsn)\n"
         "    pg_connect(dsn)\n"
         "    pp.ConnectionPool(dsn)\n"
-        "    CP(dsn)\n",
+        "    pp.AsyncConnectionPool(dsn)\n"
+        "    CP(dsn)\n"
+        "    ACP(dsn)\n",
     )
     violations = _rules_for(tmp_path)
     matched = [v for v in violations if v.rule == "no-direct-psycopg-connect"]
-    assert len(matched) == 4
+    assert len(matched) == 10
     assert all("user_repo.py" in v.path for v in matched)
     assert all("PGPool" in v.fix for v in matched)
 
@@ -174,11 +186,11 @@ def test_direct_psycopg_connect_and_pool_rejected_outside_pg_pool(tmp_path):
         clean,
         "src/ai_novel/db/pg_pool.py",
         "import psycopg\n"
-        "from psycopg_pool import ConnectionPool\n"
+        "from psycopg_pool import ConnectionPool, AsyncConnectionPool\n"
         "def make_pool(dsn):\n"
         "    return ConnectionPool(dsn)\n"
         "def raw(dsn):\n"
-        "    return psycopg.connect(dsn)\n",
+        "    return psycopg.Connection.connect(dsn)\n",
     )
     _write(
         clean,
@@ -191,69 +203,57 @@ def test_direct_psycopg_connect_and_pool_rejected_outside_pg_pool(tmp_path):
     assert _rules_for(clean) == []
 
 
-def test_direct_manifest_validate_json_rejected_outside_utils(tmp_path):
+def test_direct_manifest_validate_json_rejected_everywhere_in_src(tmp_path):
     _write(
         tmp_path,
-        "src/ai_novel/api/routes/novels.py",
-        "from ai_novel.models import ProjectManifest\n"
-        "def profile(manifest_path):\n"
-        "    return ProjectManifest.model_validate_json(manifest_path.read_text(encoding='utf-8'))\n",
-    )
-    violations = _rules_for(tmp_path)
-    matched = [v for v in violations if v.rule == "no-direct-manifest-validate-json"]
-    assert len(matched) == 1
-    assert "novels.py" in matched[0].path
-    assert "load_project_manifest" in matched[0].fix
-    assert "load_project_manifest" in str(matched[0])
-
-    clean = tmp_path / "clean"
-    _write(
-        clean,
         "src/ai_novel/utils.py",
         "from ai_novel.models import ProjectManifest\n"
-        "def load_project_manifest(text):\n"
+        "def load(text):\n"
         "    return ProjectManifest.model_validate_json(text)\n",
     )
     _write(
-        clean,
+        tmp_path,
         "src/ai_novel/api/routes/novels.py",
-        "from ai_novel.utils import load_project_manifest\n"
-        "def profile(project_dir):\n"
-        "    return load_project_manifest(project_dir)\n",
+        "from ai_novel.models import ProjectManifest as PM\n"
+        "def profile(manifest_path):\n"
+        "    return PM.model_validate_json(manifest_path.read_text(encoding='utf-8'))\n",
     )
-    assert _rules_for(clean) == []
+    violations = _rules_for(tmp_path)
+    matched = [v for v in violations if v.rule == "no-direct-manifest-validate-json"]
+    assert len(matched) == 2
+    assert all("ProjectRepository" in v.fix for v in matched)
 
 
-def test_direct_l2_nusg_literal_rejected_outside_memory_package(tmp_path):
+def test_direct_l2_documents_sql_rejected_outside_memory_package(tmp_path):
     _write(
         tmp_path,
         "src/ai_novel/orchestrator/app.py",
-        "from pathlib import Path\n"
-        "def poll(project_dir):\n"
-        "    return (Path(project_dir) / 'l2_nusg' / 'Psycho_Matrix.json').read_text()\n",
+        "def read_raw(conn, pid):\n"
+        "    return conn.execute('SELECT payload FROM l2_documents WHERE project_id = %s', (pid,))\n"
+        "def write_raw(conn, pid):\n"
+        "    col = 'payload'\n"
+        "    return conn.execute(f'UPDATE l2_documents SET {col} = %s WHERE project_id = %s', ('{}', pid))\n",
     )
     violations = _rules_for(tmp_path)
-    matched = [v for v in violations if v.rule == "no-direct-l2-nusg-bypass"]
-    assert len(matched) == 1
-    assert "app.py" in matched[0].path
-    assert "L2Store" in matched[0].fix
-    assert "L2Store" in str(matched[0])
+    matched = [v for v in violations if v.rule == "no-direct-l2-documents-bypass"]
+    assert len(matched) == 2
+    assert all("app.py" in v.path for v in matched)
+    assert all("L2Store" in v.fix for v in matched)
 
     clean = tmp_path / "clean"
     _write(
         clean,
         "src/ai_novel/memory/l2_store.py",
-        "from pathlib import Path\n"
-        "def l2_dir(root):\n"
-        "    return Path(root) / 'l2_nusg'\n",
+        "def read_raw(conn, pid):\n"
+        "    return conn.execute('SELECT payload FROM l2_documents WHERE project_id = %s', (pid,))\n",
     )
     _write(
         clean,
         "src/ai_novel/orchestrator/app.py",
-        '"""Docs may mention l2_nusg without bypassing L2Store."""\n'
+        '"""Docs may mention SELECT * FROM l2_documents without bypassing L2Store."""\n'
         "from ai_novel.memory.l2_store import L2Store\n"
-        "def poll(project_dir):\n"
-        "    return L2Store(project_dir).read_payload('Psycho_Matrix')\n",
+        "def poll(project_id):\n"
+        "    return L2Store(project_id).read_payload('Psycho_Matrix')\n",
     )
     assert _rules_for(clean) == []
 
@@ -261,7 +261,7 @@ def test_direct_l2_nusg_literal_rejected_outside_memory_package(tmp_path):
 def test_script_cli_reports_violation_and_exits_nonzero(tmp_path):
     _write(
         tmp_path,
-        "src/ai_novel/db/naive.py",
+        "src/ai_novel/orchestrator/naive.py",
         "from datetime import datetime\ndef bad():\n    return datetime.now()\n",
     )
     proc = subprocess.run(
@@ -273,5 +273,5 @@ def test_script_cli_reports_violation_and_exits_nonzero(tmp_path):
     )
     assert proc.returncode == 1
     combined = proc.stdout + proc.stderr
-    assert "no-naive-datetime-now-in-db" in combined
+    assert "no-naive-datetime-now" in combined
     assert "datetime.now()" in combined

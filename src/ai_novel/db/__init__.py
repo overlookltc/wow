@@ -1,4 +1,4 @@
-from ai_novel.db.connection import DBManager
-from ai_novel.db.schema import init_platform_db, init_project_db
+from ai_novel.db.pg_pool import PGPool
+from ai_novel.db.schema import ensure_schema
 
-__all__ = ["DBManager", "init_platform_db", "init_project_db"]
+__all__ = ["PGPool", "ensure_schema"]

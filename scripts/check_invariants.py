@@ -12,6 +12,7 @@ from __future__ import annotations
 import argparse
 import ast
 import os
+import re
 import sys
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,6 +27,12 @@ QUALITY_GATE_NAMES = {
     "_low_score_count",
     "low_score_count",
 }
+_NAIVE_DATETIME_SCOPES = ("db", "orchestrator", "memory")
+_L2_DOCUMENTS_SQL_RE = re.compile(
+    r"\b(?:select|insert|update|delete|truncate|alter|drop|from|into|join)\b[\s\S]*\bl2_documents\b"
+    r"|\bl2_documents\b[\s\S]*\b(?:set|values|where)\b",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -171,34 +178,35 @@ def _check_commit_chapter(root: Path) -> list[Violation]:
     return violations
 
 
-def _check_db_datetime_now(root: Path) -> list[Violation]:
-    db_root = root / "src" / "ai_novel" / "db"
-    if not db_root.exists():
-        return []
+def _check_naive_datetime_now(root: Path, source_root: Path) -> list[Violation]:
     violations: list[Violation] = []
-    for path in sorted(db_root.rglob("*.py")):
-        tree = _parse(path)
-        if tree is None:
+    for scope in _NAIVE_DATETIME_SCOPES:
+        scope_root = source_root / scope
+        if not scope_root.exists():
             continue
-        for node in ast.walk(tree):
-            if (
-                isinstance(node, ast.Call)
-                and isinstance(node.func, ast.Attribute)
-                and node.func.attr == "now"
-                and isinstance(node.func.value, ast.Name)
-                and node.func.value.id == "datetime"
-                and not node.args
-                and not node.keywords
-            ):
-                violations.append(
-                    Violation(
-                        rule="no-naive-datetime-now-in-db",
-                        path=_rel(root, path),
-                        line=node.lineno,
-                        message="db layer calls timezone-naive datetime.now()",
-                        fix="use datetime.now(timezone.utc) (or an explicit timezone)",
+        for path in sorted(scope_root.rglob("*.py")):
+            tree = _parse(path)
+            if tree is None:
+                continue
+            for node in ast.walk(tree):
+                if (
+                    isinstance(node, ast.Call)
+                    and isinstance(node.func, ast.Attribute)
+                    and node.func.attr == "now"
+                    and isinstance(node.func.value, ast.Name)
+                    and node.func.value.id == "datetime"
+                    and not node.args
+                    and not node.keywords
+                ):
+                    violations.append(
+                        Violation(
+                            rule="no-naive-datetime-now",
+                            path=_rel(root, path),
+                            line=node.lineno,
+                            message=f"{scope} layer calls timezone-naive datetime.now()",
+                            fix="use datetime.now(timezone.utc) (or an explicit timezone)",
+                        )
                     )
-                )
     return violations
 
 
@@ -206,31 +214,43 @@ def _iter_source_files(source_root: Path) -> list[Path]:
     return _iter_py_files(source_root)
 
 
-def _sqlite3_connect_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
-    module_names = {"sqlite3"}
-    connect_names: set[str] = set()
-    for node in ast.walk(tree):
-        if isinstance(node, ast.Import):
-            for alias in node.names:
-                if alias.name == "sqlite3":
-                    module_names.add(alias.asname or alias.name)
-        elif isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
-            for alias in node.names:
-                if alias.name == "connect":
-                    connect_names.add(alias.asname or alias.name)
-    return module_names, connect_names
-
-
-def _check_direct_sqlite3_connect(repo: Path, source_root: Path) -> list[Violation]:
-    allowed = (source_root / "db" / "connection.py").resolve()
+def _check_no_sqlite3(repo: Path, source_root: Path) -> list[Violation]:
     violations: list[Violation] = []
     for path in _iter_source_files(source_root):
-        if path.resolve() == allowed:
-            continue
         tree = _parse(path)
         if tree is None:
             continue
-        module_names, connect_names = _sqlite3_connect_aliases(tree)
+        module_names = {"sqlite3"}
+        connect_names: set[str] = set()
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "sqlite3" or alias.name.startswith("sqlite3."):
+                        module_names.add(alias.asname or alias.name)
+                        violations.append(
+                            Violation(
+                                rule="no-direct-sqlite3-connect",
+                                path=_rel(repo, path),
+                                line=node.lineno,
+                                message="sqlite3 import is forbidden across src/ai_novel/",
+                                fix="use PGPool from ai_novel.db.pg_pool; SQLite has been retired",
+                            )
+                        )
+            elif isinstance(node, ast.ImportFrom) and (
+                node.module == "sqlite3" or (node.module or "").startswith("sqlite3.")
+            ):
+                for alias in node.names:
+                    if alias.name == "connect":
+                        connect_names.add(alias.asname or alias.name)
+                violations.append(
+                    Violation(
+                        rule="no-direct-sqlite3-connect",
+                        path=_rel(repo, path),
+                        line=node.lineno,
+                        message="sqlite3 import is forbidden across src/ai_novel/",
+                        fix="use PGPool from ai_novel.db.pg_pool; SQLite has been retired",
+                    )
+                )
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -247,20 +267,59 @@ def _check_direct_sqlite3_connect(repo: Path, source_root: Path) -> list[Violati
                         rule="no-direct-sqlite3-connect",
                         path=_rel(repo, path),
                         line=node.lineno,
-                        message="sqlite3.connect() called outside src/ai_novel/db/connection.py",
+                        message="sqlite3.connect() is forbidden across src/ai_novel/",
+                        fix="use PGPool from ai_novel.db.pg_pool; SQLite has been retired",
+                    )
+                )
+    return violations
+
+
+def _check_no_filelock_import(repo: Path, source_root: Path) -> list[Violation]:
+    violations: list[Violation] = []
+    for path in _iter_source_files(source_root):
+        tree = _parse(path)
+        if tree is None:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, ast.Import):
+                for alias in node.names:
+                    if alias.name == "filelock" or alias.name.startswith("filelock."):
+                        violations.append(
+                            Violation(
+                                rule="no-filelock-import",
+                                path=_rel(repo, path),
+                                line=node.lineno,
+                                message="filelock import is forbidden across src/ai_novel/",
+                                fix=(
+                                    "use PGPool.advisory_lock() or FOR UPDATE SKIP LOCKED; "
+                                    "local FileLock has been retired"
+                                ),
+                            )
+                        )
+            elif isinstance(node, ast.ImportFrom) and (
+                node.module == "filelock" or (node.module or "").startswith("filelock.")
+            ):
+                violations.append(
+                    Violation(
+                        rule="no-filelock-import",
+                        path=_rel(repo, path),
+                        line=node.lineno,
+                        message="filelock import is forbidden across src/ai_novel/",
                         fix=(
-                            "use DBManager.get(db_path) from ai_novel.db.connection "
-                            "(WAL, busy_timeout, inode cache, symlink boundary); "
-                            "do not call sqlite3.connect directly"
+                            "use PGPool.advisory_lock() or FOR UPDATE SKIP LOCKED; "
+                            "local FileLock has been retired"
                         ),
                     )
                 )
     return violations
 
 
-def _psycopg_direct_aliases(tree: ast.AST) -> tuple[set[str], set[str], set[str], set[str]]:
+def _psycopg_direct_aliases(
+    tree: ast.AST,
+) -> tuple[set[str], set[str], set[str], set[str], set[str]]:
     psycopg_modules = {"psycopg"}
     connect_names: set[str] = set()
+    conn_class_names: set[str] = set()
     pool_modules = {"psycopg_pool"}
     pool_class_names: set[str] = set()
     for node in ast.walk(tree):
@@ -275,11 +334,13 @@ def _psycopg_direct_aliases(tree: ast.AST) -> tuple[set[str], set[str], set[str]
                 for alias in node.names:
                     if alias.name == "connect":
                         connect_names.add(alias.asname or alias.name)
+                    elif alias.name in {"Connection", "AsyncConnection"}:
+                        conn_class_names.add(alias.asname or alias.name)
             elif node.module == "psycopg_pool":
                 for alias in node.names:
                     if alias.name in {"ConnectionPool", "AsyncConnectionPool"}:
                         pool_class_names.add(alias.asname or alias.name)
-    return psycopg_modules, connect_names, pool_modules, pool_class_names
+    return psycopg_modules, connect_names, conn_class_names, pool_modules, pool_class_names
 
 
 def _check_direct_psycopg_connect(repo: Path, source_root: Path) -> list[Violation]:
@@ -291,7 +352,13 @@ def _check_direct_psycopg_connect(repo: Path, source_root: Path) -> list[Violati
         tree = _parse(path)
         if tree is None:
             continue
-        psycopg_modules, connect_names, pool_modules, pool_class_names = _psycopg_direct_aliases(tree)
+        (
+            psycopg_modules,
+            connect_names,
+            conn_class_names,
+            pool_modules,
+            pool_class_names,
+        ) = _psycopg_direct_aliases(tree)
         for node in ast.walk(tree):
             if not isinstance(node, ast.Call):
                 continue
@@ -299,8 +366,16 @@ def _check_direct_psycopg_connect(repo: Path, source_root: Path) -> list[Violati
             is_direct_connect = (
                 isinstance(func, ast.Attribute)
                 and func.attr == "connect"
-                and isinstance(func.value, ast.Name)
-                and func.value.id in psycopg_modules
+                and (
+                    (isinstance(func.value, ast.Name) and func.value.id in psycopg_modules)
+                    or (isinstance(func.value, ast.Name) and func.value.id in conn_class_names)
+                    or (
+                        isinstance(func.value, ast.Attribute)
+                        and func.value.attr in {"Connection", "AsyncConnection"}
+                        and isinstance(func.value.value, ast.Name)
+                        and func.value.value.id in psycopg_modules
+                    )
+                )
             ) or (isinstance(func, ast.Name) and func.id in connect_names)
             is_direct_pool = (
                 isinstance(func, ast.Attribute)
@@ -315,12 +390,12 @@ def _check_direct_psycopg_connect(repo: Path, source_root: Path) -> list[Violati
                         path=_rel(repo, path),
                         line=node.lineno,
                         message=(
-                            "psycopg.connect() or psycopg_pool.ConnectionPool() called "
+                            "direct psycopg connection or pool creation "
                             "outside src/ai_novel/db/pg_pool.py"
                         ),
                         fix=(
-                            "use PGPool.connection() or PGPool.transaction() from "
-                            "ai_novel.db.pg_pool; do not bypass the shared connection pool"
+                            "use PGPool.connection(), PGPool.transaction(), or "
+                            "PGPool.advisory_lock() from ai_novel.db.pg_pool"
                         ),
                     )
                 )
@@ -338,11 +413,8 @@ def _project_manifest_aliases(tree: ast.AST) -> set[str]:
 
 
 def _check_direct_manifest_validate_json(repo: Path, source_root: Path) -> list[Violation]:
-    allowed = (source_root / "utils.py").resolve()
     violations: list[Violation] = []
     for path in _iter_source_files(source_root):
-        if path.resolve() == allowed:
-            continue
         tree = _parse(path)
         if tree is None:
             continue
@@ -363,14 +435,8 @@ def _check_direct_manifest_validate_json(repo: Path, source_root: Path) -> list[
                         rule="no-direct-manifest-validate-json",
                         path=_rel(repo, path),
                         line=node.lineno,
-                        message=(
-                            "ProjectManifest.model_validate_json() called outside "
-                            "src/ai_novel/utils.py"
-                        ),
-                        fix=(
-                            "call load_project_manifest(project_dir) from ai_novel.utils "
-                            "(Option A identity + symlink checks); do not bypass it"
-                        ),
+                        message="ProjectManifest.model_validate_json() is forbidden in src/ai_novel/",
+                        fix="use ProjectRepository from ai_novel.db.project_repo",
                     )
                 )
     return violations
@@ -391,7 +457,15 @@ def _docstring_constant_ids(tree: ast.AST) -> set[int]:
     return docstring_ids
 
 
-def _check_direct_l2_nusg_bypass(repo: Path, source_root: Path) -> list[Violation]:
+def _joined_str_text(node: ast.JoinedStr) -> str:
+    return " ".join(
+        part.value
+        for part in node.values
+        if isinstance(part, ast.Constant) and isinstance(part.value, str)
+    )
+
+
+def _check_direct_l2_documents_bypass(repo: Path, source_root: Path) -> list[Violation]:
     allowed_dir = (source_root / "memory").resolve()
     violations: list[Violation] = []
     for path in _iter_source_files(source_root):
@@ -402,26 +476,29 @@ def _check_direct_l2_nusg_bypass(repo: Path, source_root: Path) -> list[Violatio
         if tree is None:
             continue
         docstring_ids = _docstring_constant_ids(tree)
+        reported_lines: set[int] = set()
         for node in ast.walk(tree):
+            text: str | None = None
             if (
                 isinstance(node, ast.Constant)
                 and isinstance(node.value, str)
-                and "l2_nusg" in node.value
                 and id(node) not in docstring_ids
             ):
+                text = node.value
+            elif isinstance(node, ast.JoinedStr):
+                text = _joined_str_text(node)
+            if text and _L2_DOCUMENTS_SQL_RE.search(text) and node.lineno not in reported_lines:
+                reported_lines.add(node.lineno)
                 violations.append(
                     Violation(
-                        rule="no-direct-l2-nusg-bypass",
+                        rule="no-direct-l2-documents-bypass",
                         path=_rel(repo, path),
                         line=node.lineno,
-                        message=(
-                            f"direct l2_nusg path literal {node.value!r} outside "
-                            "src/ai_novel/memory/"
-                        ),
+                        message="direct SQL access to l2_documents outside src/ai_novel/memory/",
                         fix=(
                             "use L2Store from ai_novel.memory.l2_store "
-                            "(read_payload/write or directory_size_bytes); "
-                            "do not build l2_nusg paths outside the memory package"
+                            "(read/read_payload/write/directory_size_bytes); "
+                            "do not query l2_documents directly outside the memory package"
                         ),
                     )
                 )
@@ -455,11 +532,12 @@ def check_invariants(root: Path | str | None = None) -> list[Violation]:
     )
     violations.extend(_check_l2_store(repo))
     violations.extend(_check_commit_chapter(repo))
-    violations.extend(_check_db_datetime_now(repo))
-    violations.extend(_check_direct_sqlite3_connect(repo, source_root))
+    violations.extend(_check_naive_datetime_now(repo, source_root))
+    violations.extend(_check_no_sqlite3(repo, source_root))
+    violations.extend(_check_no_filelock_import(repo, source_root))
     violations.extend(_check_direct_psycopg_connect(repo, source_root))
     violations.extend(_check_direct_manifest_validate_json(repo, source_root))
-    violations.extend(_check_direct_l2_nusg_bypass(repo, source_root))
+    violations.extend(_check_direct_l2_documents_bypass(repo, source_root))
     return sorted(violations, key=lambda v: (v.path, v.line, v.rule))
 
 
