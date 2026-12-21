@@ -76,6 +76,7 @@ class L1Compressor:
             {
                 "chapter_id": e.get("chapter_id"),
                 "summary": e.get("summary_200") or e.get("title", ""),
+                **({"claims": e["claims"]} if e.get("claims") else {}),
             }
             for e in level1
         ]

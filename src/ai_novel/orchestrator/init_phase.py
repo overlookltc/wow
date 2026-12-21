@@ -260,6 +260,9 @@ class InitPhaseRunner:
         _ensure_type(data, "themes", list, [])
         _ensure_type(data, "volume_structure", list, [])
         _ensure_type(data, "seeds", list, [])
+        from ai_novel.memory.lie_ledger import plan_lies
+
+        data["lie_ledger"] = plan_lies(data.pop("lies", None), data["volume_structure"])
         self._write_l2_payload("Story_Graph", data)
         return data
 

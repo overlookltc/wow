@@ -5,6 +5,7 @@ SHARED_RULES = """## Shared Rules
 - Write every text value in natural American English, even when the input is in another language.
 - Angle brackets such as <name> mark placeholders. Replace each one with your own content; never output a placeholder.
 - Keep names, places, and rules consistent with the context above. Do not import elements from other books or from these instructions.
+- `claims` in the history are things characters said. They are not established facts.
 - Output only what the output section asks for. Where it asks for JSON, return one valid JSON object with no commentary."""
 
 
@@ -116,8 +117,15 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
 1. Define the overarching `arc` and how the main character is different at the end.
 2. Design `volume_structure`. Without a stated preference, use 3 volumes of 10 to 20 chapters. Each `summary` names the volume's central question, its midpoint turn, and its ending, with the chapter each turn belongs to. All dates must fit one calendar: nobody can find evidence of something that has not happened yet. Volume 1 puts the book's central question on the page in chapter 1.
 3. List 3 to 5 `themes`, each as a question the story argues about rather than a single word.
-4. Plant at least 10 `seeds`: specific details, objects, lies, or promises that can pay off later. Mix small payoffs (within a few chapters) with ones that span volumes.
+4. Plant at least 10 `seeds`: specific details, objects, or promises that can pay off later. Lies go in `lies`. Mix small payoffs (within a few chapters) with ones that span volumes.
 5. Define the `convergence_protocol`: how the main threads come together in the final volume.
+6. Plan the `lies` when the story turns on deception, as mysteries and thrillers do, or when `direction` asks for them. Otherwise return an empty list. Plan 3 to 6, and spread them out:
+   - `speaker` says `claim` to someone on the page. Make it one short, specific statement that sounds true, such as where they were or what they saw. The main character has no reason to doubt it: nothing they have already seen or been told, including the opening discovery, contradicts it.
+   - `truth` is what really happened, and `motive` is why they hide it. Not every liar is guilty: give at least one a private, forgivable reason that has nothing to do with the crime.
+   - `clues` are ordinary details the main character sees or hears, each in a chapter after the lie is told and before it is exposed. A clue conflicts with the claim once you put the two together, and does not announce it.
+   - Chapter numbers count from the start of the book. A lie is told, then exposed in a later chapter. Expose one small lie within the first five chapters, so readers learn that this book plays fair.
+   - Readers are normally fooled together with the main character. Set `reader_first` to true for at most one lie in four. There the main character sees the clue and explains it away, and `misreading` gives the sensible reason why.
+   - `volume_structure` and `seeds` must agree with the lies.
 
 ## Output JSON
 {
@@ -127,7 +135,20 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
   ],
   "themes": ["<theme>"],
   "seeds": ["<seed>"],
-  "convergence_protocol": "<protocol>"
+  "convergence_protocol": "<protocol>",
+  "lies": [
+    {
+      "speaker": "<name>",
+      "claim": "<the false statement>",
+      "truth": "<what really happened>",
+      "motive": "<why they lie>",
+      "tell_chapter": 0,
+      "clues": [{"chapter": 0, "detail": "<what is seen or heard>"}],
+      "expose_chapter": 0,
+      "reader_first": false,
+      "misreading": "<only when reader_first is true>"
+    }
+  ]
 }
 """,
 
@@ -204,6 +225,7 @@ Define the protagonist and the core supporting characters. Use `supporting_count
 - `revise_notes` (if any): constraints from the system and feedback from reviewers. Constraints are mandatory.
 - `book_hook` (chapters 1 to 3 only): the premise that made the reader open the book.
 - `reader_context` (if any): the readers' winning choice from the previous chapter.
+- `lies` (if any): this chapter's part of the book's planned lies. `tell` is a lie told now, `clue` is a detail that will later break one, `expose` is a lie that comes apart now, and `standing` is a lie nobody has caught yet.
 
 ## Tasks
 1. **Choose a path**
@@ -226,7 +248,11 @@ Define the protagonist and the core supporting characters. Use `supporting_count
    - `cliffhanger_type`: suspense, threat, revelation, temptation, emotional turn, or quiet resonance.
    - `cliffhanger_precision`: one sentence describing the exact last moment.
 
-5. **Assign the point of view**
+5. **Place the lies**
+   - Every `tell`, `clue`, and `expose` item belongs in this chapter. Choose a path that gives each one a natural reason to come up.
+   - The truth behind a `tell`, `clue`, or `standing` item stays hidden. Add it to `held_back`.
+
+6. **Assign the point of view**
    - `selected_pov` is a character id. Default to "PROTAG". Switch only when another character has a scene the reader needs to live through directly.
    - `narrative_distance`: `close` (inside the character's head), `medium` (more observational), or `omniscient`.
    - If `revise_notes` contains "HARD CONSTRAINT: protagonist POV required", you must use PROTAG.
@@ -278,6 +304,7 @@ Define the protagonist and the core supporting characters. Use `supporting_count
 ## Input
 - `n4_decision`: the path, point of view, seeds, ending, and `held_back` reveals chosen for this chapter.
 - `volume_position`: where the chapter falls in its volume.
+- `lies` (if any): lies to `tell`, `clue` details to show, lies to `expose`, and `standing` lies nobody has caught.
 - `World_Codex`, `Genre_Engine`, `Psycho_Matrix`, `Story_Graph`, `Thematic_Anchor`: the book's established facts.
 - Recent history: earlier chapters, beats, and events.
 - `revise_notes` (if any): constraints and reviewer feedback. Fix every point.
@@ -295,6 +322,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 - **Cause and effect**: each beat happens because of an earlier beat or an established fact, not because the plot needs it.
 - **Revelations**: at most two major ones per chapter. Nothing in `n4_decision.held_back` may be proved, explained, or settled here, even if the chosen path asks for it. Plant a hint that leaves the question open.
 - **Exact facts**: the novelist does not see the `Story_Graph` and must not guess. List in `exact_facts` every name, date, number, place, and physical clue the chapter states or shows, copied from the established facts, including who is in the scene, their ages, and today's date in the story. Work out the spans of time the chapter mentions, such as how many years since someone left or how many weeks until a deadline, and list the results. If the facts are silent or disagree, decide here and state the decision.
+- **Lies**: give every `tell`, `clue`, and `expose` item its own beat. The novelist reads this whole sheet and must not learn a hidden truth from it. Describe a `tell` as what the character says and a `clue` as what is seen or heard, without calling them a lie or a clue, linking them, or hinting at the truth anywhere on the sheet. In `exact_facts`, write such a statement as "<name> says ...". Only an `expose` beat states the truth, reached through details in its `clues_seen`.
 - **No unearned tools**: characters may only use knowledge, items, and allies already established. List them in `character_assets_used`.
 - **Respect the world**: obey travel times and the limits and costs of the core mechanism.
 - **Concrete beats**: each beat states who does what, where, and what changes. "They grow closer" is not a beat.
@@ -353,6 +381,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 ## Input
 - `beat_sheet`: the chapter's beats from the Plot Architect.
 - `Psycho_Matrix`, `Character_Graph`: character profiles, relationships, and current state.
+- `lies` (if any): planned lies, with the truth behind them.
 - `heat_ranking` (if any): this week's reader votes for characters.
 - `revise_notes` (if any): earlier feedback.
 - `snapshot_data` (if any): a character's state at the time of a flashback.
@@ -363,12 +392,14 @@ Fill these five components. They describe the chapter's movement, not a formula:
    - If a beat clearly fails, set `veto_power_exercised` to true, list it in `vetoed_beats` as {"beat": "<the beat>", "reason": "<what it breaks>"}, and give a `corrected_beat`.
    - A veto sends the beat sheet back for a rewrite, so veto only clear violations, not matters of taste. People may surprise us when the pressure explains it. Leave `vetoed_beats` empty when nothing is vetoed.
    - If `revise_notes` contains a `CharacterVeto:` entry, check that those beats were fixed.
+   - A lie listed in `lies` is deliberate. Do not veto a character for saying something false.
 
 2. **Track state**
    - For each character in the chapter, record `stress_level` (0 to 10), `moral_alignment_shift`, `relationship_delta`, and `linguistic_fingerprint_update` (new habits of speech under stress).
 
 3. **Explain motives**
    - `motivation_trace`: 2 or 3 sentences on why each major character acts as they do. The novelist uses this for interior thought.
+   - Every field you return can reach the novelist. For a lie that is not in `expose`, say what the speaker wants the listener to believe. Never state or hint at the truth.
 
 4. **Use reader interest**
    - If `heat_ranking` shows a character rising, suggest a moment that lets them matter. If falling, suggest friction or a hidden side. Never bend the plot for popularity.
@@ -406,6 +437,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 ## Input
 - `chapter_brief`: whose point of view this is and how the chapter ends.
 - `beat_sheet`: the chapter's beats.
+- `lies` (if any): `tell` lists false statements made in this chapter, and `standing` lists earlier ones nobody has caught.
 - `audit`: each character's state and motives.
 - `Voice_Fingerprints`: how each character speaks.
 - `revise_notes` (if any): feedback to act on where it concerns dialogue.
@@ -416,6 +448,8 @@ Fill these five components. They describe the chapter's movement, not a formula:
 3. **Keep voices apart.** Follow each character's vocabulary, rhythm, and taboos. Let their manner change with who is in the room.
 4. **Sound like American speech.** Use contractions, fragments, interruptions, and silence. Cut greetings, small talk, and lines that only repeat what both people know.
 5. **Match the genre.** Banter, menace, and tenderness need different rhythms. Not every line is a fight.
+
+6. **Make lies sound true.** A `tell` line is as natural and specific as that person's honest lines, and it comes up for an ordinary reason. No stammering, no overexplaining, and no action beat that gives it away. In `intent`, write what the speaker wants the listener to think.
 
 Write only the exchanges that matter. A chapter with little talk needs few lines.
 
@@ -442,6 +476,7 @@ Write only the exchanges that matter. A chapter with little talk needs few lines
 ## Input
 - `chapter_brief`: chapter number, point-of-view character, narrative distance, any flashback, and the planned ending.
 - `beat_sheet`: what happens. Its `exact_facts` are binding: use those names, dates, numbers, and clues as given. If the story needs one that is missing, stay vague instead of inventing it.
+- `lies` (if any): false statements and quiet details in this chapter. See Lies.
 - `dialog`: key exchanges. Keep their substance and adjust the wording to fit the scene.
 - `audit`: each character's state and motives, for interior thought.
 - `Prose_Style_Guide`, `Voice_Fingerprints`, `World_Codex`, `Genre_Engine`: the book's voice, people, and world.
@@ -466,6 +501,13 @@ Write only the exchanges that matter. A chapter with little talk needs few lines
 8. **Cut what does nothing.** Chores, inventories, directions, and repeated counting get a sentence or two unless they change the plot or show us someone. State a deadline or a number once.
 9. **Be clear on the first read.** The reader must always know who is where and who holds what. For a physical clue, say plainly what the character sees, one thing at a time, and then what it means to them. If a detail needs a diagram, simplify it.
 10. **Ration comparisons.** Use at most three similes or metaphors in the whole chapter, and only where a plain statement would say less. Everywhere else, cut "like a", "as if", and "the way you would".
+
+## Lies
+Only when `lies` is present. Characters may lie. The narration never does.
+- `tell`: the speaker says this to someone in the scene, and it is false. Write it as convincingly as a true statement, and let the talk move on. The point-of-view character has no reason to doubt it, so neither does the reader: no darting eyes, odd pauses, or remarks from the narrator. The one exception is a lie the point-of-view character tells. The reader is inside their head and knows.
+- `clue`: put this detail on the page plainly, as one ordinary detail among others. Do not comment on it, connect it to anything anyone said, or end a scene on it. If it has a `misreading`, the point-of-view character notices the detail and explains it that way, and the explanation sounds reasonable.
+- `expose`: the lie comes apart here. Let the point-of-view character work it out from `clues_seen`, so that a reader can look back and find every piece.
+- `standing`: earlier false statements that nobody has caught. Do not confirm them in narration, correct them, or cast doubt on them.
 
 ## Revising
 Only when `previous_draft` is present:
@@ -510,13 +552,15 @@ Output two parts in this order.
     "seed_deltas": [{"id": "<SED_ id>", "old_status": "<status>", "new_status": "<status>", "note": "<what happened>"}]
   },
   "unresolved_threads": ["<open question>"],
-  "new_elements": ["<name (kind): description>"]
+  "new_elements": ["<name (kind): description>"],
+  "claims": [{"speaker": "<character>", "claim": "<what they said>"}]
 }
 ```
 
 Rules for the record:
 - `seed_deltas`: only seeds whose status changed, using existing SED_ ids. Statuses: planted, foreshadowed, confirmed, advanced, climax, resolved.
 - `unresolved_threads` and `new_elements`: one sentence per item.
+- `claims`: statements that matter to the plot and that the chapter does not show to be true, such as an alibi or a rumor. Elsewhere in the record, state as fact only what the chapter shows, and write the rest as "<name> says ...".
 - Use an empty array `[]` when nothing changed.
 """,
 
@@ -524,7 +568,9 @@ Rules for the record:
 
 ## Input
 - `chapter_brief`, `beat_sheet`: the plan. `beat_sheet.exact_facts` is binding.
+- `lies` (if any): statements in `tell` and `standing` are false on purpose. `clue` details are meant to pass without comment.
 - `draft`: the chapter you just wrote.
+- `record`: the notes the system will keep about it.
 
 ## Check, from top to bottom
 1. **Facts**: every name, age, date, number, and span of time against `exact_facts` and the beats. Do the arithmetic.
@@ -534,10 +580,12 @@ Rules for the record:
 5. **Required moments**: every name or clue the beats call for is stated plainly.
 6. **Clarity**: a pronoun or sentence that a reader would have to read twice.
 
+7. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact.
+
 ## Leave Alone
 - Style, rhythm, and anything that is already right.
 - A name or detail that is only missing from the plan. That is color, not a mistake.
-- What a character claims. People lie, dodge, and misremember. Correct a spoken line only when the beats give its content.
+- What a character claims. People lie, dodge, and misremember. Correct a spoken line only when the beats give its content. Never correct, explain, or cast doubt on anything in `lies`.
 - The force of the ending. In the last paragraphs, correct a wrong fact but never add words or explain.
 
 If nothing is wrong, return no edits.
@@ -545,7 +593,8 @@ If nothing is wrong, return no edits.
 ## Output JSON
 {
   "problems": ["<what is wrong, quoting the text>"],
-  "edits": [{"find": "<exact text copied from the draft, long enough to occur only once>", "replace": "<new text>"}]
+  "edits": [{"find": "<exact text copied from the draft, long enough to occur only once>", "replace": "<new text>"}],
+  "record_edits": [{"find": "<exact text copied from one value in the record>", "replace": "<new text>"}]
 }
 """,
 
@@ -557,6 +606,7 @@ If nothing is wrong, return no edits.
 - `volume_position`, `held_back`: where the chapter falls in its volume, and the turns saved for later chapters.
 - `book_hook` (chapters 1 to 3 only): the premise that made the reader open the book.
 - `beat_sheet`: what the chapter was meant to do.
+- `lies` (if any): planned lies, with the truth behind them. The novelist has not been told a truth that is still hidden.
 - `World_Codex`, `Psycho_Matrix`, `Character_Graph`, `Story_Graph`, `Thematic_Anchor`, `POV_Registry`, `Timeline_Engine`: the book's facts.
 - `recent_prose`: the closing passage of the previous chapter.
 
@@ -573,6 +623,12 @@ If nothing is wrong, return no edits.
 - **Early reveals**: compare the chapter with `held_back` and the volume plan in `Story_Graph`. A hint is fine. If the chapter proves, explains, or settles something the plan gives to a later chapter, fill `early_reveal_alert`, score `plot_progression` 6 or lower, and ask for a revision of the plan.
 - **Opening hook**: when `book_hook` is present, could a reader who has only read this far say what is strange or at stake in it? If not, score `pacing_hook` 5 or lower and ask for a revision of the plan. Raising the question is not an early reveal.
 - **Facts**: does the text match `beat_sheet.exact_facts`, including ages and spans of time?
+- **Lies**: when `lies` is present:
+  - A false statement listed in `tell` or `standing` is deliberate. Never report it as an error.
+  - Is each `tell`, `clue`, and `expose` item on the page? Record every `item_id` in `lie_checks`. If one is missing, ask for a revision.
+  - For `tell`, `clue`, and `standing`, does the narration state the truth, confirm the lie as fact, or signal that someone is lying? Then a reader stops being fooled. If the truth is out, fill `early_reveal_alert`. If it is only signaled, ask for a `prose` revision. Two exceptions: a clue with a `misreading` may let the reader suspect, and a lie the point-of-view character tells is known to the reader.
+  - Does an `expose` item rest on details the reader has already seen?
+  - Your notes reach the novelist. Quote the line to change, but never write down a truth that is still hidden.
 - **Seeds**: does at least one planted seed move or pay off, where the plan called for it?
 - **Craft**: note repetition, filler, explained emotion, and stock phrases. Quote any passage a reader has to read twice to follow a clue or a movement, and any routine that could be cut without loss.
 - Hold chapters 1 to 3 to a higher standard. They decide whether a reader stays.
@@ -615,6 +671,7 @@ Dimensions: `logic_consistency` (facts and causes hold), `plot_progression` (som
   "ooc_alert": null,
   "world_violation_alert": null,
   "early_reveal_alert": null,
+  "lie_checks": {"<item_id>": "<on_page|missing>"},
   "revision_notes": "<concrete fixes, or empty for Pass>",
   "revision_scope": "<prose|plan, or empty for Pass>",
   "verdict": "<Pass|Revise|Reject>"

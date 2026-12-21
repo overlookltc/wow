@@ -1,0 +1,138 @@
+"""A planned lie travels from the book plan through three chapters without leaking its truth."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from ai_novel.agents.prompts import get_prompt
+from ai_novel.memory.l1_buffer import L1Buffer
+from ai_novel.memory.l1_compressor import L1Compressor
+from ai_novel.memory.l2_store import L2Store
+from ai_novel.memory.l3_builder import L3Builder
+from ai_novel.orchestrator.app import NovelOrchestrator
+from tests.test_chapter_retry import INIT, N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM
+from tests.test_english_prompt_pipeline import _task, _tasks
+from tests.test_lie_ledger import lie
+
+TRUTH = "He took the mail run at 7:10."
+REVIEW = json.loads(N8_PASS)
+
+
+def _book(lies: object) -> tuple[NovelOrchestrator, str]:
+    story = {**json.loads(INIT[2]), "lies": lies}
+    orch = NovelOrchestrator(RecordingLLM([INIT[0], INIT[1], json.dumps(story), INIT[3]]))
+    pid = orch.init_project("lie novel")
+    orch.confirm_project(pid, preferred_time_window=None, max_chapters_per_day=9)
+    return orch, pid
+
+
+def _write(orch: NovelOrchestrator, pid: str, seq: int, *, record: dict | None = None, checks: object = None, check: str | None = None) -> RecordingLLM:
+    prose = f"# Chapter {seq}: T\n\nOwen spoke.\n\nWilla listened at 6:50.\n\nA door shut.\n\nRain."
+    if record is not None:
+        prose += "\n[SUMMARY_JSON]\n" + json.dumps(record)
+    replies = [N4, N5, N3, N6, prose, *([check] if check else []), json.dumps({**REVIEW, "lie_checks": checks}), N9_PASS, N10]
+    orch.llm = llm = RecordingLLM(replies)
+    orch.final_commit(pid, orch.run_chapter_for_project(pid, seq))
+    return llm
+
+
+def _ledger(pid: str) -> list[dict]:
+    return L2Store(pid).read_payload("Story_Graph")["lie_ledger"]
+
+
+def _groups(llm: RecordingLLM, agent: str) -> dict:
+    return _tasks(llm, agent)[0].get("lies", {})
+
+
+def test_plan_becomes_a_checked_ledger(pg_pool):
+    _, pid = _book([lie(), lie(clues=[])])
+    story = L2Store(pid).read_payload("Story_Graph")
+    assert [entry["lie_id"] for entry in story["lie_ledger"]] == ["LIE_001"] and "lies" not in story
+
+
+def test_lie_runs_its_course_over_three_chapters(pg_pool):
+    orch, pid = _book([lie()])
+    seen = []
+    for seq in (1, 2, 3):
+        llm = _write(orch, pid, seq)
+        seen.append({agent: sorted(_groups(llm, agent)) for agent in ("Agent 4", "Agent 5", "Agent 3", "Agent 6", "Agent 7", "Agent 8")})
+    for groups, chapter in zip((["tell"], ["clue", "standing"], ["expose"]), seen):
+        assert all(value == groups for value in chapter.values())
+    entry = _ledger(pid)[0]
+    assert (entry["told_in"], entry["clues"][0]["shown_in"], entry["exposed_in"]) == (1, 2, 3)
+    assert "lies" not in _tasks(_write(orch, pid, 4), "Agent 7")[0]
+
+
+@pytest.mark.self_check
+def test_hidden_truth_never_reaches_the_agents_who_write(pg_pool):
+    orch, pid = _book([lie()])
+    nothing = json.dumps({"problems": [], "edits": []})
+    for seq in (1, 2, 3):
+        llm = _write(orch, pid, seq, check=nothing)
+        by_agent = {}
+        for prompt in llm.prompts:
+            name = "check" if prompt.startswith(get_prompt("self-check")) else prompt.split("You are Agent ")[1][0]
+            by_agent[name] = prompt
+        assert all(TRUTH in by_agent[name] for name in "4538")
+        assert all((TRUTH in by_agent[name]) == (seq == 3) for name in ("6", "7", "check"))
+
+
+def test_step_the_reviewer_missed_stays_due(pg_pool):
+    orch, pid = _book([lie()])
+    _write(orch, pid, 1, checks={"LIE_001:tell": "missing"})
+    assert _ledger(pid)[0]["told_in"] is None
+    assert sorted(_groups(_write(orch, pid, 2), "Agent 7")) == ["tell"]
+
+
+def test_book_without_lies_gets_the_same_prompts_as_before(pg_pool):
+    orch, pid = _book([])
+    llm = _write(orch, pid, 1)
+    assert all("lies" not in _task(prompt) for prompt in llm.prompts)
+    assert _ledger(pid) == []
+
+
+def test_older_book_without_a_ledger_still_runs(pg_pool):
+    orch, pid = _book([])
+    store = L2Store(pid)
+    doc = store.read("Story_Graph")
+    del doc.payload["lie_ledger"]
+    store.write(doc)
+    _write(orch, pid, 1)
+    assert "lie_ledger" not in store.read_payload("Story_Graph")
+
+
+def test_claims_reach_later_chapters_as_claims(pg_pool):
+    orch, pid = _book([])
+    record = {"title": "T", "summary_200": "Owen says he took the late boat.", "claims": [{"speaker": "Owen", "claim": "I took the late boat."}]}
+    _write(orch, pid, 1, record=record)
+    assert "Owen claims, unproven: I took the late boat." in _write(orch, pid, 2).prompts[0]
+    [saved] = L1Compressor(pid).get_leveled_history()["level0_full"][:1]
+    assert saved["claims"] == [{"speaker": "Owen", "claim": "I took the late boat."}]
+    hits = [hit for hit in L3Builder(pid).search("late boat", top_k=20) if hit["partition"] == "claims"]
+    assert [hit["text"] for hit in hits] == ["Owen claims, unproven: I took the late boat."]
+
+
+def test_claims_survive_when_history_is_shortened(pg_pool):
+    orch, pid = _book([])
+    _write(orch, pid, 1, record={"summary_200": "s", "claims": [{"speaker": "Owen", "claim": "c"}]})
+    for seq in range(2, 8):
+        _write(orch, pid, seq, record={"summary_200": "s"})
+    assert L1Compressor(pid).get_leveled_history()["level1_summaries"] == [
+        {"chapter_id": "CH_001", "summary": "s", "claims": [{"speaker": "Owen", "claim": "c"}]},
+        {"chapter_id": "CH_002", "summary": "s"},
+    ]
+
+
+@pytest.mark.self_check
+def test_self_check_corrects_the_text_and_its_record_together(pg_pool):
+    orch, pid = _book([])
+    fix = json.dumps({"edits": [{"find": "listened at 6:50", "replace": "listened at 6:30"}],
+                      "record_edits": [{"find": "6:50", "replace": "6:30"}, {"find": "nowhere", "replace": "x"}]})
+    llm = _write(orch, pid, 1, record={"title": "T", "summary_200": "Willa listens at 6:50."}, check=fix)
+    assert "Willa listens at 6:50." in llm.prompts[5]
+    [saved] = L1Buffer(pid).get_chapter_summaries()
+    assert saved["summary_200"] == "Willa listens at 6:30." and saved["title"] == "T"
+    with pg_pool.connection() as conn:
+        content = conn.execute("SELECT content FROM chapters WHERE project_id = %s", (pid,)).fetchone()["content"]
+    assert "6:30" in content and "6:50" not in content

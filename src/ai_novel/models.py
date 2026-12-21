@@ -166,6 +166,12 @@ class StateChanges(BaseModel):
     seed_deltas: list[SeedDelta] = Field(default_factory=list)
 
 
+class Claim(BaseModel):
+    """Something a character said that the chapter does not show to be true."""
+    speaker: str = ""
+    claim: str
+
+
 class ChapterSummary(BaseModel):
     chapter_id: str
     title: str = ""
@@ -174,6 +180,7 @@ class ChapterSummary(BaseModel):
     state_changes: StateChanges = Field(default_factory=StateChanges)
     unresolved_threads: list[str] = Field(default_factory=list)
     new_elements: list[str] = Field(default_factory=list)
+    claims: list[Claim] = Field(default_factory=list)
 
 
 class ArcData(BaseModel):
@@ -279,6 +286,28 @@ class Seed(BaseModel):
     resolution_chapter: str | None = None
     resolution_summary: str | None = None
     recovery: str | None = None
+
+
+class LieClue(BaseModel):
+    chapter: int
+    detail: str
+    shown_in: int | None = None
+
+
+class Lie(BaseModel):
+    """A planned lie. The ``*_in`` fields hold the chapter where each step reached the page."""
+    lie_id: str = ""
+    speaker: str
+    claim: str
+    truth: str
+    motive: str = ""
+    tell_chapter: int
+    clues: list[LieClue]
+    expose_chapter: int
+    reader_first: bool = False
+    misreading: str = ""
+    told_in: int | None = None
+    exposed_in: int | None = None
 
 
 class SubLine(BaseModel):

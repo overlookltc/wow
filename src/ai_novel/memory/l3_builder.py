@@ -84,6 +84,12 @@ class L3Builder:
                 )
                 chapter_seqs.append(chapter_seq)
 
+            for claim in summary_entry.get("claims") or []:
+                speaker = claim.get("speaker") or "Someone"
+                texts.append(f"{speaker} claims, unproven: {claim.get('claim', '')}")
+                metadatas.append({"partition": "claims", "chapter_id": chapter_id})
+                chapter_seqs.append(chapter_seq)
+
             summary_text = summary_entry.get("summary_200", "")
             if summary_text:
                 texts.append(summary_text)

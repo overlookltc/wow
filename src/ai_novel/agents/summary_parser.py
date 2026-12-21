@@ -18,6 +18,7 @@ from pydantic import ValidationError
 from ai_novel.models import (
     ChapterSummary,
     CharacterDelta,
+    Claim,
     KeyEvent,
     LocationDelta,
     SeedDelta,
@@ -106,6 +107,16 @@ def _seed_delta(item: dict[str, Any]) -> SeedDelta:
     )
 
 
+def _claim(item: Any) -> Claim:
+    if isinstance(item, dict):
+        claim = Claim(speaker=_text(_first(item, "speaker", "character", "name")), claim=_text(_first(item, "claim", "statement", "line")))
+    else:
+        claim = Claim(claim=_text(item))
+    if not claim.claim:
+        raise ValueError("no claim")
+    return claim
+
+
 def _items(raw: Any, build: Callable[[Any], Any], field: str, dropped: list[str],
            needs_id: bool = True) -> list[Any]:
     out = []
@@ -142,5 +153,6 @@ def coerce_chapter_summary(data: dict[str, Any], chapter_id: str) -> tuple[Chapt
         ),
         unresolved_threads=_strings(data.get("unresolved_threads")),
         new_elements=_strings(data.get("new_elements")),
+        claims=_items(data.get("claims"), _claim, "claims", dropped, needs_id=False),
     )
     return summary, dropped

@@ -215,7 +215,7 @@ def _legacy_l2(agent_id: str, l2_store: L2Store) -> str:
         "plot-architect": ["World_Codex", "Genre_Engine", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds", "POV_Registry"],
         "narrative-designer": ["Story_Graph", "Thematic_Anchor", "QA_Thresholds", "POV_Registry", "Timeline_Engine"],
         "character-psychologist": ["Psycho_Matrix", "Voice_Fingerprints", "Story_Graph"],
-        "dialog-specialist": ["Voice_Fingerprints", "Psycho_Matrix", "Story_Graph"],
+        "dialog-specialist": ["Voice_Fingerprints", "Psycho_Matrix"],
         "editor": ["Prose_Style_Guide", "Voice_Fingerprints", "Visual_DNA", "World_Codex", "Genre_Engine"],
         "beta-reader": ["World_Codex", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds", "POV_Registry", "Timeline_Engine"],
         "book-critic": ["Thematic_Anchor", "Genre_Engine", "Story_Graph"],

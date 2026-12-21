@@ -940,6 +940,12 @@ class NovelOrchestrator:
             sm.increment_dormancy(exclude_ids=touched_seed_ids)
             sm.compute_health(seq)
             sg.payload["seed_pool"] = sm.to_payload()
+            if sg.payload.get("lie_ledger"):
+                from ai_novel.memory.lie_ledger import record_chapter
+
+                review = result.get("n8_beta_report")
+                checks = review.get("lie_checks") if isinstance(review, dict) else None
+                sg.payload["lie_ledger"] = record_chapter(sg.payload["lie_ledger"], seq, checks)
             sg.updated_by = "final-commit"
             l2_store.write(sg, conn=conn)
 

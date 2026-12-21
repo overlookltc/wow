@@ -3,11 +3,12 @@ import logging
 from typing import Any, Callable
 
 from ai_novel.agents.prompts import get_prompt
-from ai_novel.agents.self_check import apply_edits
+from ai_novel.agents.self_check import apply_edits, apply_record_edits
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
+from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers
 from ai_novel.memory.seed_manager import locate_volume
-from ai_novel.models import BeatSheet, ChapterState
+from ai_novel.models import BeatSheet, ChapterState, ChapterSummary
 from ai_novel.utils import extract_json, strip_unstorable_chars
 
 logger = logging.getLogger(__name__)
@@ -133,6 +134,14 @@ def _book_hook(l2_store: L2Store, chapter_seq: int) -> dict[str, dict[str, str]]
     return {"book_hook": hook} if hook else {}
 
 
+def _lies(l2_store: L2Store, chapter_seq: int, *, writer: bool = False) -> dict[str, Any]:
+    """This chapter's planned lies, without the truth for agents whose words reach the page."""
+    planned = lies_for_planners(l2_store.read_payload("Story_Graph").get("lie_ledger"), chapter_seq)
+    if not planned:
+        return {}
+    return {"lies": lies_for_writers(planned) if writer else planned}
+
+
 def _held_back(state: ChapterState) -> list[Any]:
     """Turns N4 says belong to later chapters."""
     decision = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
@@ -209,6 +218,7 @@ def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
                 "chapter_seq": state.chapter_seq,
                 "volume_position": _volume_position(l2_store, state.chapter_seq),
                 **_book_hook(l2_store, state.chapter_seq),
+                **_lies(l2_store, state.chapter_seq),
                 "revise_notes": state.revise_notes,
                 "reader_context": reader_context,
             },
@@ -247,6 +257,7 @@ def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
             "n4_decision": n4_state,
             "chapter_seq": state.chapter_seq,
             "volume_position": _volume_position(l2_store, state.chapter_seq),
+            **_lies(l2_store, state.chapter_seq),
             "revise_notes": state.revise_notes,
         }
         if state.n5_beat_sheet is not None and "N5" not in state.fallbacks:
@@ -303,6 +314,7 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
     def n3(state: ChapterState) -> dict[str, Any]:
         task_input: dict[str, Any] = {
             "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+            **_lies(l2_store, state.chapter_seq),
             "revise_notes": state.revise_notes,
         }
         n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
@@ -363,6 +375,7 @@ def make_n6_dialog(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
             task_input={
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
                 "chapter_brief": _chapter_brief(state, l2_store),
+                **_lies(l2_store, state.chapter_seq, writer=True),
                 "audit": state.n3_character_audit,
                 "revise_notes": state.revise_notes,
             },
@@ -385,6 +398,7 @@ def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
         task_input: dict[str, Any] = {
             "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             "chapter_brief": _chapter_brief(state, l2_store),
+            **_lies(l2_store, state.chapter_seq, writer=True),
             "dialog": state.n6_dialog_scene,
             "audit": state.n3_character_audit,
             "revise_notes": state.revise_notes,
@@ -438,11 +452,14 @@ def make_self_check(llm: LLMType, l2_store: L2Store):
         task = {
             "chapter_brief": _chapter_brief(state, l2_store),
             "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+            **_lies(l2_store, state.chapter_seq, writer=True),
         }
+        record = state.chapter_summary.model_dump() if state.chapter_summary else None
         prompt = (
             f"{get_prompt('self-check')}\n\n<plan>\n"
             f"{json.dumps(task, ensure_ascii=False, sort_keys=True, default=str)}\n</plan>\n\n"
-            f"<draft>\n{state.n7_prose}\n</draft>"
+            f"<draft>\n{state.n7_prose}\n</draft>\n\n"
+            f"<record>\n{json.dumps(record or {}, ensure_ascii=False)}\n</record>"
         )
         try:
             report = _parse_node_output(_ask_self_check(llm, prompt), "Self-check", state.chapter_seq)
@@ -452,10 +469,15 @@ def make_self_check(llm: LLMType, l2_store: L2Store):
         if report is None:
             return {}
         prose, refused = apply_edits(state.n7_prose, report.get("edits"))
+        updates: dict[str, Any] = {"n7_prose": prose}
+        if record:
+            record, bad = apply_record_edits(record, report.get("record_edits"))
+            updates["chapter_summary"] = ChapterSummary.model_validate(record)
+            refused += bad
         if refused:
             logger.info("self-check for chapter %s: refused %d edit(s): %s",
                         state.chapter_seq, len(refused), "; ".join(refused))
-        return {"n7_prose": prose}
+        return updates
     return self_check
 
 
@@ -472,6 +494,7 @@ def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
                 "volume_position": _volume_position(l2_store, state.chapter_seq),
                 **_book_hook(l2_store, state.chapter_seq),
                 "held_back": _held_back(state),
+                **_lies(l2_store, state.chapter_seq),
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             },
             system_instruction=get_prompt("beta-reader"),
