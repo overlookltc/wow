@@ -1,20 +1,19 @@
-"""Observable regressions for the remaining review findings."""
-import json
+"""Observable regressions for the remaining review findings (PG-backed)."""
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 from fastapi.testclient import TestClient
 
+from ai_novel.db.chapter_repo import ChapterRepository
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.interact.models import PlotOption
 from ai_novel.interact.service import InteractService
 from ai_novel.memory.data_lifecycle import DataLifecycle
 from ai_novel.orchestrator.app import NovelOrchestrator, evaluate_attempt
 from ai_novel.orchestrator.scheduler import parse_window
-from ai_novel.user.models import User
-from ai_novel.user.store import UserStore
+from tests._pg_helpers import create_chapter, create_project
 
 
 class ScriptedLLM:
@@ -55,18 +54,15 @@ FAIL_CHAPTER = [
 ]
 
 
-def test_circuit_breaker_keeps_manifest_changes_made_during_generation(tmp_path):
+def test_circuit_breaker_keeps_title_changes_made_during_generation(pg_pool):
     llm = ScriptedLLM(INIT + FAIL_CHAPTER * 3)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("breaker stale")
     orch.confirm_project(pid)
-    manifest_path = tmp_path / pid / "manifest.json"
 
     class MutatingLLM:
         def __call__(self, prompt: str) -> str:
-            data = json.loads(manifest_path.read_text(encoding="utf-8"))
-            data["title"] = "CHANGED_DURING_GEN"
-            manifest_path.write_text(json.dumps(data), encoding="utf-8")
+            ProjectRepository().update_title(pid, "CHANGED_DURING_GEN")
             return llm(prompt)
 
         def invoke(self, prompt: str) -> str:
@@ -74,17 +70,16 @@ def test_circuit_breaker_keeps_manifest_changes_made_during_generation(tmp_path)
 
     orch.llm = MutatingLLM()
     orch.run_chapter_for_project(pid, 1)
-    after = json.loads(manifest_path.read_text(encoding="utf-8"))
-    assert after["status"] == "suspended"
-    assert after["title"] == "CHANGED_DURING_GEN"
+    after = ProjectRepository().get(pid)
+    assert after is not None
+    assert after.status == "suspended"
+    assert after.title == "CHANGED_DURING_GEN"
 
 
-def test_confirm_rejects_invalid_window_and_missing_project(tmp_path, monkeypatch, capsys):
+def test_confirm_rejects_invalid_window_and_missing_project(pg_pool, monkeypatch, capsys):
     llm = ScriptedLLM(INIT)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("window night")
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
     from ai_novel.cli import main
 
     monkeypatch.setattr("sys.argv", ["ai-novel", "confirm", pid, "--window", "night"])
@@ -94,8 +89,7 @@ def test_confirm_rejects_invalid_window_and_missing_project(tmp_path, monkeypatc
     night = capsys.readouterr()
     assert "Traceback" not in (night.out + night.err)
     assert "Error" in (night.out + night.err) or "Invalid" in (night.out + night.err)
-    status = json.loads((tmp_path / pid / "manifest.json").read_text(encoding="utf-8"))["status"]
-    assert status == "init"
+    assert ProjectRepository().get(pid).status == "init"
 
     monkeypatch.setattr("sys.argv", ["ai-novel", "confirm", "no_such_novel"])
     with pytest.raises(SystemExit) as missing_exit:
@@ -113,28 +107,27 @@ def test_parse_window_rejects_impossible_clock_times():
         parse_window("night")
 
 
-def test_unconfirmed_project_cannot_generate(tmp_path):
+def test_unconfirmed_project_cannot_generate(pg_pool):
     llm = ScriptedLLM(INIT + PASS_CHAPTER)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("init run")
     with pytest.raises(ValueError):
         orch.run_chapter_for_project(pid, 1)
-    assert not (tmp_path / pid / "chapters" / "CH_001.md").exists()
-    status = json.loads((tmp_path / pid / "manifest.json").read_text(encoding="utf-8"))["status"]
-    assert status == "init"
+    assert ChapterRepository().get(pid, 1) is None
+    assert ProjectRepository().get(pid).status == "init"
 
 
-def test_maintain_one_novel_leaves_the_other_choice_active(tmp_path, monkeypatch):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
+def test_maintain_one_novel_leaves_the_other_choice_active(pg_pool, monkeypatch):
     llm = ScriptedLLM(INIT + INIT)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     first = orch.init_project("aaa novel")
     second = orch.init_project("bbb novel")
     orch.confirm_project(first)
     orch.confirm_project(second)
     past = datetime.now(timezone.utc) - timedelta(hours=1)
+    svc = InteractService()
     for pid, title in ((first, "A"), (second, "B")):
-        InteractService(tmp_path / pid).create_plot_choice(
+        svc.create_plot_choice(
             project_id=pid,
             chapter_seq=1,
             chapter_title=title,
@@ -146,48 +139,17 @@ def test_maintain_one_novel_leaves_the_other_choice_active(tmp_path, monkeypatch
             ],
             deadline=past,
         )
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
     monkeypatch.setattr("sys.argv", ["ai-novel", "maintain", first])
     from ai_novel.cli import main
     main()
-    first_status = InteractService(tmp_path / first).list_plot_choices(first)[0].status
-    second_status = InteractService(tmp_path / second).list_plot_choices(second)[0].status
-    assert first_status == "resolved"
-    assert second_status == "active"
+    assert svc.list_plot_choices(first)[0].status == "resolved"
+    assert svc.list_plot_choices(second)[0].status == "active"
 
 
-def test_chapter_routes_require_manifest_and_agree_on_missing_chapters(tmp_path, monkeypatch):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    empty = tmp_path / "empty_novel"
-    empty.mkdir()
-    (empty / "manifest.json").write_text(
-        json.dumps({
-            "project_id": "empty_novel",
-            "status": "serializing",
-            "title": "E",
-            "genre": "g",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-        }),
-        encoding="utf-8",
-    )
-    hidden = tmp_path / "hidden_novel"
-    (hidden / "chapters").mkdir(parents=True)
-    (hidden / "chapters" / "CH_001.md").write_text("---\nword_count: 6\n---\nHIDDEN\n", encoding="utf-8")
-    bad = tmp_path / "bad_count"
-    (bad / "chapters").mkdir(parents=True)
-    (bad / "manifest.json").write_text(
-        json.dumps({
-            "project_id": "bad_count",
-            "status": "serializing",
-            "title": "B",
-            "genre": "g",
-            "created_at": datetime.now(timezone.utc).isoformat(),
-            "progress": {"current_chapter": 1},
-        }),
-        encoding="utf-8",
-    )
-    (bad / "chapters" / "CH_001.md").write_text("---\nword_count: nope\n---\nbody\n", encoding="utf-8")
+def test_chapter_routes_agree_on_empty_and_missing_chapters(pg_pool):
+    create_project("empty_novel", status="serializing", title="E", genre="g")
+    create_project("bad_count", status="serializing", title="B", genre="g", progress={"current_chapter": 1})
+    create_chapter("bad_count", seq=1, title="C1", content="body", word_count=4)
     from ai_novel.api.server import app
     client = TestClient(app, raise_server_exceptions=False)
     listed = client.get("/api/novels/empty_novel/chapters")
@@ -202,8 +164,8 @@ def test_chapter_routes_require_manifest_and_agree_on_missing_chapters(tmp_path,
     assert counted.json()["data"]["word_count"] == 4
 
 
-def test_progress_write_requires_the_user_token(tmp_path, monkeypatch):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
+def test_progress_write_requires_the_user_token(pg_pool):
+    create_project("p1", progress={"current_chapter": 10})
     from ai_novel.api.server import app
     client = TestClient(app)
     created = client.post("/api/users")
@@ -221,27 +183,22 @@ def test_progress_write_requires_the_user_token(tmp_path, monkeypatch):
     assert stolen.status_code == 401
 
 
-def test_orchestrator_does_not_create_workspace_novel_db(tmp_path):
-    NovelOrchestrator(tmp_path, ScriptedLLM())
-    assert not (tmp_path / "novel.db").exists()
-
-
-def test_l3_index_failure_rolls_back_commit(tmp_path):
+def test_l3_index_failure_rolls_back_commit(pg_pool):
     llm = ScriptedLLM(INIT + PASS_CHAPTER)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("l3 fail")
     orch.confirm_project(pid)
     result = orch.run_chapter_for_project(pid, 1)
     with patch("ai_novel.memory.l3_builder.L3Builder.index_chapter", side_effect=RuntimeError("index boom")):
         with pytest.raises(RuntimeError):
             orch.final_commit(pid, result)
-    assert not (tmp_path / pid / "chapters" / "CH_001.md").exists()
-    progress = json.loads((tmp_path / pid / "manifest.json").read_text(encoding="utf-8")).get("progress", {}).get("current_chapter", 0)
-    assert progress == 0
+    assert ChapterRepository().get(pid, 1) is None
+    assert ProjectRepository().get(pid).progress.get("current_chapter", 0) == 0
 
 
-def test_archive_retry_does_not_duplicate_cold_entries(tmp_path):
-    life = DataLifecycle(tmp_path)
+def test_archive_retry_does_not_duplicate_cold_entries(pg_pool):
+    create_project("p_arch")
+    life = DataLifecycle("p_arch")
     entries = [{"chapter_id": f"CH_{i:03d}", "n": i} for i in range(55)]
     life.archive_if_needed("Timeline_Engine", "events", entries)
     first = life.get_full_archive("Timeline_Engine", "events")
@@ -251,20 +208,21 @@ def test_archive_retry_does_not_duplicate_cold_entries(tmp_path):
     assert second == first
 
 
-def test_upsert_does_not_clear_running_status(tmp_path):
-    repo = QueueRepository(tmp_path / "novel.db")
+def test_upsert_does_not_clear_running_status(pg_pool):
+    create_project("p1")
+    repo = QueueRepository()
     repo.upsert("p1", datetime.now(timezone.utc))
     repo.set_running("p1")
     repo.upsert("p1", datetime.now(timezone.utc))
     assert repo.get("p1")["status"] == "running"
 
 
-def test_expired_choice_is_not_returned_as_current(tmp_path, monkeypatch):
+def test_expired_choice_is_not_returned_as_current(pg_pool):
     llm = ScriptedLLM(INIT)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("expired choice")
     orch.confirm_project(pid)
-    InteractService(tmp_path / pid).create_plot_choice(
+    InteractService().create_plot_choice(
         project_id=pid,
         chapter_seq=1,
         chapter_title="A",
@@ -276,16 +234,13 @@ def test_expired_choice_is_not_returned_as_current(tmp_path, monkeypatch):
         ],
         deadline=datetime.now(timezone.utc) - timedelta(hours=1),
     )
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
     from ai_novel.api.server import app
     current = TestClient(app).get(f"/api/novels/{pid}/choices/current")
     assert current.status_code == 200
     assert current.json()["data"] is None
 
 
-def test_run_cycle_error_exits_nonzero(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
+def test_run_cycle_error_exits_nonzero(pg_pool, monkeypatch):
     monkeypatch.setattr("ai_novel.cli._build_llm", lambda: ScriptedLLM())
     monkeypatch.setattr(
         "ai_novel.orchestrator.scheduler.TimeSlottedScheduler.run_cycle",

@@ -1,55 +1,22 @@
-"""Regression tests for historical review batch 3: low-priority consistency fixes."""
-import json
-import sqlite3
-import sys
-from datetime import datetime, timezone
-from pathlib import Path
-from types import SimpleNamespace
-
+"""Regression tests for historical review batch 3: low-priority consistency fixes (PG-backed)."""
 import numpy as np
-import pytest
 from fastapi.testclient import TestClient
 
 from ai_novel.api.server import app
-from ai_novel.cli import main as cli_main
 from ai_novel.cli_wizard import _extract_json
-from ai_novel.db.connection import DBManager
-from ai_novel.db.schema import init_platform_db
-from ai_novel.interact.models import CharacterCandidate, PlotOption
-from ai_novel.interact.service import InteractService
 from ai_novel.memory.embedding import _LocalEncoder, _get_local_model
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l1_compressor import L1Compressor
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.memory.selector import L0Selector
-from ai_novel.models import (
-    ChapterSummary,
-    EnhancedDirection,
-    KeyEvent,
-    ProjectManifest,
-)
+from ai_novel.models import ChapterSummary, EnhancedDirection, KeyEvent
 from ai_novel.orchestrator.app import NovelOrchestrator
-from ai_novel.user.store import UserStore
+from tests._pg_helpers import create_chapter, create_project
 
 
-def _manifest(project_id: str, **overrides) -> ProjectManifest:
-    data = dict(
-        project_id=project_id,
-        status="serializing",
-        title="Book",
-        genre="g",
-        created_at=datetime(2026, 6, 1, tzinfo=timezone.utc),
-        progress={"current_chapter": 0, "total_published_words": 0},
-    )
-    data.update(overrides)
-    return ProjectManifest(**data)
-
-
-# ── 1. L3 event retrieval filters events by active characters ───────────────
-
-
-def test_l3_retrieval_filters_disjoint_event_characters_and_keeps_prose(tmp_path):
+def test_l3_retrieval_filters_disjoint_event_characters_and_keeps_prose(pg_pool):
+    create_project("p1")
     summary = ChapterSummary(
         chapter_id="CH_001",
         title="Rain watch",
@@ -69,15 +36,15 @@ def test_l3_retrieval_filters_disjoint_event_characters_and_keeps_prose(tmp_path
             ),
         ],
     )
-    L1Buffer(tmp_path).append_chapter_summary(summary)
-    l3 = L3Builder(tmp_path)
+    L1Buffer("p1").append_chapter_summary(summary)
+    l3 = L3Builder("p1")
     l3.index_chapter(
         "CH_001",
         "A long enough prose passage about Lin and Su walking through the rain with the old watch.",
     )
-    l2 = L2Store(tmp_path)
+    l2 = L2Store("p1")
     l2.init_defaults("p1")
-    selector = L0Selector(l2, L1Compressor(tmp_path), l3)
+    selector = L0Selector(l2, L1Compressor("p1"), l3)
 
     hits = selector.get_working_set(
         "beta-reader",
@@ -94,7 +61,6 @@ def test_l3_retrieval_filters_disjoint_event_characters_and_keeps_prose(tmp_path
     assert any(h.get("partition") == "summary" for h in hits)
     assert len(hits) <= 10
 
-    # Structured/abnormal asset entries still resolve char_id / name tokens without crashing.
     hits_with_dict_assets = selector.get_working_set(
         "beta-reader",
         {
@@ -113,11 +79,9 @@ def test_l3_retrieval_filters_disjoint_event_characters_and_keeps_prose(tmp_path
     assert all("Su hides" not in text for text in event_texts)
 
 
-# ── 2. L2Store.filter tolerates nodes without char_id ───────────────────────
-
-
-def test_l2_filter_missing_char_id_does_not_raise_and_keeps_node(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_l2_filter_missing_char_id_does_not_raise_and_keeps_node(pg_pool):
+    create_project("p1")
+    l2 = L2Store("p1")
     l2.init_defaults("p1")
     doc = l2.read("Character_Graph")
     doc.payload = {
@@ -142,10 +106,7 @@ def test_l2_filter_missing_char_id_does_not_raise_and_keeps_node(tmp_path):
     assert len(su["edges"]) == 1
 
 
-# ── 3. EnhancedDirection fields appear in project_proposal.md ───────────────
-
-
-def test_enhanced_direction_fields_all_appear_in_proposal(tmp_path):
+def test_enhanced_direction_fields_all_appear_in_proposal(pg_pool):
     responses = [
         '{"genre": "mystery", "sub_genre": "noir", "title_candidates": ["Clockwork Harbor"], "logline": "L", "tropes": []}',
         '{"setting": "Harbor", "factions": [], "eras": []}',
@@ -182,9 +143,8 @@ def test_enhanced_direction_fields_all_appear_in_proposal(tmp_path):
             {"type": "导师", "why": "传承手艺", "example": "老钟表师阿衡"}
         ],
     )
-    orch = NovelOrchestrator(tmp_path, ScriptedLLM())
-    pid = orch.init_project(direction)
-    proposal = (tmp_path / pid / "project_proposal.md").read_text(encoding="utf-8")
+    orch = NovelOrchestrator(ScriptedLLM())
+    _pid, proposal = orch.init_project_with_proposal(direction)
     assert "## 创作偏好" in proposal
     for value in (
         "第一人称限知",
@@ -206,9 +166,6 @@ def test_enhanced_direction_fields_all_appear_in_proposal(tmp_path):
         assert value in proposal
 
 
-# ── 4. Wizard JSON extraction robustness ────────────────────────────────────
-
-
 def test_extract_json_handles_trailing_and_leading_text_and_code_blocks():
     assert _extract_json('{"options": ["A", "B"]}\nNote: done') == {"options": ["A", "B"]}
     assert _extract_json('Note: [x] not json. Result: {"options": ["A"]} trailing') == {
@@ -225,157 +182,26 @@ def test_extract_json_handles_trailing_and_leading_text_and_code_blocks():
     assert _extract_json("") is None
 
 
-# ── 5. Fake embedding single-string shape matches SentenceTransformer ───────
-
-
 def test_fake_embedding_single_string_and_batch_shapes():
     model = _get_local_model()
     single = model.encode("hello")
-    assert single.shape == (64,)
+    assert single.shape == (512,)
     assert np.isclose(np.linalg.norm(single), 1.0)
     batch = model.encode(["hello", "world"])
-    assert batch.shape == (2, 64)
+    assert batch.shape == (2, 512)
     assert np.allclose(np.linalg.norm(batch, axis=1), 1.0)
 
     encoder = _LocalEncoder()
     encoded_single = encoder.encode("hello")
-    assert encoded_single.shape == (1, 64)
+    assert encoded_single.shape == (1, 512)
     assert np.isclose(np.linalg.norm(encoded_single[0]), 1.0)
-    assert encoder.encode(["hello", "world"]).shape == (2, 64)
+    assert encoder.encode(["hello", "world"]).shape == (2, 512)
 
 
-# ── 6. Directory name vs canonical manifest.project_id ──────────────────────
-
-
-def test_api_rejects_mismatched_manifest_project_id_dir(tmp_path, monkeypatch):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    folder = tmp_path / "folder_a"
-    folder.mkdir()
-    (folder / "manifest.json").write_text(
-        _manifest(
-            "proj_a",
-            title="Book A",
-            progress={"current_chapter": 4, "total_published_words": 1234},
-        ).model_dump_json(indent=2),
-        encoding="utf-8",
-    )
-    client = TestClient(app)
-
-    listed = client.get("/api/novels")
-    assert listed.status_code == 200
-    assert listed.json()["data"]["novels"] == []
-
-    mismatch = client.get("/api/novels/folder_a/profile")
-    assert mismatch.status_code == 500
-    assert mismatch.json()["detail"] == "Invalid project manifest"
-    assert client.get("/api/novels/proj_a/profile").status_code == 404
-    stats = client.get("/api/novels/folder_a/stats")
-    assert stats.status_code == 500
-    assert stats.json()["detail"] == "Invalid project manifest"
-
-    # No ghost project/DB is created for the mismatched directory or alias id.
-    assert not (folder / "novel.db").exists()
-    assert not (tmp_path / "proj_a").exists()
-    assert not (tmp_path / "platform.db").exists()
-
-
-
-def test_cli_interact_rejects_mismatched_manifest_project_id(tmp_path, monkeypatch, capsys):
-    workspace = tmp_path / "workspace"
-    folder = workspace / "folder_a"
-    folder.mkdir(parents=True)
-    (folder / "manifest.json").write_text(
-        _manifest(
-            "proj_a",
-            title="Book A",
-            progress={"current_chapter": 3, "total_published_words": 100},
-        ).model_dump_json(indent=2),
-        encoding="utf-8",
-    )
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(workspace))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
-
-    for argv in (
-        ["ai-novel", "interact", "choices", "folder_a"],
-        ["ai-novel", "interact", "choices", "proj_a"],
-        ["ai-novel", "interact", "polls", "folder_a"],
-        ["ai-novel", "interact", "heat", "folder_a"],
-        ["ai-novel", "interact", "poll", "create", "folder_a"],
-    ):
-        monkeypatch.setattr(sys, "argv", argv)
-        with pytest.raises(SystemExit) as exited:
-            cli_main()
-        assert exited.value.code == 1
-        captured = capsys.readouterr()
-        assert "Error" in (captured.out + captured.err)
-        assert not (folder / "novel.db").exists()
-        assert not (workspace / "platform.db").exists()
-
-
-def test_resolve_plot_choice_fails_closed_for_mismatched_dir(tmp_path):
-    workspace = tmp_path / "workspace"
-    workspace.mkdir()
-    folder = workspace / "folder_a"
-    folder.mkdir()
-    (folder / "manifest.json").write_text(
-        _manifest(
-            "proj_a",
-            progress={"current_chapter": 10, "total_published_words": 5000},
-        ).model_dump_json(indent=2),
-        encoding="utf-8",
-    )
-    db = workspace / "platform.db"
-    init_platform_db(db)
-    conn = sqlite3.connect(db)
-    for i in range(11):
-        uid = f"reader_{i}"
-        conn.execute(
-            "INSERT INTO users (user_id, openid, nickname, created_at, updated_at) "
-            "VALUES (?, ?, ?, 't', 't')",
-            (uid, uid, uid),
-        )
-        conn.execute(
-            "INSERT INTO reading_progress (user_id, project_id, chapter_seq) VALUES (?, ?, ?)",
-            (uid, "proj_a", 10),
-        )
-        conn.execute(
-            "INSERT INTO plot_votes (user_id, choice_id, option_id, project_id) VALUES (?, ?, ?, ?)",
-            (uid, "choice_a", "opt_a", "proj_a"),
-        )
-    conn.commit()
-    conn.close()
-    DBManager.close_all()
-
-    orch = NovelOrchestrator(workspace, llm=None)
-    for project_ref in ("folder_a", "proj_a"):
-        effective, winner = orch._resolve_plot_choice(
-            SimpleNamespace(choice_id="choice_a", project_id=project_ref)
-        )
-        assert (effective, winner) == (False, None)
-
-    effective, winner = orch._resolve_plot_choice(
-        SimpleNamespace(choice_id="choice_a", project_id="missing_proj")
-    )
-    assert (effective, winner) == (False, None)
-
-
-# ── 7. Chapter fallback numbering does not collide with numeric chapters ────
-
-
-def test_chapter_list_ignores_non_numeric_files(tmp_path, monkeypatch):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    project = tmp_path / "novel"
-    project.mkdir()
-    (project / "manifest.json").write_text(
-        json.dumps({"project_id": "novel", "progress": {"current_chapter": 3}}),
-        encoding="utf-8",
-    )
-    chapters = project / "chapters"
-    chapters.mkdir()
-    for stem in ("CH_001", "CH_003", "CH_extra_a", "CH_extra_b"):
-        (chapters / f"{stem}.md").write_text(
-            f"---\ntitle: {stem}\n---\n{stem}\n", encoding="utf-8"
-        )
+def test_chapter_list_returns_exact_seq_rows(pg_pool):
+    create_project("novel", progress={"current_chapter": 3})
+    create_chapter("novel", seq=1, title="CH_001", content="CH_001")
+    create_chapter("novel", seq=3, title="CH_003", content="CH_003")
 
     client = TestClient(app)
     response = client.get("/api/novels/novel/chapters")

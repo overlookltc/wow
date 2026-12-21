@@ -1,6 +1,7 @@
 """Stateless PostgreSQL-backed user service."""
 from __future__ import annotations
 
+import secrets
 from typing import Any
 
 import psycopg
@@ -29,6 +30,9 @@ class UserService:
         user = self.store.get_user(user_id, conn=conn)
         if user is None:
             user = User(user_id=user_id)
+            self.store.save_user(user, conn=conn)
+        elif not user.api_token:
+            user = user.model_copy(update={"api_token": secrets.token_hex(16)})
             self.store.save_user(user, conn=conn)
         return user
 

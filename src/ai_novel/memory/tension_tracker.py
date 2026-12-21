@@ -75,6 +75,8 @@ class TensionTracker:
             raise ValueError(
                 f"Tension volume_curves is not a list for project '{self.project_id}'"
             )
+        # Fail closed if the existing row is corrupt instead of overwriting it silently.
+        self._l2.read(_MODULE_NAME, conn=conn)
         doc = AMSDocument(
             agent_id="tension-tracker",
             module_name=_MODULE_NAME,

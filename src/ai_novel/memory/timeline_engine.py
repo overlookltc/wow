@@ -68,6 +68,8 @@ class TimelineEngine:
     ) -> None:
         if not isinstance(data, dict):
             raise ValueError(f"Timeline payload must be a dict, got {type(data).__name__}")
+        # Fail closed if the existing row is corrupt instead of overwriting it silently.
+        self._l2.read(_MODULE_NAME, conn=conn)
         doc = AMSDocument(
             agent_id="timeline-engine",
             module_name=_MODULE_NAME,

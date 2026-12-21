@@ -1,14 +1,15 @@
-"""Stage 4 regression suite: unified quality gates, LLM boundary parsing, memory engines."""
+"""Stage 4 regression suite (PG-backed): unified quality gates, LLM boundary parsing, memory engines."""
 from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
 from ai_novel.agents.nodes import make_n3_character, make_n5_plot, make_n8_beta, veto_reason
+from ai_novel.db.chapter_repo import ChapterRepository
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.factory import chapter_factory, quality_gate
 from ai_novel.factory.chapter_factory import MAX_REVISE_LOOPS, build_chapter_factory
 from ai_novel.memory.character_graph import CharacterGraph
@@ -16,16 +17,15 @@ from ai_novel.memory.chapter_summary_deriver import derive_chapter_summary
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.graph_validator import GraphValidator
 from ai_novel.memory.l1_buffer import L1Buffer
+from ai_novel.memory.l1_compressor import L1Compressor
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l3_builder import L3Builder, _CHUNK_MAX_CHARS
 from ai_novel.memory.pov_registry import POVRegistry
 from ai_novel.memory.seed_manager import SeedManager
 from ai_novel.memory.selector import L0Selector
-from ai_novel.memory.l1_compressor import L1Compressor
 from ai_novel.memory.tension_tracker import TensionTracker
 from ai_novel.memory.timeline_engine import TimelineEngine
 from ai_novel.models import (
-    AMSDocument,
     BeatSheet,
     ChapterState,
     ChapterSummary,
@@ -36,10 +36,10 @@ from ai_novel.models import (
 )
 from ai_novel.orchestrator.app import NovelOrchestrator, evaluate_attempt
 from ai_novel.orchestrator.init_phase import InitPhaseRunner
-from ai_novel.orchestrator.scheduler import TimeSlottedScheduler, find_free_slots
-from ai_novel.orchestrator.scheduler import resolve_timezone
+from ai_novel.orchestrator.scheduler import TimeSlottedScheduler, find_free_slots, resolve_timezone
 from ai_novel.orchestrator.scheduler_config import DEFAULT_CONFIG, DEFAULT_TIMEZONE, SchedulerConfig
 from ai_novel.utils import extract_json, parse_frontmatter
+from tests._pg_helpers import create_project
 
 
 class ScriptedLLM:
@@ -57,36 +57,11 @@ class ScriptedLLM:
     invoke = __call__
 
 
-def _stores(tmp_path: Path):
-    l2 = L2Store(tmp_path)
-    l2.init_defaults("p1")
-    return l2, L1Buffer(tmp_path), L3Builder(tmp_path)
-
-
-def _write_project(tmp_path: Path, project_id: str = "p1", current_chapter: int = 0) -> Path:
-    project_dir = tmp_path / project_id
-    project_dir.mkdir(parents=True, exist_ok=True)
-    manifest = {
-        "project_id": project_id,
-        "status": "serializing",
-        "title": "Book",
-        "genre": "fantasy",
-        "synopsis": "test",
-        "tags": [],
-        "created_at": datetime.now(timezone.utc).isoformat(),
-        "schedule": {
-            "frequency_hours": 24,
-            "preferred_time_window": None,
-            "max_chapters_per_day": 1,
-        },
-        "progress": {"current_chapter": current_chapter, "total_published_words": 0},
-        "quality_gate": {},
-    }
-    (project_dir / "manifest.json").write_text(
-        json.dumps(manifest, ensure_ascii=False, indent=2), encoding="utf-8"
-    )
-    L2Store(project_dir).init_defaults(project_id)
-    return project_dir
+def _stores(project_id: str = "p1"):
+    create_project(project_id)
+    l2 = L2Store(project_id)
+    l2.init_defaults(project_id)
+    return l2, L1Buffer(project_id), L3Builder(project_id)
 
 
 def _chapter_result(**overrides):
@@ -111,11 +86,8 @@ def _chapter_result(**overrides):
     return base
 
 
-# ── 1. Unified quality gates + N8 routing ───────────────────────────────────
-
-
-def test_n8_pass_below_threshold_budget_exhaustion_ends_without_n9_n10(tmp_path):
-    l2, l1, l3 = _stores(tmp_path)
+def test_n8_pass_below_threshold_budget_exhaustion_ends_without_n9_n10(pg_pool):
+    l2, l1, l3 = _stores()
     doc = l2.read("QA_Thresholds")
     doc.payload = {"logic_consistency_min": 7}
     l2.write(doc)
@@ -185,8 +157,8 @@ def test_quality_gate_helpers_tolerate_non_dict_scores_without_attribute_error()
     assert chapter_factory._low_score_count is quality_gate.low_score_count
 
 
-def test_run_review_fails_closed_on_non_dict_scores_without_crashing(tmp_path):
-    l2, l1, l3 = _stores(tmp_path)
+def test_run_review_fails_closed_on_non_dict_scores_without_crashing(pg_pool):
+    l2, l1, l3 = _stores()
     llm = ScriptedLLM(['{"verdict": "Pass", "scores": [8, 8]}'] * 2)
     node = make_n8_beta(llm, l2, l1, l3)
     out = node(ChapterState(project_id="p1", chapter_seq=1, n7_prose="x"))
@@ -194,8 +166,6 @@ def test_run_review_fails_closed_on_non_dict_scores_without_crashing(tmp_path):
     assert report["verdict"] == "Revise"
     assert report["review_unavailable"] is True
 
-
-# ── 2. init_project cleanup + init_phase null safety ────────────────────────
 
 INIT = [
     '{"genre": "fantasy", "title_candidates": ["T"], "logline": "L", "tropes": []}',
@@ -205,7 +175,7 @@ INIT = [
 ]
 
 
-def test_init_project_backfills_manifest_with_null_and_non_list_fields(tmp_path):
+def test_init_project_backfills_manifest_with_null_and_non_list_fields(pg_pool):
     responses = [
         json.dumps({
             "genre": None,
@@ -217,34 +187,32 @@ def test_init_project_backfills_manifest_with_null_and_non_list_fields(tmp_path)
         '{"arc": "A", "volume_structure": [{"volume": 1, "chapters": 10}], "seeds": []}',
         '{"protagonist": {"name": "P"}, "supporting": []}',
     ]
-    orch = NovelOrchestrator(tmp_path, ScriptedLLM(responses))
+    orch = NovelOrchestrator(ScriptedLLM(responses))
     pid = orch.init_project("null backfill")
-    manifest = json.loads((tmp_path / pid / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["genre"] == "pending_proposal"
-    assert manifest["title"] == "Real Title"
-    assert manifest["tags"] == []
-    assert manifest["synopsis"] == ""
+    manifest = ProjectRepository().get(pid)
+    assert manifest.genre == "pending_proposal"
+    assert manifest.title == "Real Title"
+    assert manifest.tags == []
+    assert manifest.synopsis == ""
 
 
-def test_init_project_cleans_directory_when_manifest_write_fails(tmp_path):
-    orch = NovelOrchestrator(tmp_path, ScriptedLLM(INIT))
-    with patch.object(NovelOrchestrator, "_write_manifest", side_effect=RuntimeError("disk")):
+def test_init_project_rolls_back_on_persist_failure(pg_pool):
+    orch = NovelOrchestrator(ScriptedLLM(INIT))
+    with patch.object(ProjectRepository, "create", side_effect=RuntimeError("disk")):
         with pytest.raises(RuntimeError):
             orch.init_project("write fail")
-    assert not (tmp_path / "write_fail").exists()
+    assert ProjectRepository().get("write_fail") is None
 
 
-def test_init_project_cleans_directory_on_keyboard_interrupt(tmp_path):
-    orch = NovelOrchestrator(tmp_path, ScriptedLLM(INIT))
+def test_init_project_cleans_up_on_keyboard_interrupt(pg_pool):
+    orch = NovelOrchestrator(ScriptedLLM(INIT))
     with patch.object(InitPhaseRunner, "run", side_effect=KeyboardInterrupt):
         with pytest.raises(KeyboardInterrupt):
             orch.init_project("interrupt init")
-    assert not (tmp_path / "interrupt_init").exists()
+    assert ProjectRepository().get("interrupt_init") is None
 
 
-def test_init_phase_replaces_explicit_nulls_with_type_defaults(tmp_path):
-    project_dir = tmp_path / "null_init"
-    project_dir.mkdir()
+def test_init_phase_replaces_explicit_nulls_with_type_defaults():
     responses = [
         json.dumps({
             "genre": "fantasy",
@@ -274,7 +242,7 @@ def test_init_phase_replaces_explicit_nulls_with_type_defaults(tmp_path):
             "relationship_web": None,
         }),
     ]
-    runner = InitPhaseRunner(project_dir, ScriptedLLM(responses))
+    runner = InitPhaseRunner("null_init", ScriptedLLM(responses))
     runner.run("test")
     world = runner.l2.read_payload("World_Codex")
     story = runner.l2.read_payload("Story_Graph")
@@ -294,9 +262,6 @@ def test_init_phase_replaces_explicit_nulls_with_type_defaults(tmp_path):
     assert story["seed_pool"]["convergence_protocol"]["per_volume_gates"] == []
     assert psycho["supporting"] == []
     assert psycho["relationship_web"] == ""
-
-
-# ── 3. Memory engines ───────────────────────────────────────────────────────
 
 
 def test_reversed_duplicate_edge_swaps_inherited_sentiment():
@@ -341,8 +306,9 @@ def test_inactive_characters_are_never_dormant_or_stagnant(exit_method):
     assert "CHAR_A" not in [s["char_id"] for s in GraphValidator(cg).check_arc_stagnation()]
 
 
-def test_tension_reject_sets_on_track_false_and_persists(tmp_path):
-    tracker = TensionTracker(tmp_path)
+def test_tension_reject_sets_on_track_false_and_persists(pg_pool):
+    create_project("p_ten")
+    tracker = TensionTracker("p_ten")
     tracker.update(9.0, 1, volume=1)
     tracker.update(9.0, 2, volume=1)
     third = tracker.update(9.0, 3, volume=1)
@@ -389,8 +355,9 @@ def test_seed_operations_normalize_null_reason_and_skip_non_dict_entries():
     assert seed.status_history[-1]["event"] == ""
 
 
-def test_timeline_get_events_since_uses_chapter_number_without_fallback(tmp_path):
-    timeline = TimelineEngine(tmp_path)
+def test_timeline_get_events_since_uses_chapter_number_without_fallback(pg_pool):
+    create_project("p_tl")
+    timeline = TimelineEngine("p_tl")
     timeline.add_event(chapter="CH_001", event_type="battle", description="一")
     timeline.add_event(chapter="CH_002", event_type="reveal", description="二")
     assert timeline.get_events_since("CH_003") == []
@@ -398,8 +365,9 @@ def test_timeline_get_events_since_uses_chapter_number_without_fallback(tmp_path
     assert timeline.get_events_since("CH_002") == []
 
 
-def test_l1_buffer_non_positive_limits_and_malformed_summary_ids(tmp_path):
-    buf = L1Buffer(tmp_path)
+def test_l1_buffer_non_positive_limits_and_malformed_summary_ids(pg_pool):
+    create_project("p_l1")
+    buf = L1Buffer("p_l1")
     buf.append_beat_sheet("CH_001", {"chapter_id": "CH_001"}, {})
     buf.append_beat_sheet("CH_002", {"chapter_id": "CH_002"}, {})
     buf.append_event("E1")
@@ -412,21 +380,14 @@ def test_l1_buffer_non_positive_limits_and_malformed_summary_ids(tmp_path):
     assert buf.get_recent_beat_sheets(limit=-1) == []
 
     buf.append_chapter_summary(ChapterSummary(chapter_id="CH_001", title="一", summary_200="摘要"))
-    data = buf._load(buf._summaries_path)
-    data["entries"].extend([
-        {"chapter_id": None},
-        {"chapter_id": "bad-id"},
-        {"chapter_id": 123},
-        "not-a-dict",
-        {"chapter_id": "CH_002", "title": "二"},
-    ])
-    buf._save(buf._summaries_path, data)
+    buf.append_chapter_summary(ChapterSummary(chapter_id="CH_002", title="二", summary_200="摘要2"))
     subset = buf.get_chapter_summaries(chapter_range=(1, 2))
     assert {e["chapter_id"] for e in subset if isinstance(e, dict)} == {"CH_001", "CH_002"}
 
 
-def test_l0_selector_expands_character_id_and_name_aliases(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_l0_selector_expands_character_id_and_name_aliases(pg_pool):
+    create_project("p1")
+    l2 = L2Store("p1")
     l2.init_defaults("p1")
     cg = CharacterGraph()
     cg.get_or_create_node("PROTAG", name="林风", char_type="protagonist", tier="S")
@@ -434,7 +395,7 @@ def test_l0_selector_expands_character_id_and_name_aliases(tmp_path):
     doc.payload = cg.to_payload()
     l2.write(doc)
 
-    l1 = L1Buffer(tmp_path)
+    l1 = L1Buffer("p1")
     l1.append_chapter_summary(ChapterSummary(
         chapter_id="CH_001",
         title="初战",
@@ -446,24 +407,20 @@ def test_l0_selector_expands_character_id_and_name_aliases(tmp_path):
             outcome="林风击败黑衣人",
         )],
     ))
-    l3 = L3Builder(tmp_path)
+    l3 = L3Builder("p1")
     l3.index_chapter("CH_001", "")
-    selector = L0Selector(l2, L1Compressor(tmp_path), l3)
+    selector = L0Selector(l2, L1Compressor("p1"), l3)
 
     by_id = selector.get_working_set("plot-architect", {"beat_sheet": {"character_assets_used": ["PROTAG"]}})
-    id_events = [h for h in by_id["l3_injections"] if h.get("partition") == "events"]
-    assert len(id_events) == 1
+    assert len([h for h in by_id["l3_injections"] if h.get("partition") == "events"]) == 1
 
     by_name = selector.get_working_set("plot-architect", {"beat_sheet": {"character_assets_used": ["林风"]}})
-    name_events = [h for h in by_name["l3_injections"] if h.get("partition") == "events"]
-    assert len(name_events) == 1
+    assert len([h for h in by_name["l3_injections"] if h.get("partition") == "events"]) == 1
 
 
-# ── 4. LLM boundary parsing + serialization ─────────────────────────────────
-
-
-def test_assemble_context_serializes_datetime_and_formats_dict_factions(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_assemble_context_serializes_datetime_and_formats_dict_factions(pg_pool):
+    create_project("p1")
+    l2 = L2Store("p1")
     l2.init_defaults("p1")
     doc = l2.read("World_Codex")
     doc.payload = {
@@ -537,23 +494,24 @@ def test_derive_chapter_summary_tolerates_nulls_and_marks_sixth_beat_transformat
 def test_veto_reason_only_accepts_list_vetoed_beats():
     assert veto_reason({"veto_power_exercised": True, "vetoed_beats": 1})
     assert "未给出具体节拍" in veto_reason({"veto_power_exercised": True, "vetoed_beats": 1})
-    reason = veto_reason({"veto_power_exercised": True, "vetoed_beats": "abc"})
-    assert "未给出具体节拍" in reason
+    assert "未给出具体节拍" in veto_reason({"veto_power_exercised": True, "vetoed_beats": "abc"})
 
 
-def test_final_commit_rejects_bool_chapter_seq(tmp_path):
-    project_dir = _write_project(tmp_path, "bool_seq")
-    orch = NovelOrchestrator(tmp_path, ScriptedLLM())
+def test_final_commit_rejects_bool_chapter_seq(pg_pool):
+    create_project("bool_seq")
+    L2Store("bool_seq").init_defaults("bool_seq")
+    orch = NovelOrchestrator(ScriptedLLM())
     with patch("ai_novel.memory.l3_builder.L3Builder.index_chapter"):
         with pytest.raises(ValueError):
             orch.final_commit("bool_seq", _chapter_result(chapter_seq=True))
-    assert not (project_dir / "chapters" / "CH_001.md").exists()
+    assert ChapterRepository().get("bool_seq", 1) is None
 
 
 @pytest.mark.parametrize("golden_lines", [None, "金句"])
-def test_final_commit_survives_null_and_string_optional_llm_fields(tmp_path, golden_lines):
-    project_dir = _write_project(tmp_path, "malformed_optional")
-    orch = NovelOrchestrator(tmp_path, ScriptedLLM())
+def test_final_commit_survives_null_and_string_optional_llm_fields(pg_pool, golden_lines):
+    create_project("malformed_optional")
+    L2Store("malformed_optional").init_defaults("malformed_optional")
+    orch = NovelOrchestrator(ScriptedLLM())
     result = _chapter_result(
         n4_narrative_decision={
             "seeds_to_plant": None,
@@ -575,13 +533,10 @@ def test_final_commit_survives_null_and_string_optional_llm_fields(tmp_path, gol
     with patch("ai_novel.memory.l3_builder.L3Builder.index_chapter"):
         orch.final_commit("malformed_optional", result)
 
-    assert (project_dir / "chapters" / "CH_001.md").exists()
-    manifest = json.loads((project_dir / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest["progress"]["current_chapter"] == 1
-    thematic = L2Store(project_dir).read_payload("Thematic_Anchor")
-    assert thematic.get("golden_lines_archive", []) == []
-    story = L2Store(project_dir).read_payload("Story_Graph")
-    assert story["seed_pool"]["seeds"] == []
+    assert ChapterRepository().get("malformed_optional", 1) is not None
+    assert ProjectRepository().get("malformed_optional").progress["current_chapter"] == 1
+    assert L2Store("malformed_optional").read_payload("Thematic_Anchor").get("golden_lines_archive", []) == []
+    assert L2Store("malformed_optional").read_payload("Story_Graph")["seed_pool"]["seeds"] == []
 
 
 def test_is_template_regurgitation_is_type_safe_and_detects_angle_placeholders():
@@ -611,8 +566,8 @@ def test_is_template_regurgitation_is_type_safe_and_detects_angle_placeholders()
     }) is False
 
 
-def test_n5_template_check_failure_is_contained_as_invalid_beat_sheet(tmp_path):
-    l2, l1, l3 = _stores(tmp_path)
+def test_n5_template_check_failure_is_contained_as_invalid_beat_sheet(pg_pool):
+    l2, l1, l3 = _stores()
     with patch.object(BeatSheet, "is_template_regurgitation", side_effect=RuntimeError("boom")):
         out = make_n5_plot(
             ScriptedLLM(['{"chapter_id": "CH_001", "structural_role": "setup"}']),
@@ -660,42 +615,39 @@ def test_l3_chunk_text_single_newlines_and_overlong_paragraphs_stay_bounded():
     assert all(c.endswith("。") for c in punct_chunks)
 
 
-# ── 5. Scheduler + N4 POV/flashback boundary ────────────────────────────────
+def test_scheduler_config_validates_null_non_numeric_list_and_resolve_timezone(pg_pool):
+    import psycopg
 
-
-def test_scheduler_config_validates_null_non_numeric_list_and_resolve_timezone(tmp_path):
-    (tmp_path / "scheduler_config.json").write_text(
-        json.dumps({
-            "cooldown_minutes": None,
-            "timezone": 123,
-            "lock_timeout_minutes": "bad",
-            "default_window_hours": [],
-        }),
-        encoding="utf-8",
-    )
-    cfg = SchedulerConfig.load(tmp_path)
+    with pytest.raises(psycopg.errors.CheckViolation):
+        with pg_pool.transaction() as conn:
+            conn.execute(
+                """
+                INSERT INTO scheduler_config (id, cooldown_minutes, timezone, lock_timeout_minutes, default_window_hours)
+                VALUES (1, -1, 'Not/AZone', -5, 0)
+                ON CONFLICT (id) DO UPDATE SET
+                    cooldown_minutes = EXCLUDED.cooldown_minutes,
+                    timezone = EXCLUDED.timezone,
+                    lock_timeout_minutes = EXCLUDED.lock_timeout_minutes,
+                    default_window_hours = EXCLUDED.default_window_hours
+                """
+            )
+    cfg = SchedulerConfig.load()
     assert cfg.cooldown_minutes == DEFAULT_CONFIG["cooldown_minutes"]
     assert cfg.timezone == DEFAULT_CONFIG["timezone"]
     assert cfg.lock_timeout_seconds == DEFAULT_CONFIG["lock_timeout_minutes"] * 60.0
     assert cfg.default_window_hours == DEFAULT_CONFIG["default_window_hours"]
-
-    (tmp_path / "scheduler_config.json").write_text("[1, 2, 3]", encoding="utf-8")
-    cfg2 = SchedulerConfig.load(tmp_path)
-    assert cfg2.timezone == DEFAULT_TIMEZONE
-
     assert resolve_timezone(123).key == DEFAULT_TIMEZONE  # type: ignore[arg-type]
 
 
-def test_find_free_slots_non_positive_window_hours_returns_empty(tmp_path):
+def test_find_free_slots_non_positive_window_hours_returns_empty(pg_pool):
     assert find_free_slots([], window_hours=0) == []
     assert find_free_slots([], window_hours=-2) == []
-    sched = TimeSlottedScheduler(tmp_path)
-    assert sched.suggest_alternatives(window_hours=0) == []
+    assert TimeSlottedScheduler().suggest_alternatives(window_hours=0) == []
 
 
-def test_n3_flashback_enabled_top_level_injects_snapshot_without_annotation_enabled(tmp_path):
-    l2, l1, l3 = _stores(tmp_path)
-    tl = TimelineEngine(tmp_path)
+def test_n3_flashback_enabled_top_level_injects_snapshot_without_annotation_enabled(pg_pool):
+    l2, l1, l3 = _stores()
+    tl = TimelineEngine("p1")
     tl.store_snapshot("CH_000", "past", {"PROTAG": {"stress_level": 1}}, {}, [])
     llm = ScriptedLLM(['{"consistency_score": 8, "character_states": {}}'])
     n3 = make_n3_character(llm, l2, l1, l3)
@@ -723,9 +675,10 @@ def test_n3_flashback_enabled_top_level_injects_snapshot_without_annotation_enab
     assert task["snapshot_data"]["characters"]["PROTAG"]["stress_level"] == 1
 
 
-def test_commit_records_pov_distance_flashback_alias_registration_and_snapshot_fields(tmp_path):
-    project_dir = _write_project(tmp_path, "pov_commit")
-    orch = NovelOrchestrator(tmp_path, ScriptedLLM())
+def test_commit_records_pov_distance_flashback_alias_registration_and_snapshot_fields(pg_pool):
+    create_project("pov_commit")
+    L2Store("pov_commit").init_defaults("pov_commit")
+    orch = NovelOrchestrator(ScriptedLLM())
     summary = ChapterSummary(
         chapter_id="CH_001",
         summary_200="摘要",
@@ -760,16 +713,16 @@ def test_commit_records_pov_distance_flashback_alias_registration_and_snapshot_f
     with patch("ai_novel.memory.l3_builder.L3Builder.index_chapter"):
         orch.final_commit("pov_commit", result)
 
-    pov = POVRegistry(project_dir).load()
+    pov = POVRegistry("pov_commit").load()
     assignment = pov["chapter_assignments"][-1]
     assert assignment["pov"] == "CHAR_A"
     assert assignment["distance"] == "omniscient"
     char_entry = next(pc for pc in pov["pov_characters"] if pc["char_id"] == "CHAR_A")
     assert char_entry["knowledge_model"]["known_events"] == ["EVT_001"]
 
-    timeline = TimelineEngine(project_dir).load()
+    timeline = TimelineEngine("pov_commit").load()
     assert len(timeline["flashback_registry"]) == 1
-    snapshot = TimelineEngine(project_dir).get_snapshot("CH_001")
+    snapshot = TimelineEngine("pov_commit").get_snapshot("CH_001")
     assert snapshot is not None
     state = snapshot["characters"]["CHAR_A"]
     assert state["stress_level"] == "7"

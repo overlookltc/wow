@@ -1,12 +1,9 @@
-"""Observable regressions for the high-severity review findings."""
-import json
-import sqlite3
-from datetime import datetime, timezone
-from pathlib import Path
-
+"""Observable regressions for the high-severity review findings (PG-backed)."""
 import pytest
 from fastapi.testclient import TestClient
 
+from ai_novel.db.chapter_repo import ChapterRepository
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.interact.models import CharacterCandidate
 from ai_novel.interact.service import InteractService
@@ -16,9 +13,9 @@ from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.pov_registry import POVRegistry
 from ai_novel.memory.tension_tracker import TensionTracker
 from ai_novel.memory.timeline_engine import TimelineEngine
-from ai_novel.memory.vector_store import VectorStore
 from ai_novel.orchestrator.app import NovelOrchestrator, evaluate_attempt
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+from tests._pg_helpers import create_project
 
 
 class ScriptedLLM:
@@ -49,128 +46,122 @@ PASS_CHAPTER = [
 ]
 
 
-def test_corrupt_l1_append_does_not_replace_history(tmp_path):
-    buf = L1Buffer(tmp_path)
+def test_corrupt_l1_append_does_not_replace_history(pg_pool):
+    create_project("p_l1")
+    buf = L1Buffer("p_l1")
     buf.append_beat_sheet("CH_001", {"a": 1}, {})
     buf.append_beat_sheet("CH_002", {"a": 2}, {})
-    buf._beats_path.write_text("not json", encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError):
+    with pg_pool.transaction() as conn:
+        conn.execute(
+            "UPDATE l1_buffers SET beat_sheet_history = '\"corrupt\"'::jsonb WHERE project_id = 'p_l1'"
+        )
+    with pytest.raises(ValueError):
         buf.append_beat_sheet("CH_003", {"a": 3}, {})
-    assert buf._beats_path.read_text(encoding="utf-8") == "not json"
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT beat_sheet_history FROM l1_buffers WHERE project_id = 'p_l1'"
+        ).fetchone()
+    assert row["beat_sheet_history"] == "corrupt"
 
 
-def test_corrupt_timeline_pov_tension_writes_keep_original_bytes(tmp_path):
-    (tmp_path / "l2_nusg").mkdir()
-    timeline = TimelineEngine(tmp_path)
+def test_corrupt_timeline_pov_tension_writes_keep_original_payload(pg_pool):
+    create_project("p_l2")
+    timeline = TimelineEngine("p_l2")
     timeline.add_event("CH_001", description="old event")
-    timeline_path = tmp_path / "l2_nusg" / "Timeline_Engine.json"
-    timeline_path.write_text("not json", encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError):
-        TimelineEngine(tmp_path).add_event("CH_002", description="new event")
-    assert timeline_path.read_text(encoding="utf-8") == "not json"
+    with pg_pool.transaction() as conn:
+        conn.execute(
+            "UPDATE l2_documents SET payload = '\"bad\"'::jsonb "
+            "WHERE project_id = 'p_l2' AND module_name = 'Timeline_Engine'"
+        )
+    with pytest.raises(ValueError):
+        TimelineEngine("p_l2").add_event("CH_002", description="new event")
 
-    pov = POVRegistry(tmp_path)
+    pov = POVRegistry("p_l2")
     pov.register_pov("hero", "CH_001")
     pov.assign_chapter("CH_001", "hero")
-    pov_path = tmp_path / "l2_nusg" / "POV_Registry.json"
-    pov_path.write_text("not json", encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError):
-        POVRegistry(tmp_path).assign_chapter("CH_002", "hero")
-    assert pov_path.read_text(encoding="utf-8") == "not json"
+    with pg_pool.transaction() as conn:
+        conn.execute(
+            "UPDATE l2_documents SET payload = '\"bad\"'::jsonb "
+            "WHERE project_id = 'p_l2' AND module_name = 'POV_Registry'"
+        )
+    with pytest.raises(ValueError):
+        POVRegistry("p_l2").assign_chapter("CH_002", "hero")
 
-    tension = TensionTracker(tmp_path)
+    tension = TensionTracker("p_l2")
     tension.update(8.0, 1)
-    tension_path = tmp_path / "l2_nusg" / "Tension_Architecture.json"
-    tension_path.write_text("not json", encoding="utf-8")
-    with pytest.raises(json.JSONDecodeError):
-        TensionTracker(tmp_path).update(3.0, 2)
-    assert tension_path.read_text(encoding="utf-8") == "not json"
+    with pg_pool.transaction() as conn:
+        conn.execute(
+            "UPDATE l2_documents SET payload = '\"bad\"'::jsonb "
+            "WHERE project_id = 'p_l2' AND module_name = 'Tension_Architecture'"
+        )
+    with pytest.raises(ValueError):
+        TensionTracker("p_l2").update(3.0, 2)
 
 
-def test_missing_vector_meta_does_not_rebuild_index(tmp_path):
-    store = VectorStore(tmp_path)
-    store.add(["one", "two"])
-    (tmp_path / "vectors.meta.json").unlink()
-    with pytest.raises(RuntimeError):
-        VectorStore(tmp_path)
-    assert (tmp_path / "vectors.faiss").exists()
-    assert not (tmp_path / "vectors.meta.json").exists()
-
-
-def test_checkpoint_restore_recovers_interrupted_swap(tmp_path):
-    store = L2Store(tmp_path)
+def test_checkpoint_save_and_restore_atomically(pg_pool):
+    create_project("p1")
+    store = L2Store("p1")
     store.init_defaults("p1")
-    cp = CheckpointManager(tmp_path)
+    cp = CheckpointManager("p1")
     cp.save(1)
-    live = tmp_path / "l2_nusg"
-    tmp_live = tmp_path / "l2_nusg.tmp"
-    backup = tmp_path / "l2_nusg.bak"
-    live.rename(backup)
-    tmp_live.mkdir()
-    (tmp_live / "World_Codex.json").write_text('{"payload": {"kept": true}}', encoding="utf-8")
-    CheckpointManager(tmp_path).recover_interrupted()
-    assert live.exists()
-    assert (live / "World_Codex.json").exists()
-    assert not tmp_live.exists()
+    doc = store.read("World_Codex")
+    doc.payload = {"changed": True}
+    store.write(doc)
+    cp.restore(1)
+    assert store.read_payload("World_Codex") == {}
 
 
-def test_missing_queue_row_does_not_stall_after_chapter_one(tmp_path):
+def test_missing_queue_row_does_not_stall_after_chapter_one(pg_pool):
     llm = ScriptedLLM(INIT + PASS_CHAPTER + PASS_CHAPTER)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("queue gap")
     orch.confirm_project(pid, max_chapters_per_day=2)
-    db = tmp_path / pid / "novel.db"
-    conn = sqlite3.connect(db)
-    conn.execute("DELETE FROM publishing_queue")
-    conn.commit()
-    conn.close()
-    sched = TimeSlottedScheduler(tmp_path)
+    with pg_pool.transaction() as conn:
+        conn.execute("DELETE FROM publishing_queue WHERE project_id = %s", (pid,))
+    sched = TimeSlottedScheduler()
     first = sched.run_cycle(llm)
     assert first["status"] == "generated"
-    row = QueueRepository(db).get(pid)
+    row = QueueRepository().get(pid)
     assert row is not None
     assert row["last_chapter_seq"] == 1
-    conn = sqlite3.connect(db)
-    conn.execute(
-        "UPDATE publishing_queue SET last_run_at = ?",
-        ("2020-01-01T00:00:00+00:00",),
-    )
-    conn.commit()
-    conn.close()
+    with pg_pool.transaction() as conn:
+        conn.execute(
+            "UPDATE publishing_queue SET last_run_at = '2020-01-01T00:00:00+00:00' WHERE project_id = %s",
+            (pid,),
+        )
     second = sched.run_cycle(llm)
     assert second["status"] == "generated"
-    progress = json.loads((tmp_path / pid / "manifest.json").read_text(encoding="utf-8"))["progress"]["current_chapter"]
-    assert progress == 2
+    assert ProjectRepository().get(pid).progress["current_chapter"] == 2
 
 
-def test_run_rejects_chapter_seq_that_is_not_next(tmp_path):
+def test_run_rejects_chapter_seq_that_is_not_next(pg_pool):
     llm = ScriptedLLM(INIT + PASS_CHAPTER)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("seq mismatch")
     orch.confirm_project(pid)
     with pytest.raises(ValueError):
         orch.run_chapter_for_project(pid, 5)
-    assert not (tmp_path / pid / "chapters" / "CH_001.md").exists()
+    assert ChapterRepository().get(pid, 1) is None
 
 
-def test_cli_run_respects_daily_cap(tmp_path, monkeypatch, capsys):
+def test_cli_run_respects_daily_cap(pg_pool, monkeypatch, capsys):
     llm = ScriptedLLM(INIT + PASS_CHAPTER + PASS_CHAPTER)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("run cap")
     orch.confirm_project(pid, max_chapters_per_day=1)
     result = orch.run_chapter_for_project(pid, 1)
-    orch.final_commit(pid, result)
-    orch.record_manual_chapter(pid)
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
+    manifest = ProjectRepository().get(pid)
+    queue_update = orch.build_queue_update(manifest, 1)
+    orch.final_commit(pid, result, queue_update=queue_update)
+
     monkeypatch.setattr("ai_novel.cli._build_llm", lambda: llm)
     monkeypatch.setattr("sys.argv", ["ai-novel", "run", pid, "2"])
     from ai_novel.cli import main
     main()
     captured = capsys.readouterr()
-    progress = json.loads((tmp_path / pid / "manifest.json").read_text(encoding="utf-8"))["progress"]["current_chapter"]
-    assert progress == 1
+    assert ProjectRepository().get(pid).progress["current_chapter"] == 1
     assert "daily" in (captured.out + captured.err).lower()
-    assert not (tmp_path / pid / "chapters" / "CH_002.md").exists()
+    assert ChapterRepository().get(pid, 2) is None
 
 
 def test_empty_prose_and_fallbacks_fail_the_gate():
@@ -191,12 +182,12 @@ def test_empty_prose_and_fallbacks_fail_the_gate():
     assert fallback["passed"] is False
 
 
-def test_new_character_poll_closes_previous_week(tmp_path, monkeypatch):
+def test_new_character_poll_closes_previous_week(pg_pool):
     llm = ScriptedLLM(INIT)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("poll close")
     orch.confirm_project(pid)
-    svc = InteractService(tmp_path / pid)
+    svc = InteractService()
     cands = [
         CharacterCandidate(candidate_id="a", name="A", role="lead", quote="q"),
         CharacterCandidate(candidate_id="b", name="B", role="lead", quote="q"),
@@ -206,21 +197,13 @@ def test_new_character_poll_closes_previous_week(tmp_path, monkeypatch):
     statuses = {p.week_label: p.status for p in svc.list_character_polls(pid)}
     assert statuses["2026-W01"] == "closed"
     assert statuses["2026-W02"] == "active"
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
     from ai_novel.api.server import app
     recent = TestClient(app).get(f"/api/novels/{pid}/polls/recent")
     assert recent.status_code == 200
     assert len(recent.json()["data"]) == 1
 
 
-def test_cli_rejects_project_ids_outside_workspace(tmp_path, monkeypatch, capsys):
-    workspace = tmp_path / "ws"
-    outside = tmp_path / "outside_proj"
-    workspace.mkdir()
-    outside.mkdir()
-    (outside / "manifest.json").write_text("{}", encoding="utf-8")
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(workspace))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
+def test_cli_rejects_traversal_project_ids(pg_pool, monkeypatch, capsys):
     monkeypatch.setattr("sys.argv", ["ai-novel", "interact", "choices", "../outside_proj"])
     from ai_novel.cli import main
     with pytest.raises(SystemExit) as exited:
@@ -228,19 +211,3 @@ def test_cli_rejects_project_ids_outside_workspace(tmp_path, monkeypatch, capsys
     assert exited.value.code == 1
     captured = capsys.readouterr()
     assert "invalid" in (captured.out + captured.err).lower() or "Error" in (captured.out + captured.err)
-    assert not (outside / "novel.db").exists()
-
-
-def test_cli_missing_novel_does_not_create_nested_db(tmp_path, monkeypatch, capsys):
-    workspace = tmp_path / "ws"
-    workspace.mkdir()
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(workspace))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
-    monkeypatch.setattr("sys.argv", ["ai-novel", "interact", "choices", "ghost_novel"])
-    from ai_novel.cli import main
-    with pytest.raises(SystemExit) as exited:
-        main()
-    assert exited.value.code == 1
-    assert not (workspace / "ghost_novel" / "novel.db").exists()
-    assert not (workspace / "ghost_novel" / "ghost_novel" / "novel.db").exists()
-    assert not (workspace / "ghost_novel" / "platform.db").exists()

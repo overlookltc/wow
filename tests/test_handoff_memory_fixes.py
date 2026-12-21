@@ -1,5 +1,4 @@
 """Regression tests for handoff task package A (memory boundary fixes)."""
-import json
 import logging
 from unittest.mock import patch
 
@@ -12,6 +11,7 @@ from ai_novel.memory.seed_manager import SeedManager
 from ai_novel.memory.tension_tracker import TensionTracker
 from ai_novel.memory.vector_store import VectorStore
 from ai_novel.models import SeedOperation
+from tests._pg_helpers import create_project
 
 
 class TestSeedManagerHandoffFixes:
@@ -89,8 +89,9 @@ class TestSeedManagerHandoffFixes:
 
 
 class TestPOVBalanceHandoffFixes:
-    def test_empty_balance_check_has_full_result_shape(self, tmp_path):
-        pr = POVRegistry(tmp_path)
+    def test_empty_balance_check_has_full_result_shape(self, pg_pool):
+        create_project("p_pov")
+        pr = POVRegistry("p_pov")
         result = pr.balance_check()
         assert result["within_limits"] is True
         assert result["hard_constraint_triggered"] is False
@@ -98,10 +99,11 @@ class TestPOVBalanceHandoffFixes:
         assert result["per_char_consecutive"] == 0
         assert result["issues"] == []
 
-    def test_consecutive_non_protag_hard_constraint(self, tmp_path):
-        pr = POVRegistry(tmp_path)
+    def test_consecutive_non_protag_hard_constraint(self, pg_pool):
+        create_project("p_pov")
+        pr = POVRegistry("p_pov")
         pr.assign_chapter("CH_001", "PROTAG")
-        for i in range(2, 10):  # 8 consecutive non-protagonist chapters
+        for i in range(2, 10):
             pr.assign_chapter(f"CH_{i:03d}", "CHAR_A")
         result = pr.balance_check()
         assert result["consecutive_non_protag"] == 8
@@ -109,27 +111,30 @@ class TestPOVBalanceHandoffFixes:
         assert result["hard_constraint_triggered"] is True
         assert result["within_limits"] is False
 
-    def test_active_povs_limit(self, tmp_path):
-        pr = POVRegistry(tmp_path)
+    def test_active_povs_limit(self, pg_pool):
+        create_project("p_pov")
+        pr = POVRegistry("p_pov")
         for i in range(1, 14):
             pr.assign_chapter(f"CH_{i:03d}", f"CHAR_{i}")
         result = pr.balance_check()
         assert result["active_povs"] == 13
         assert any("活跃POV" in issue for issue in result["issues"])
 
-    def test_per_char_max_consecutive(self, tmp_path):
-        pr = POVRegistry(tmp_path)
+    def test_per_char_max_consecutive(self, pg_pool):
+        create_project("p_pov")
+        pr = POVRegistry("p_pov")
         for i in range(1, 6):
             pr.assign_chapter(f"CH_{i:03d}", "PROTAG")
-        for i in range(6, 11):  # 5 trailing CHAR_A chapters, limit is 4
+        for i in range(6, 11):
             pr.assign_chapter(f"CH_{i:03d}", "CHAR_A")
         result = pr.balance_check()
         assert result["per_char_consecutive"] == 5
         assert any("同一非主角POV" in issue for issue in result["issues"])
         assert result["hard_constraint_triggered"] is False
 
-    def test_new_pov_cooldown(self, tmp_path):
-        pr = POVRegistry(tmp_path)
+    def test_new_pov_cooldown(self, pg_pool):
+        create_project("p_pov")
+        pr = POVRegistry("p_pov")
         for i in range(1, 6):
             pr.assign_chapter(f"CH_{i:03d}", "PROTAG")
         pr.assign_chapter("CH_006", "CHAR_A")
@@ -139,24 +144,31 @@ class TestPOVBalanceHandoffFixes:
         assert any("新POV" in issue for issue in result["issues"])
 
 
-def test_archive_summary_aggregates_cumulative_cold_entries(tmp_path):
-    life = DataLifecycle(tmp_path)
+def test_archive_summary_aggregates_cumulative_cold_entries(pg_pool):
+    create_project("p_arch")
+    life = DataLifecycle("p_arch")
     entries = [{"chapter_id": f"CH_{i:03d}", "n": i} for i in range(1, 26)]
     life.archive_if_needed("Character_Graph", "appearance_log", entries)
     entries2 = [{"chapter_id": f"CH_{i:03d}", "n": i} for i in range(1, 31)]
     life.archive_if_needed("Character_Graph", "appearance_log", entries2)
 
-    summary_path = life.archive_dir / "Character_Graph_appearance_log_summary.json"
-    summary = json.loads(summary_path.read_text(encoding="utf-8"))
+    with pg_pool.connection() as conn:
+        row = conn.execute(
+            "SELECT summary FROM l2_archives WHERE project_id = %s AND module_name = %s AND array_field = %s",
+            ("p_arch", "Character_Graph", "appearance_log"),
+        ).fetchone()
+    assert row is not None
+    summary = row["summary"]
     assert summary["count"] == 10
     assert summary["first_entry"] == "CH_001"
     assert summary["last_entry"] == "CH_010"
 
 
-def test_vector_store_add_empty_and_search_dimension_mismatch(tmp_path):
-    store = VectorStore(tmp_path)
+def test_vector_store_add_empty_and_search_dimension_mismatch(pg_pool):
+    create_project("p_vec")
+    store = VectorStore("p_vec")
     assert store.add([]) == []
-    assert not (tmp_path / "vectors.faiss").exists()
+    assert store.count() == 0
 
     store.add(["hello"])
     wrong = np.ones((1, 3), dtype=np.float32)

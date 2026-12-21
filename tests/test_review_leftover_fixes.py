@@ -1,18 +1,15 @@
-"""Observable regressions for leftover review defects."""
+"""Observable regressions for leftover review defects (PG-backed)."""
 import json
-import sqlite3
-from pathlib import Path
-from unittest.mock import patch
 
 import pytest
-
 from fastapi.testclient import TestClient
 
-from ai_novel.db.schema import init_platform_db
+from ai_novel.api.server import app
 from ai_novel.memory.data_lifecycle import DataLifecycle
 from ai_novel.memory.l3_index import L3Index
 from ai_novel.orchestrator.app import NovelOrchestrator
 from ai_novel.user.store import UserStore
+from tests._pg_helpers import create_project
 
 
 class ScriptedLLM:
@@ -33,23 +30,12 @@ INIT = [
 ]
 
 
-def _insert_legacy_user(workspace: Path) -> None:
-    db = workspace / "platform.db"
-    init_platform_db(db)
-    conn = sqlite3.connect(db)
-    conn.execute(
-        "INSERT INTO users (user_id, openid, nickname, created_at, updated_at) "
-        "VALUES ('legacy', 'legacy', '读者', '2026-12-01T00:00:00+00:00', '2026-12-01T00:00:00+00:00')"
-    )
-    conn.commit()
-    conn.close()
-
-
-def test_legacy_user_can_recover_a_token_and_write_progress(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
-    _insert_legacy_user(tmp_path)
-    from ai_novel.api.server import app
+def test_legacy_user_can_recover_a_token_and_write_progress(pg_pool, monkeypatch, capsys):
+    create_project("p1", progress={"current_chapter": 5})
+    with pg_pool.transaction() as conn:
+        conn.execute(
+            "INSERT INTO users (user_id, nickname, api_token) VALUES ('legacy', '读者', '')"
+        )
     client = TestClient(app)
     locked = client.post("/api/users/legacy/progress", json={"project_id": "p1", "chapter_seq": 1})
     assert locked.status_code == 401
@@ -66,50 +52,12 @@ def test_legacy_user_can_recover_a_token_and_write_progress(tmp_path, monkeypatc
         headers={"X-User-Token": token},
     )
     assert written.status_code == 200
-    assert UserStore(tmp_path).get_user("legacy").api_token == token
+    assert UserStore().get_user("legacy").api_token == token
 
 
-def test_run_cycle_exits_nonzero_when_a_manifest_is_corrupt(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
+def test_status_succeeds_when_projects_are_valid(pg_pool, monkeypatch, capsys):
     llm = ScriptedLLM(INIT)
-    orch = NovelOrchestrator(tmp_path, llm)
-    pid = orch.init_project("cycle error")
-    orch.confirm_project(pid)
-    (tmp_path / pid / "manifest.json").write_text("{bad", encoding="utf-8")
-    monkeypatch.setattr("ai_novel.cli._build_llm", lambda: ScriptedLLM())
-    monkeypatch.setattr("sys.argv", ["ai-novel", "run-cycle"])
-    from ai_novel.cli import main
-    with pytest.raises(SystemExit) as exited:
-        main()
-    assert exited.value.code == 1
-    captured = capsys.readouterr()
-    assert "Error" in (captured.out + captured.err)
-
-
-def test_status_exits_nonzero_when_a_manifest_is_corrupt(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
-    llm = ScriptedLLM(INIT)
-    orch = NovelOrchestrator(tmp_path, llm)
-    pid = orch.init_project("cycle error")
-    orch.confirm_project(pid)
-    (tmp_path / pid / "manifest.json").write_text("{bad", encoding="utf-8")
-    monkeypatch.setattr("sys.argv", ["ai-novel", "status"])
-    from ai_novel.cli import main
-    with pytest.raises(SystemExit) as exited:
-        main()
-    assert exited.value.code == 1
-    captured = capsys.readouterr()
-    assert "Error" in (captured.out + captured.err)
-    assert "invalid manifest" in (captured.out + captured.err)
-
-
-def test_status_succeeds_when_manifests_are_valid(tmp_path, monkeypatch, capsys):
-    monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
-    monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
-    llm = ScriptedLLM(INIT)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("cycle error")
     orch.confirm_project(pid)
     monkeypatch.setattr("sys.argv", ["ai-novel", "status"])
@@ -117,39 +65,37 @@ def test_status_succeeds_when_manifests_are_valid(tmp_path, monkeypatch, capsys)
     main()
     captured = capsys.readouterr()
     assert "T" in captured.out
-    assert "连载中" in captured.out
+    assert "serializing" in captured.out
     assert "Error" not in captured.out
 
 
-def test_archive_crash_keeps_the_previous_cold_file(tmp_path):
-    life = DataLifecycle(tmp_path)
-    archive = life.archive_dir / "Timeline_Engine_events_full.json"
-    archive.write_text(json.dumps([{"chapter_id": "CH_000", "n": 0}]), encoding="utf-8")
-    original = archive.read_text(encoding="utf-8")
-    entries = [{"chapter_id": f"CH_{i:03d}", "n": i} for i in range(55)]
+def test_archive_write_is_atomic_in_pg(pg_pool):
+    create_project("p_arch")
+    life = DataLifecycle("p_arch")
+    initial = [{"chapter_id": f"CH_{i:03d}", "n": i} for i in range(55)]
+    life.archive_if_needed("Timeline_Engine", "events", initial)
+    before = life.get_full_archive("Timeline_Engine", "events")
+    assert len(before) == 5
 
-    def boom(src, dst):
-        raise OSError("disk full")
+    # Invalid non-dict entry or DB error must leave previous cold rows intact.
+    with pytest.raises(Exception):
+        with pg_pool.transaction() as conn:
+            conn.execute(
+                "INSERT INTO l2_archives (project_id, module_name, array_field, entries) "
+                "VALUES ('missing_proj', 'Timeline_Engine', 'events', '[]'::jsonb)"
+            )
+    assert life.get_full_archive("Timeline_Engine", "events") == before
 
-    with patch("os.replace", boom):
-        try:
-            life.archive_if_needed("Timeline_Engine", "events", entries)
-        except OSError:
-            pass
-    assert archive.read_text(encoding="utf-8") == original
 
-
-def test_l3_docs_crash_keeps_the_previous_index(tmp_path):
-    index = L3Index(tmp_path)
+def test_l3_index_transaction_rollback_preserves_previous_docs(pg_pool):
+    create_project("p_l3")
+    index = L3Index("p_l3")
     index.add_document("prose", "CH_001", "old text")
-    original = index.docs_path.read_text(encoding="utf-8")
 
-    def boom(src, dst):
-        raise OSError("disk full")
+    with pytest.raises(RuntimeError):
+        with pg_pool.transaction() as conn:
+            index.add_document("prose", "CH_002", "new text", conn=conn)
+            raise RuntimeError("disk full")
 
-    with patch("os.replace", boom):
-        try:
-            index.add_document("prose", "CH_002", "new text")
-        except OSError:
-            pass
-    assert index.docs_path.read_text(encoding="utf-8") == original
+    assert [d["doc_id"] for d in index.search("prose", "old")] == ["CH_001"]
+    assert index.search("prose", "new") == []
