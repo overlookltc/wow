@@ -22,9 +22,21 @@ class InteractService:
         except ValueError:
             raise ValueError(message) from None
 
+    @staticmethod
+    def _validate_poll_id(poll_id: str, message: str) -> None:
+        try:
+            validate_path_segment(poll_id, field_name="poll_id")
+        except ValueError:
+            raise ValueError(message) from None
+
     def _choice_lock(self, choice_id: str) -> FileLock:
         workspace = Path(getattr(self.store, "_workspace", self.store.root))
         return FileLock(str(workspace / f".choice_{choice_id}.lock"))
+
+    def _poll_lock(self, project_id: str) -> FileLock:
+        validate_path_segment(project_id, field_name="project_id")
+        workspace = Path(getattr(self.store, "_workspace", self.store.root))
+        return FileLock(str(workspace / f".poll_{project_id}.lock"))
 
     def create_plot_choice(
         self,
@@ -77,7 +89,8 @@ class InteractService:
             self._require_plot_option(choice, option_id)
             existing = self.store.get_user_vote(user_id, choice_id)
             if existing and existing.option_id == option_id:
-                return choice
+                self.store.recompute_counts("plot_choice", choice_id)
+                return self.store.get_plot_choice(choice_id)
             # The vote record (one per user per choice, upserted) is the source of truth;
             # counts are recomputed from the records rather than incremented in place.
             self.store.record_vote(VoteRecord(
@@ -105,6 +118,10 @@ class InteractService:
                 raise ValueError("Plot choice not found")
             if choice.status != "active":
                 return choice
+            self.store.recompute_counts("plot_choice", choice_id)
+            choice = self.store.get_plot_choice(choice_id)
+            if choice is None:
+                raise ValueError("Plot choice not found")
             if winner_option_id is not None:
                 self._require_plot_option(choice, winner_option_id)
                 winner = winner_option_id
@@ -135,12 +152,10 @@ class InteractService:
             description="",
             candidates=candidates,
         )
-        for existing in self.store.list_character_polls(project_id):
-            if existing.status == "active" and existing.poll_id != poll.poll_id:
-                existing.status = "closed"
-                existing.closed_at = datetime.now(timezone.utc)
-                self.store.save_character_poll(existing)
-        self.store.save_character_poll(poll)
+        validate_path_segment(project_id, field_name="project_id")
+        with self._poll_lock(project_id):
+            self.store.close_active_character_polls(project_id, datetime.now(timezone.utc))
+            self.store.save_character_poll(poll)
         return poll
 
     def get_character_poll(self, poll_id: str) -> CharacterPoll | None:
@@ -154,22 +169,28 @@ class InteractService:
             raise ValueError("Character poll candidate not found")
 
     def vote_character_poll(self, user_id: str, poll_id: str, candidate_id: str) -> CharacterPoll:
+        self._validate_poll_id(poll_id, "Character poll not found or not active")
         poll = self.store.get_character_poll(poll_id)
-        if poll is None or poll.status != "active":
+        if poll is None:
             raise ValueError("Character poll not found or not active")
-        self._require_poll_candidate(poll, candidate_id)
-        existing = self.store.get_user_vote(user_id, poll_id)
-        if existing and existing.candidate_id == candidate_id:
-            return poll
-        self.store.record_vote(VoteRecord(
-            vote_id=f"v_{uuid.uuid4().hex[:8]}",
-            user_id=user_id,
-            poll_type="character_poll",
-            poll_id=poll_id,
-            candidate_id=candidate_id,
-        ))
-        self.store.recompute_counts("character_poll", poll_id)
-        return self.store.get_character_poll(poll_id)
+        with self._poll_lock(poll.project_id):
+            poll = self.store.get_character_poll(poll_id)
+            if poll is None or poll.status != "active":
+                raise ValueError("Character poll not found or not active")
+            self._require_poll_candidate(poll, candidate_id)
+            existing = self.store.get_user_vote(user_id, poll_id)
+            if existing and existing.candidate_id == candidate_id:
+                self.store.recompute_counts("character_poll", poll_id)
+                return self.store.get_character_poll(poll_id)
+            self.store.record_vote(VoteRecord(
+                vote_id=f"v_{uuid.uuid4().hex[:8]}",
+                user_id=user_id,
+                poll_type="character_poll",
+                poll_id=poll_id,
+                candidate_id=candidate_id,
+            ))
+            self.store.recompute_counts("character_poll", poll_id)
+            return self.store.get_character_poll(poll_id)
 
     def get_heat_ranking(self, project_id: str) -> list[dict[str, Any]]:
         all_votes: dict[str, int] = {}

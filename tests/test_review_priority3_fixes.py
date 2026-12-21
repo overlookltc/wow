@@ -75,6 +75,7 @@ def test_api_corrupt_manifest_ch000_zero_vote_poll_and_battle_ranking(tmp_path, 
     proj_a_dir = tmp_path / "proj_a"
     (proj_a_dir / "chapters").mkdir(parents=True)
     (proj_a_dir / "chapters" / "CH_000.md").write_text("---\ntitle: 序章\n---\nprologue", encoding="utf-8")
+    (proj_a_dir / "chapters" / "CH_001.md").write_text("---\ntitle: 第一章\n---\nchapter one", encoding="utf-8")
     (proj_a_dir / "manifest.json").write_text(
         ProjectManifest(
             project_id="proj_a",
@@ -99,7 +100,7 @@ def test_api_corrupt_manifest_ch000_zero_vote_poll_and_battle_ranking(tmp_path, 
     assert closed_poll.poll_id
 
     listed_ch = client.get("/api/novels/proj_a/chapters").json()["data"]["chapters"]
-    assert listed_ch[0]["seq"] == 0
+    assert [c["seq"] for c in listed_ch] == [1]
 
     # Heat ranking and recent polls use manifest.project_id matching dir
     match_dir = tmp_path / "proj_match"

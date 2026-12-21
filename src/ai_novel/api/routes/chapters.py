@@ -54,8 +54,10 @@ def _valid_chapter_paths(project_dir: Path, current_chapter: int) -> list[tuple[
         return []
     chapters: list[tuple[int, Path]] = []
     for path in entries:
+        if path.suffix != ".md":
+            continue
         seq = _seq_from_stem(path.stem)
-        if seq is None or seq > current_chapter:
+        if seq is None or seq < 1 or seq > current_chapter:
             continue
         try:
             if path.is_symlink() or not path.is_file():

@@ -66,8 +66,8 @@ class InteractStore:
     # PlotChoice CRUD
     def save_plot_choice(self, choice: PlotChoice) -> None:
         repo = self._repo(choice.project_id)
-        index.register_choice(choice.choice_id, choice.project_id, workspace=self._workspace)
         repo.save_plot_choice(choice)
+        index.register_choice(choice.choice_id, choice.project_id, workspace=self._workspace)
 
     def get_plot_choice(self, choice_id: str) -> PlotChoice | None:
         project_id = index.get_choice_project(choice_id, workspace=self._workspace)
@@ -83,8 +83,11 @@ class InteractStore:
     # CharacterPoll CRUD
     def save_character_poll(self, poll: CharacterPoll) -> None:
         repo = self._repo(poll.project_id)
-        index.register_poll(poll.poll_id, poll.project_id, workspace=self._workspace)
         repo.save_character_poll(poll)
+        index.register_poll(poll.poll_id, poll.project_id, workspace=self._workspace)
+
+    def close_active_character_polls(self, project_id: str, closed_at) -> None:
+        self._repo(project_id).close_active_character_polls(project_id, closed_at)
 
     def get_character_poll(self, poll_id: str) -> CharacterPoll | None:
         project_id = index.get_poll_project(poll_id, workspace=self._workspace)
@@ -103,12 +106,18 @@ class InteractStore:
             project_id = index.get_choice_project(vote.poll_id, workspace=self._workspace)
             if not project_id:
                 raise ValueError(f"Plot choice {vote.poll_id} is not registered; cannot record vote")
-            self._repo(project_id).record_plot_vote(vote.user_id, vote.poll_id, vote.option_id or "", project_id)
+            repo = self._repo(project_id)
+            if repo.get_plot_choice(vote.poll_id) is None:
+                raise ValueError(f"Plot choice {vote.poll_id} not found; cannot record vote")
+            repo.record_plot_vote(vote.user_id, vote.poll_id, vote.option_id or "", project_id)
         else:
             project_id = index.get_poll_project(vote.poll_id, workspace=self._workspace)
             if not project_id:
                 raise ValueError(f"Character poll {vote.poll_id} is not registered; cannot record vote")
-            self._repo(project_id).record_character_vote(vote.user_id, vote.poll_id, vote.candidate_id or "", project_id)
+            repo = self._repo(project_id)
+            if repo.get_character_poll(vote.poll_id) is None:
+                raise ValueError(f"Character poll {vote.poll_id} not found; cannot record vote")
+            repo.record_character_vote(vote.user_id, vote.poll_id, vote.candidate_id or "", project_id)
 
     def recompute_counts(self, poll_type: str, poll_id: str) -> None:
         """Refresh cached vote counts from the vote records (source of truth)."""

@@ -536,9 +536,10 @@ class NovelOrchestrator:
         manifest = self._load_manifest(project_dir)
         current = int(manifest.progress.get("current_chapter", 0) or 0)
         repo = QueueRepository(project_dir / "novel.db")
+        now = datetime.now(timezone.utc)
         if repo.get(project_id) is None:
-            repo.upsert(project_id, datetime.now(timezone.utc))
-        local = wall_clock(datetime.now(timezone.utc), self._scheduler.config.timezone)
+            repo.upsert(project_id, now)
+        local = wall_clock(now, self._scheduler.config.timezone)
         freq = manifest.schedule.get("frequency_hours", 24)
         window = manifest.schedule.get("preferred_time_window")
         try:
@@ -549,7 +550,7 @@ class NovelOrchestrator:
                 window, project_id,
             )
             next_at = as_utc(compute_next_scheduled(local, freq, None))
-        repo.record_run(project_id, current, next_at, day=self._scheduler.local_day())
+        repo.record_run(project_id, current, next_at, day=local.date().isoformat())
         manifest.schedule["next_scheduled_at"] = next_at.isoformat()
         self._write_manifest(project_dir, manifest)
 

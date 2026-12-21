@@ -2,16 +2,29 @@ from __future__ import annotations
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from ai_novel.db.connection import DBManager
+from ai_novel.orchestrator.scheduler_config import DEFAULT_TIMEZONE, SchedulerConfig
 
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
-def _today_str() -> str:
-    return datetime.now(timezone.utc).strftime("%Y-%m-%d")
+def _utc_iso(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    else:
+        value = value.astimezone(timezone.utc)
+    return value.isoformat()
+
+
+def _parse_iso_utc(value: str) -> datetime:
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
 
 
 class QueueRepository:
@@ -27,6 +40,21 @@ class QueueRepository:
         from ai_novel.db.schema import init_project_db
         init_project_db(self.db_path)
 
+    def _local_today(self) -> str:
+        workspace = self.db_path.resolve().parent.parent
+        try:
+            if hasattr(SchedulerConfig, "load"):
+                tz_name = SchedulerConfig.load(workspace).timezone
+            else:
+                tz_name = SchedulerConfig(workspace).timezone
+        except Exception:
+            tz_name = DEFAULT_TIMEZONE
+        try:
+            tz = ZoneInfo(tz_name)
+        except Exception:
+            tz = ZoneInfo(DEFAULT_TIMEZONE)
+        return datetime.now(timezone.utc).astimezone(tz).date().isoformat()
+
     # ── core scheduling ops ──────────────────────────────────────────
 
     def upsert(self, project_id: str, scheduled_at: datetime) -> None:
@@ -39,7 +67,7 @@ class QueueRepository:
                     scheduled_at=excluded.scheduled_at,
                     updated_at=excluded.updated_at
                 """,
-                (project_id, scheduled_at.isoformat(), _now_iso()),
+                (project_id, _utc_iso(scheduled_at), _now_iso()),
             )
 
     def add(self, session_id: str, scheduled_at: datetime) -> None:
@@ -62,16 +90,21 @@ class QueueRepository:
         """Find a pending project whose scheduled_at <= now, mark it running."""
         with DBManager.transaction(self.db_path) as conn:
             now = datetime.now(timezone.utc)
-            row = conn.execute(
-                """
-                SELECT project_id, scheduled_at FROM publishing_queue
-                WHERE status = 'pending' AND scheduled_at <= ?
-                ORDER BY scheduled_at ASC LIMIT 1
-                """,
-                (now.isoformat(),),
-            ).fetchone()
-            if not row:
+            rows = conn.execute(
+                "SELECT project_id, scheduled_at FROM publishing_queue WHERE status = 'pending'"
+            ).fetchall()
+            ready: list[tuple[datetime, Any]] = []
+            for row in rows:
+                try:
+                    when = _parse_iso_utc(row["scheduled_at"])
+                except (TypeError, ValueError):
+                    continue
+                if when <= now:
+                    ready.append((when, row))
+            if not ready:
                 return None
+            ready.sort(key=lambda item: item[0])
+            row = ready[0][1]
             conn.execute(
                 "UPDATE publishing_queue SET status = 'running', updated_at = ? WHERE project_id = ?",
                 (_now_iso(), row["project_id"]),
@@ -133,8 +166,9 @@ class QueueRepository:
         ``day`` is the scheduler timezone's calendar date. The queue must not
         invent a UTC date for the daily cap.
         """
+        next_iso = _utc_iso(next_scheduled_at)
         with DBManager.transaction(self.db_path) as conn:
-            today = day or _today_str()
+            today = day or self._local_today()
             # reset daily counter if day changed
             current = conn.execute(
                 "SELECT chapters_today, today_date FROM publishing_queue WHERE project_id = ?",
@@ -146,7 +180,7 @@ class QueueRepository:
                     INSERT INTO publishing_queue (project_id, scheduled_at, status, updated_at)
                     VALUES (?, ?, 'pending', ?)
                     """,
-                    (project_id, next_scheduled_at.isoformat(), _now_iso()),
+                    (project_id, next_iso, _now_iso()),
                 )
                 current = {"chapters_today": 0, "today_date": None}
             cnt = (current["chapters_today"] or 0) if current else 0
@@ -165,7 +199,7 @@ class QueueRepository:
                        updated_at = ?
                    WHERE project_id = ?""",
                 (
-                    next_scheduled_at.isoformat(),
+                    next_iso,
                     _now_iso(),
                     chapter_seq,
                     cnt,
@@ -178,8 +212,8 @@ class QueueRepository:
     def get_chapters_today(self, project_id: str, day: str | None = None) -> int:
         """Return the chapter count for ``day`` (auto-reset when the date differs).
 
-        ``day`` is the scheduler timezone's calendar date. Omit it only when the
-        caller has no timezone and must fall back to UTC.
+        ``day`` is the scheduler timezone's calendar date. When omitted, derive
+        it from the scheduler config so it matches ``TimeSlottedScheduler.local_day``.
         """
         with DBManager.transaction(self.db_path) as conn:
             row = conn.execute(
@@ -188,7 +222,7 @@ class QueueRepository:
             ).fetchone()
             if not row:
                 return 0
-            today = day or _today_str()
+            today = day or self._local_today()
             if row["today_date"] != today:
                 return 0
             return row["chapters_today"] or 0

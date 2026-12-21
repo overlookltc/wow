@@ -11,6 +11,21 @@ def _now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+def _to_utc_iso(value: datetime) -> str:
+    if value.tzinfo is None:
+        value = value.replace(tzinfo=timezone.utc)
+    else:
+        value = value.astimezone(timezone.utc)
+    return value.isoformat()
+
+
+def _parse_utc(value: str) -> datetime:
+    dt = datetime.fromisoformat(value)
+    if dt.tzinfo is None:
+        return dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(timezone.utc)
+
+
 class InteractRepository:
     def __init__(self, db_path: Path | str, platform_db_path: Path | str | None = None):
         self.db_path = Path(db_path)
@@ -26,8 +41,7 @@ class InteractRepository:
                 raise ValueError(f"database directory does not exist: {self.platform_db_path.parent}")
         from ai_novel.db.schema import init_project_db, init_platform_db
         init_project_db(self.db_path)
-        if self.platform_db_path != self.db_path:
-            init_platform_db(self.platform_db_path)
+        init_platform_db(self.platform_db_path)
 
     # ---- plot choices ----
 
@@ -39,8 +53,8 @@ class InteractRepository:
             [opt.model_dump(mode="json") for opt in choice.options],
             ensure_ascii=False,
         )
-        deadline_iso = choice.deadline.isoformat() if choice.deadline else _now_iso()
-        created_iso = choice.created_at.isoformat() if choice.created_at else _now_iso()
+        deadline_iso = _to_utc_iso(choice.deadline) if choice.deadline else _now_iso()
+        created_iso = _to_utc_iso(choice.created_at) if choice.created_at else _now_iso()
         winner = getattr(choice, "winner_option_id", None)
 
         with DBManager.transaction(self.db_path) as conn:
@@ -95,11 +109,11 @@ class InteractRepository:
             question=row["question"],
             description=row["description"] or "",
             status=row["status"],
-            deadline=datetime.fromisoformat(row["deadline"]),
+            deadline=_parse_utc(row["deadline"]),
             total_votes=row["total_votes"],
             winner_option_id=row["winner_option_id"],
             options=options,
-            created_at=datetime.fromisoformat(row["created_at"]),
+            created_at=_parse_utc(row["created_at"]),
         )
 
     def list_plot_choices(self, project_id: str) -> list:
@@ -120,11 +134,11 @@ class InteractRepository:
                 question=row["question"],
                 description=row["description"] or "",
                 status=row["status"],
-                deadline=datetime.fromisoformat(row["deadline"]),
+                deadline=_parse_utc(row["deadline"]),
                 total_votes=row["total_votes"],
                 winner_option_id=row["winner_option_id"],
                 options=options,
-                created_at=datetime.fromisoformat(row["created_at"]),
+                created_at=_parse_utc(row["created_at"]),
             ))
         return result
 
@@ -139,8 +153,8 @@ class InteractRepository:
             ensure_ascii=False,
         )
         _closed = getattr(poll, "closed_at", None)
-        closed_at_iso = _closed.isoformat() if _closed else None
-        created_iso = poll.created_at.isoformat() if poll.created_at else _now_iso()
+        closed_at_iso = _to_utc_iso(_closed) if _closed else None
+        created_iso = _to_utc_iso(poll.created_at) if poll.created_at else _now_iso()
 
         with DBManager.transaction(self.db_path) as conn:
             conn.execute(
@@ -172,6 +186,16 @@ class InteractRepository:
                 ),
             )
 
+    def close_active_character_polls(self, project_id: str, closed_at: datetime) -> None:
+        """Close all active polls for a project without overwriting their counts."""
+        closed_iso = _to_utc_iso(closed_at)
+        with DBManager.transaction(self.db_path) as conn:
+            conn.execute(
+                "UPDATE character_polls SET status = 'closed', closed_at = ? "
+                "WHERE project_id = ? AND status = 'active'",
+                (closed_iso, project_id),
+            )
+
     def get_character_poll(self, poll_id: str):
         from ai_novel.interact.models import CharacterPoll, CharacterCandidate
         conn = DBManager.get(self.db_path)
@@ -182,7 +206,7 @@ class InteractRepository:
         if not row:
             return None
         candidates = [CharacterCandidate.model_validate(c) for c in json.loads(row["candidates_json"])]
-        closed_at = datetime.fromisoformat(row["closed_at"]) if row["closed_at"] else None
+        closed_at = _parse_utc(row["closed_at"]) if row["closed_at"] else None
         return CharacterPoll(
             poll_id=row["poll_id"],
             project_id=row["project_id"],
@@ -192,7 +216,7 @@ class InteractRepository:
             status=row["status"],
             total_votes=row["total_votes"],
             candidates=candidates,
-            created_at=datetime.fromisoformat(row["created_at"]),
+            created_at=_parse_utc(row["created_at"]),
             closed_at=closed_at,
         )
 
@@ -206,7 +230,7 @@ class InteractRepository:
         result = []
         for row in rows:
             candidates = [CharacterCandidate.model_validate(c) for c in json.loads(row["candidates_json"])]
-            closed_at = datetime.fromisoformat(row["closed_at"]) if row["closed_at"] else None
+            closed_at = _parse_utc(row["closed_at"]) if row["closed_at"] else None
             result.append(CharacterPoll(
                 poll_id=row["poll_id"],
                 project_id=row["project_id"],
@@ -216,7 +240,7 @@ class InteractRepository:
                 status=row["status"],
                 total_votes=row["total_votes"],
                 candidates=candidates,
-                created_at=datetime.fromisoformat(row["created_at"]),
+                created_at=_parse_utc(row["created_at"]),
                 closed_at=closed_at,
             ))
         return result
@@ -307,7 +331,7 @@ class InteractRepository:
             poll_id=row["choice_id"],
             option_id=row["option_id"],
             candidate_id=None,
-            created_at=datetime.fromisoformat(row["voted_at"]),
+            created_at=_parse_utc(row["voted_at"]),
         )
 
     def get_character_vote(self, user_id: str, poll_id: str):
@@ -326,7 +350,7 @@ class InteractRepository:
             poll_id=row["poll_id"],
             option_id=None,
             candidate_id=row["candidate_id"],
-            created_at=datetime.fromisoformat(row["voted_at"]),
+            created_at=_parse_utc(row["voted_at"]),
         )
 
     def list_plot_votes(self, choice_id: str) -> list:
@@ -344,7 +368,7 @@ class InteractRepository:
                 poll_id=r["choice_id"],
                 option_id=r["option_id"],
                 candidate_id=None,
-                created_at=datetime.fromisoformat(r["voted_at"]),
+                created_at=_parse_utc(r["voted_at"]),
             )
             for r in rows
         ]
@@ -364,7 +388,7 @@ class InteractRepository:
                 poll_id=r["poll_id"],
                 option_id=None,
                 candidate_id=r["candidate_id"],
-                created_at=datetime.fromisoformat(r["voted_at"]),
+                created_at=_parse_utc(r["voted_at"]),
             )
             for r in rows
         ]
