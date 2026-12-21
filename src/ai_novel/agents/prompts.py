@@ -306,7 +306,7 @@ Define the protagonist and the core supporting characters. Use `supporting_count
 - `volume_position`: where the chapter falls in its volume.
 - `lies` (if any): lies to `tell`, `clue` details to show, lies to `expose`, and `standing` lies nobody has caught.
 - `World_Codex`, `Genre_Engine`, `Psycho_Matrix`, `Story_Graph`, `Thematic_Anchor`: the book's established facts.
-- Recent history: earlier chapters, beats, and events.
+- Recent history: summaries of earlier chapters. `recent_facts` (if any): exact facts the last chapters were built on.
 - `revise_notes` (if any): constraints and reviewer feedback. Fix every point.
 - `previous_beat_sheet` (if any): your last version. Keep what was not criticized and change what was.
 
@@ -321,7 +321,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 ## Rules
 - **Cause and effect**: each beat happens because of an earlier beat or an established fact, not because the plot needs it.
 - **Revelations**: at most two major ones per chapter. Nothing in `n4_decision.held_back` may be proved, explained, or settled here, even if the chosen path asks for it. Plant a hint that leaves the question open.
-- **Exact facts**: the novelist does not see the `Story_Graph` and must not guess. List in `exact_facts` every name, date, number, place, and physical clue the chapter states or shows, copied from the established facts, including who is in the scene, their ages, and today's date in the story. Work out the spans of time the chapter mentions, such as how many years since someone left or how many weeks until a deadline, and list the results. If the facts are silent or disagree, decide here and state the decision.
+- **Exact facts**: the novelist does not see the `Story_Graph` and must not guess. List in `exact_facts` every name, date, number, place, and physical clue the chapter states or shows, copied from the established facts and `recent_facts`, including who is in the scene, their ages, and today's date in the story. Work out the spans of time the chapter mentions, such as how many years since someone left or how many weeks until a deadline, and list the results. If the facts are silent or disagree, decide here and state the decision.
 - **Lies**: give every `tell`, `clue`, and `expose` item its own beat. The novelist reads this whole sheet and must not learn a hidden truth from it. Describe a `tell` as what the character says and a `clue` as what is seen or heard, without calling them a lie or a clue, linking them, or hinting at the truth anywhere on the sheet. In `exact_facts`, write such a statement as "<name> says ...". Only an `expose` beat states the truth, reached through details in its `clues_seen`.
 - **No unearned tools**: characters may only use knowledge, items, and allies already established. List them in `character_assets_used`.
 - **Respect the world**: obey travel times and the limits and costs of the core mechanism.
@@ -608,7 +608,7 @@ If nothing is wrong, return no edits.
 - `beat_sheet`: what the chapter was meant to do.
 - `lies` (if any): planned lies, with the truth behind them. The novelist has not been told a truth that is still hidden.
 - `World_Codex`, `Psycho_Matrix`, `Character_Graph`, `Story_Graph`, `Thematic_Anchor`, `POV_Registry`, `Timeline_Engine`: the book's facts.
-- `recent_prose`: the closing passage of the previous chapter.
+- `recent_prose`: the closing passage of the previous chapter. `recent_facts` (if any): exact facts the last chapters were built on.
 
 ## Read as Three People
 1. **The continuity checker** notices broken rules, impossible travel, forgotten objects, and people acting out of character.
@@ -616,7 +616,7 @@ If nothing is wrong, return no edits.
 3. **The skimmer** reads on a phone and stops when nothing is changing.
 
 ## Check
-- **Continuity**: does it follow from `recent_prose` and the established facts, including travel times and the limits and costs of the core mechanism?
+- **Continuity**: does it follow from `recent_prose`, `recent_facts`, and the established facts, including travel times and the limits and costs of the core mechanism?
 - **Character**: does anyone act against their profile without pressure that explains it? If so, fill `ooc_alert`.
 - **World**: is any world rule broken? If so, fill `world_violation_alert`.
 - **Point of view**: does the chapter stay with the intended character and show only what they can know?
@@ -649,7 +649,7 @@ Dimensions: `logic_consistency` (facts and causes hold), `plot_progression` (som
 - `Revise`: it falls short, and changing the text or some of the events can fix it. An alert always means at least `Revise`.
 - `Reject`: the chapter has to be thought out again from the start.
 
-`revision_notes` must say what to change and where, quoting the text. Put the most important first. "Improve pacing" helps nobody.
+`revision_notes` must say what to change and where, quoting the text. Put the most important first. "Improve pacing" helps nobody. The novelist reads these notes and does not know what is held back, so name the line to cut or soften, never the secret behind it.
 
 `revision_scope` is required unless the verdict is Pass. Choose `prose` when edits to the text can fix every point, such as a wrong name or date, a muddled action, repetition, or an unclear clue. Choose `plan` when the events themselves must change, such as a reveal that comes too early, a missing cause or motive, or a scene that does nothing.
 

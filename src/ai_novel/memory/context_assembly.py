@@ -113,10 +113,13 @@ def _format_genre_engine(payload: dict[str, Any]) -> str:
     return " | ".join(parts) if parts else str(payload)
 
 
-def _format_l2_slice(name: str, payload: dict[str, Any]) -> str:
+def _format_l2_slice(name: str, payload: dict[str, Any], agent_id: str = "") -> str:
     if name == "World_Codex":
         return f"    <{name}>{_format_world_codex(payload)}</{name}>"
     elif name == "Genre_Engine":
+        if agent_id == "editor":
+            # The author's idea may give away the twist, which the novelist must not know early.
+            payload = {key: value for key, value in payload.items() if key != "direction"}
         return f"    <{name}>{_format_genre_engine(payload)}</{name}>"
     else:
         return f"    <{name}>{payload}</{name}>"
@@ -157,7 +160,7 @@ def assemble_context(
         slices = ws.get("l2_slices", {})
         l2_parts = []
         for name, payload in slices.items():
-            l2_parts.append(_format_l2_slice(name, payload))
+            l2_parts.append(_format_l2_slice(name, payload, agent_id))
         l2_sections = "\n".join(l2_parts)
 
         injections = ws.get("l3_injections", [])
@@ -225,7 +228,7 @@ def _legacy_l2(agent_id: str, l2_store: L2Store) -> str:
     parts = []
     for mod in modules:
         payload = l2_store.read_payload(mod)
-        parts.append(_format_l2_slice(mod, payload))
+        parts.append(_format_l2_slice(mod, payload, agent_id))
     return "\n".join(parts)
 
 

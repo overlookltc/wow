@@ -21,6 +21,7 @@ LLMType = Callable[[str], str]
 VALID_VERDICTS = ("Pass", "Revise", "Reject")
 # Readers decide in these chapters whether to stay, so the premise must show here.
 OPENING_CHAPTERS = 3
+FACT_CHAPTERS = 5
 
 
 def _normalize_verdict(value: Any) -> str | None:
@@ -158,6 +159,18 @@ def _lies(l2_store: L2Store, chapter_seq: int, *, writer: bool = False) -> dict[
     return {"lies": lies_for_writers(planned) if writer else planned}
 
 
+def _recent_facts(l1_buffer: Any) -> dict[str, Any]:
+    """Facts the last chapters fixed. Summaries leave most of them out, and later chapters must agree."""
+    entries = l1_buffer.get_recent_beat_sheets(limit=FACT_CHAPTERS) if l1_buffer is not None else []
+    facts = []
+    for entry in entries if isinstance(entries, list) else []:
+        beats = entry.get("beat_sheet") if isinstance(entry, dict) else None
+        exact = beats.get("exact_facts") if isinstance(beats, dict) else None
+        if isinstance(exact, list) and exact:
+            facts.append({"chapter_id": entry.get("chapter_id"), "exact_facts": exact})
+    return {"recent_facts": facts} if facts else {}
+
+
 def _held_back(state: ChapterState) -> list[Any]:
     """Turns N4 says belong to later chapters."""
     decision = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
@@ -280,6 +293,7 @@ def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
             "chapter_seq": state.chapter_seq,
             "volume_position": _volume_position(l2_store, state.chapter_seq),
             **_lies(l2_store, state.chapter_seq),
+            **_recent_facts(l1_buffer),
             "revise_notes": state.revise_notes,
         }
         if state.n5_beat_sheet is not None and "N5" not in state.fallbacks:
@@ -513,6 +527,7 @@ def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
                 **_book_hook(l2_store, state.chapter_seq),
                 "held_back": _held_back(state),
                 **_lies(l2_store, state.chapter_seq),
+                **_recent_facts(l1_buffer),
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             },
             system_instruction=get_prompt("beta-reader"),

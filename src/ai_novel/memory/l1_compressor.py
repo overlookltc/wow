@@ -9,6 +9,22 @@ from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.utils import validate_path_segment
 
 
+# Older chapters share this much text, so every chapter keeps a part of its summary.
+AGGREGATE_CHARS = 6000
+MIN_CHAPTER_CHARS = 80
+
+
+def _shorten(text: str, limit: int) -> str:
+    """Cut at the end of a sentence if one falls in the second half, otherwise between words."""
+    if len(text) <= limit:
+        return text
+    cut = text[:limit]
+    sentence = max(cut.rfind(mark) for mark in (". ", "! ", "? "))
+    if sentence >= limit // 2:
+        return cut[: sentence + 1]
+    return cut.rsplit(" ", 1)[0].rstrip(",;:") + "…"
+
+
 class L1Compressor:
     """4-layer hierarchical compression for L1 chapter summaries.
 
@@ -91,12 +107,13 @@ class L1Compressor:
     def _aggregate_by_volume(self, entries: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not entries:
             return []
+        share = max(AGGREGATE_CHARS // len(entries), MIN_CHAPTER_CHARS)
         texts: list[str] = []
         first_ch: str | None = None
         last_ch: str | None = None
         for e in entries:
             cid = str(e.get("chapter_id", ""))
-            texts.append(str(e.get("summary_200", "")))
+            texts.append(_shorten(str(e.get("summary_200") or ""), share))
             if first_ch is None:
                 first_ch = cid
             last_ch = cid
@@ -104,7 +121,7 @@ class L1Compressor:
             {
                 "chapter_range": f"{first_ch} - {last_ch}",
                 "chapter_count": len(entries),
-                "aggregate_summary": " ".join(texts)[:500],
+                "aggregate_summary": " ".join(text for text in texts if text),
             }
         ]
 
