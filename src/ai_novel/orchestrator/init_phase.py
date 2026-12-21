@@ -133,29 +133,29 @@ def _format_enhanced_preferences(direction: EnhancedDirection) -> str:
             value = json.dumps(value, ensure_ascii=False, indent=2)
         rows.append(f"- {label}: {value}")
 
-    add("故事核心", direction.story_seed)
-    add("一级类型", direction.genre)
-    add("子类型", direction.sub_genre)
-    add("基调", direction.tone)
+    add("Story idea", direction.story_seed)
+    add("Genre", direction.genre)
+    add("Sub-genre", direction.sub_genre)
+    add("Tone", direction.tone)
     add("POV", direction.pov)
-    add("叙事结构", direction.structure_mode)
-    add("世界类型", direction.setting_type)
-    add("科技/魔法水平", direction.tech_level)
-    add("氛围", direction.atmosphere)
-    add("核心场景", direction.location_hints)
-    add("计划卷数", direction.volume_count)
-    add("每卷章数", direction.chapters_per_volume)
-    add("结局类型", direction.ending_type)
-    add("主角概念", direction.protagonist_concept)
-    add("主角核心缺陷", direction.protagonist_flaw)
-    add("对手/反派概念", direction.antagonist_concept)
-    add("核心配角数量", direction.supporting_count)
-    add("核心关系类型", direction.core_relationship)
-    add("角色建议", direction.character_suggestions)
+    add("Structure", direction.structure_mode)
+    add("Setting", direction.setting_type)
+    add("Technology or magic", direction.tech_level)
+    add("Atmosphere", direction.atmosphere)
+    add("Main locations", direction.location_hints)
+    add("Volumes", direction.volume_count)
+    add("Chapters per volume", direction.chapters_per_volume)
+    add("Ending", direction.ending_type)
+    add("Protagonist", direction.protagonist_concept)
+    add("Protagonist's flaw", direction.protagonist_flaw)
+    add("Antagonist", direction.antagonist_concept)
+    add("Supporting characters", direction.supporting_count)
+    add("Core relationship", direction.core_relationship)
+    add("Suggested roles", direction.character_suggestions)
 
     if not rows:
         return ""
-    return "\n\n## 创作偏好\n" + "\n".join(rows)
+    return "\n\n## Preferences\n" + "\n".join(rows)
 
 
 def _parse_core_output(raw: str, step: str) -> dict[str, Any]:
@@ -164,7 +164,7 @@ def _parse_core_output(raw: str, step: str) -> dict[str, Any]:
     data = extract_json(raw or "")
     if not isinstance(data, dict):
         logger.error("%s output unparseable during init (first 200 chars): %r", step, (raw or "")[:200])
-        raise InitPhaseError(f"{step} 输出无法解析为 JSON 对象，项目初始化已中止")
+        raise InitPhaseError(f"{step} did not return a JSON object; project initialization was aborted")
     return data
 
 
@@ -307,7 +307,7 @@ class InitPhaseRunner:
         if protagonist and protagonist.get("name"):
             cg.get_or_create_node(
                 "PROTAG",
-                name=protagonist.get("name", "主角"),
+                name=protagonist.get("name", "Protagonist"),
                 char_type="protagonist",
                 tier="S",
             )
@@ -316,7 +316,7 @@ class InitPhaseRunner:
             if isinstance(char, dict) and char.get("name"):
                 cid = f"CHAR_{chr(65 + i)}"
                 tier = "A" if i < 2 else "B"
-                cg.get_or_create_node(cid, name=char.get("name", f"角色{i}"), char_type="supporting", tier=tier)
+                cg.get_or_create_node(cid, name=char.get("name", f"Character {i}"), char_type="supporting", tier=tier)
                 node_ids.append(cid)
 
         if "PROTAG" in node_ids:
@@ -349,46 +349,47 @@ class InitPhaseRunner:
             if isinstance(item, str) and item.strip()
         ] if isinstance(raw_titles, (list, tuple)) else []
         while len(title_candidates) < 3:
-            title_candidates.append("待定")
+            title_candidates.append("TBD")
 
         volume_structure = story.get("volume_structure")
         if not isinstance(volume_structure, (list, tuple)):
             volume_structure = []
         first_volume = next(
             (item for item in volume_structure if isinstance(item, dict)),
-            {"chapters": 10, "summary": "待定"},
+            {"chapters": 10, "summary": "TBD"},
         )
 
         preferences_block = _format_enhanced_preferences(preferences) if preferences else ""
         protagonist_card = psycho.get("protagonist") if isinstance(psycho.get("protagonist"), dict) else {}
-        return f"""# 《创作方案确认书》
+        return f"""# Story Proposal
 
-## 创作方向
+## Direction
 {direction}{preferences_block}
 
-## 书名建议（3 个候选）
+## Title Candidates
 - {title_candidates[0]}
 - {title_candidates[1]}
 - {title_candidates[2]}
 
-## 一句话卖点
-{genre.get('logline', '待定')}
+## Logline
+{genre.get('logline', 'TBD')}
 
-## 世界观核心设定
+## World
 {json.dumps(world, ensure_ascii=False, indent=2)}
 
-## 主角人设卡
+## Protagonist
 {json.dumps(protagonist_card, ensure_ascii=False, indent=2)}
 
-## 第一卷粗纲（{first_volume.get('chapters', 10)} 章）
-{first_volume.get('summary', '待定')}
+## Volume 1 Outline ({first_volume.get('chapters', 10)} chapters)
+{first_volume.get('summary', 'TBD')}
 
-## 风格定位
-- POV: {genre.get('pov', '第三人称')}
-- 文学调性: {genre.get('tone', '待定')}
+## Style
+- POV: {genre.get('pov', 'third person limited')}
+- Tense: {genre.get('tense', 'past')}
+- Tone: {genre.get('tone', 'TBD')}
 
 ---
-**状态**: 待确认 | 回复「确认」即可开工
+**Status**: awaiting confirmation
 """
 
     def run(self, direction: str | EnhancedDirection) -> str:
@@ -480,6 +481,7 @@ class InitPhaseRunner:
         payload = {
             "tone": genre.get("tone", ""),
             "pov": genre.get("pov", "third"),
+            "tense": genre.get("tense", "past"),
             "sentence_rhythm": "default",
             "dialog_density": "medium",
         }
@@ -492,7 +494,7 @@ class InitPhaseRunner:
             "art_style": f"{genre.get('genre', '')} - {genre.get('sub_genre', '')}",
             "color_palette": _derive_color_palette(tone, setting),
             "lighting_mood": tone if tone else "",
-            "compositional_rules": "默认构图规则：三分法、引导线、前景元素、动态对角线",
+            "compositional_rules": "rule of thirds, leading lines, foreground elements, dynamic diagonals",
         }
         self._write_l2_payload("Visual_DNA", payload)
 
@@ -501,7 +503,7 @@ class InitPhaseRunner:
         payload = {
             "themes": themes if isinstance(themes, list) else [],
             "golden_lines_archive": [],
-            "last_re_anchor指令": "",
+            "last_re_anchor": "",
         }
         self._write_l2_payload("Thematic_Anchor", payload)
 
@@ -513,9 +515,9 @@ class InitPhaseRunner:
         self._write_l2_payload("Timeline_Engine", {
             "calendar": {
                 "era_name": current_era,
-                "current_date": f"{current_era} 元年" if current_era else "",
+                "current_date": f"{current_era}, Year 1" if current_era else "",
                 "epoch_start": "CH_001",
-                "elapsed_absolute": "0年",
+                "elapsed_absolute": "0 years",
             },
             "events": [],
             "time_jumps": [],
@@ -594,12 +596,12 @@ def _derive_color_palette(tone: str, setting: str) -> str:
     tone = tone if isinstance(tone, str) else ""
     setting = setting if isinstance(setting, str) else ""
     combined = (tone + " " + setting).lower()
-    if any(w in combined for w in ("grim", "dark", "noir", "悲壮", "暗黑", "黑暗", "沉重")):
-        return "暗沉大地色系：石墨灰、锈铁红、深黑、暗巷蓝，高光点缀灰银与琥珀色"
-    if any(w in combined for w in ("mystery", "suspense", "侦探", "悬疑", "推理")):
-        return "冷调城市色系：深灰蓝、水泥灰、雨夜黑、霓虹紫，高光点缀玻璃冷白与血迹暗红"
-    if any(w in combined for w in ("epic", "fantasy", "史诗", "奇幻", "魔幻")):
-        return "史诗暖色系：暗金、深褐、森林绿、石板灰，高光点缀银白与淡金"
-    if any(w in combined for w in ("warm", "hopeful", "温暖", "希望")):
-        return "温暖柔和色系：琥珀金、浅苔藓绿、奶油白、柔灰棕，高光点缀蜜色与淡蓝"
-    return "暗调中性色系：石板灰、墨绿、土褐色，高光点缀象牙白与银灰"
+    if any(w in combined for w in ("grim", "dark", "noir")):
+        return "dark earth tones: graphite, rust red, deep black, alley blue, with ash-silver and amber highlights"
+    if any(w in combined for w in ("mystery", "suspense", "detective")):
+        return "cool city tones: slate blue, concrete gray, rain-night black, neon violet, with cold white and dark red highlights"
+    if any(w in combined for w in ("epic", "fantasy")):
+        return "warm epic tones: old gold, deep brown, forest green, slate, with silver and pale gold highlights"
+    if any(w in combined for w in ("warm", "hopeful")):
+        return "soft warm tones: amber, pale moss, cream, soft taupe, with honey and light blue highlights"
+    return "muted neutral tones: slate, dark green, earth brown, with ivory and silver-gray highlights"

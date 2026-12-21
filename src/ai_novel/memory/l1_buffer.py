@@ -19,6 +19,18 @@ _PROSE_WINDOW = 3
 _WINDOW_COLUMNS = frozenset({"beat_sheet_history", "event_nodes", "recent_prose"})
 
 
+def closing_excerpt(prose: str, max_chars: int = 2500) -> str:
+    """The end of a chapter, cut at a paragraph or sentence start, for the next one to follow."""
+    text = prose.rstrip()
+    if len(text) <= max_chars:
+        return text
+    tail = text[-max_chars:]
+    start = re.search(r"\n+", tail[: max_chars // 2]) or re.search(
+        r"(?:[.!?…][\"'”’]?\s+|[。！？][”’」]?)", tail[: max_chars // 2]
+    )
+    return tail[start.end():] if start else tail
+
+
 def _strict_json_dumps(value: Any) -> str:
     return json.dumps(value, ensure_ascii=False, allow_nan=False)
 

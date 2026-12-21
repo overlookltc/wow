@@ -25,6 +25,7 @@ _DEFAULT_PAYLOAD: dict[str, Any] = {
         "volume": 1,
         "chapter_in_volume": 0,
         "recent_tension": [],
+        "recent_peaks": [],
         "rolling_average": 0,
         "next_chapter_target": 3,
         "on_track": True,
@@ -93,7 +94,14 @@ class TensionTracker:
         chapter_in_volume: int,
         volume: int | None = None,
         conn: psycopg.Connection[Any] | None = None,
+        *,
+        chapter_peak: float | None = None,
     ) -> dict[str, Any]:
+        """Record a chapter. ``chapter_peak`` is its highest tension (default: the average).
+
+        Peaks decide when a rest chapter is due: an average of 9 is out of reach for a
+        chapter that opens and closes calmly.
+        """
         data = self.load(conn=conn)
         curve = data["current_curve"]
         if volume is not None:
@@ -102,6 +110,9 @@ class TensionTracker:
         recent = list(curve.get("recent_tension", []))[-10:]
         recent.append(chapter_tension_avg)
         curve["recent_tension"] = recent[-10:]
+        peaks = list(curve.get("recent_peaks", []))
+        peaks.append(chapter_tension_avg if chapter_peak is None else chapter_peak)
+        curve["recent_peaks"] = peaks[-10:]
         curve["rolling_average"] = sum(recent[-5:]) / min(5, len(recent)) if recent else 0
 
         curve["next_chapter_target"] = self._predict_next_target(curve, data.get("volume_curves", []))
@@ -131,9 +142,9 @@ class TensionTracker:
         if curve.get("breathing_time") and avg <= _BREATHING_MAX_TENSION:
             curve["breathing_time"] = False
 
-        recent = curve.get("recent_tension", [])
-        if len(recent) >= _CONSECUTIVE_PEAK_LIMIT and all(
-            t >= 9 for t in recent[-_CONSECUTIVE_PEAK_LIMIT:]
+        peaks = curve.get("recent_peaks", [])
+        if len(peaks) >= _CONSECUTIVE_PEAK_LIMIT and all(
+            t >= 9 for t in peaks[-_CONSECUTIVE_PEAK_LIMIT:]
         ):
             curve["breathing_time"] = True
             verdict = "FORCE_BREATHE"

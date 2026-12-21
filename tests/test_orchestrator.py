@@ -89,7 +89,7 @@ def test_final_commit_writes_chapter(pg_pool):
         '{"scenes": [{"dialog": "Hello"}, {"dialog": "World"}]}',
         'Hello world.',
         '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 7, "information_density": 7, "thematic_alignment": 8}}',
-        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor指令": "deepen isolation theme", "golden_lines": ["A brilliant line."]}',
+        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor": "deepen isolation theme", "golden_lines": ["A brilliant line."]}',
         '{"cover_image_prompt": "test", "visual_style_dna": {"art_style": "cyberpunk", "color_palette": "neon"}}',
     ]
     llm = FakeLLM(responses)
@@ -127,7 +127,7 @@ def test_final_commit_writes_chapter(pg_pool):
     assert any(u.get("character") == "Kaito" for u in vf.get("updates", []))
 
     ta = l2.read_payload("Thematic_Anchor")
-    assert ta.get("last_re_anchor指令") == "deepen isolation theme"
+    assert ta.get("last_re_anchor") == "deepen isolation theme"
     assert "A brilliant line." in ta.get("golden_lines_archive", [])
 
     vd = l2.read_payload("Visual_DNA")

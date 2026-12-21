@@ -159,7 +159,7 @@ class ChapterSummary(BaseModel):
 
 class ArcData(BaseModel):
     current_phase: int = 1
-    phase_name: str = "天真期"
+    phase_name: str = "innocence"
     phase_definition: str = ""
     progress_percent: int = 0
     transition_triggers: dict[str, Any] = Field(default_factory=dict)
@@ -449,22 +449,22 @@ class EnhancedDirection(BaseModel):
     def stage_completeness(self) -> dict[str, tuple[float, list[str]]]:
         stages: dict[str, tuple[float, list[str]]] = {}
         s1_fields = [bool(self.story_seed)]
-        s1_missing = ["故事核心"] if not self.story_seed else []
+        s1_missing = ["Story idea"] if not self.story_seed else []
         stages["Story Seed"] = (sum(s1_fields) / max(len(s1_fields), 1), s1_missing)
         s2_fields = [self.genre is not None, self.tone is not None, self.pov is not None, self.structure_mode is not None]
-        s2_names = ["一级类型", "基调", "视角", "叙事结构"]
+        s2_names = ["Genre", "Tone", "Point of view", "Structure"]
         s2_missing = [n for n, v in zip(s2_names, s2_fields) if not v]
         stages["Genre & Tone"] = (sum(s2_fields) / max(len(s2_fields), 1), s2_missing)
         s3_fields = [self.setting_type is not None, self.atmosphere is not None, self.location_hints is not None]
-        s3_names = ["时代/世界类型", "氛围", "核心场景"]
+        s3_names = ["Setting", "Atmosphere", "Main locations"]
         s3_missing = [n for n, v in zip(s3_names, s3_fields) if not v]
         stages["World"] = (sum(s3_fields) / max(len(s3_fields), 1), s3_missing)
         s4_fields = [self.volume_count is not None, self.chapters_per_volume is not None]
-        s4_names = ["卷数", "每卷章数"]
+        s4_names = ["Volumes", "Chapters per volume"]
         s4_missing = [n for n, v in zip(s4_names, s4_fields) if not v]
         stages["Narrative"] = (sum(s4_fields) / max(len(s4_fields), 1), s4_missing)
         s5_fields = [self.protagonist_concept is not None, self.protagonist_flaw is not None, self.antagonist_concept is not None]
-        s5_names = ["主角概念", "主角缺陷", "对手/反派"]
+        s5_names = ["Protagonist", "Protagonist's flaw", "Antagonist"]
         s5_missing = [n for n, v in zip(s5_names, s5_fields) if not v]
         stages["Characters"] = (sum(s5_fields) / max(len(s5_fields), 1), s5_missing)
         return stages

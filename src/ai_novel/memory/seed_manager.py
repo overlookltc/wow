@@ -201,7 +201,7 @@ class SeedManager:
             alerts.append({
                 "severity": "critical" if seed.priority in ("S", "A") else "warning",
                 "seed_id": seed.seed_id,
-                "reason": f"超过休眠限制 ({seed.dormancy_counter}/{limit})",
+                "reason": f"dormant too long ({seed.dormancy_counter}/{limit} chapters)",
                 "action": "mandatory_recovery_in_next_chapter",
             })
         self.health.alerts = alerts
@@ -236,7 +236,7 @@ class SeedManager:
             return {
                 "gate": "FAIL",
                 "constraint": "HARD",
-                "message": f"主线种子仅{ratio*100:.0f}%达到{target} (目标60%)/{resolved}已回收 (目标{min_resolved})",
+                "message": f"only {ratio*100:.0f}% of main seeds reached {target} (goal 60%); {resolved} resolved (goal {min_resolved})",
                 "pending_seeds": [s.seed_id for s in main_seeds if _STATUS_RANK.get(s.status, 0) < target_rank],
             }
 
@@ -244,7 +244,7 @@ class SeedManager:
             return {
                 "gate": "WARN",
                 "constraint": "SOFT",
-                "message": f"主线种子{ratio*100:.0f}%达到{target}，建议加速",
+                "message": f"{ratio*100:.0f}% of main seeds reached {target}; move them faster",
             }
 
         return {"gate": "PASS", "constraint": None}

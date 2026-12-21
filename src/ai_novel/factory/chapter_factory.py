@@ -56,9 +56,10 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
         elif report.get("verdict") == "Pass":
             below = _scores_below_thresholds(report, l2_store.read_payload("QA_Thresholds"))
             if below:
-                result["revise_notes"] = state.revise_notes + [
-                    f"BetaReader: 低于阈值: {', '.join(below)}"
-                ]
+                notes = f"BetaReader: below threshold: {', '.join(below)}"
+                if report.get("revision_notes"):
+                    notes += f"; {report['revision_notes']}"
+                result["revise_notes"] = state.revise_notes + [notes]
                 result["revise_loop_count"] = state.revise_loop_count + 1
         return result
 

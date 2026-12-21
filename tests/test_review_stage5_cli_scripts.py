@@ -229,23 +229,23 @@ def test_numeric_project_id_1984_is_selectable_by_all_subcommands(pg_pool, pg_te
 
 def test_wizard_suggest_filters_non_strings_and_falls_back_completely():
     llm = lambda _prompt: json.dumps(
-        {"options": [{"label": "悬疑"}, "", 123, "科幻", "自行输入", "科幻"]},
+        {"options": [{"label": "悬疑"}, "", 123, "科幻", "Type my own", "科幻"]},
         ensure_ascii=False,
     )
     wiz = InitWizard(llm)
     wiz.profile.story_seed = "测试故事"
-    assert wiz._suggest("genre", "一级类型", ["悬疑推理", "自行输入"]) == ["科幻", "自行输入"]
+    assert wiz._suggest("genre", "一级类型", ["悬疑推理", "Type my own"]) == ["科幻", "Type my own"]
 
     wiz2 = InitWizard(lambda _prompt: json.dumps({"options": [{"label": "悬疑"}, ""]}))
     wiz2.profile.story_seed = "测试故事"
-    assert wiz2._suggest("genre", "一级类型", ["悬疑推理", "科幻", "自行输入"]) == [
-        "悬疑推理", "科幻", "自行输入",
+    assert wiz2._suggest("genre", "一级类型", ["悬疑推理", "科幻", "Type my own"]) == [
+        "悬疑推理", "科幻", "Type my own",
     ]
 
     wiz3 = InitWizard(lambda _prompt: json.dumps({"options": []}))
     wiz3.profile.story_seed = "测试故事"
-    assert wiz3._suggest("genre", "一级类型", ["悬疑推理", "科幻", "自行输入"]) == [
-        "悬疑推理", "科幻", "自行输入",
+    assert wiz3._suggest("genre", "一级类型", ["悬疑推理", "科幻", "Type my own"]) == [
+        "悬疑推理", "科幻", "Type my own",
     ]
 
     wiz4 = InitWizard(lambda _prompt: json.dumps({"options": [{"label": "悬疑"}]}, ensure_ascii=False))
@@ -253,7 +253,7 @@ def test_wizard_suggest_filters_non_strings_and_falls_back_completely():
     inputs = iter(["1", "s", "s", "s", "s"])
     with patch("builtins.input", side_effect=lambda _prompt="": next(inputs)):
         wiz4._stage_2_genre()
-    assert wiz4.profile.genre == "悬疑推理"
+    assert wiz4.profile.genre == "Mystery"
 
 
 def test_init_wizard_without_api_key_fails_before_stage_1(pg_pool, pg_test_url):

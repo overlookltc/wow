@@ -493,8 +493,8 @@ def test_derive_chapter_summary_tolerates_nulls_and_marks_sixth_beat_transformat
 
 def test_veto_reason_only_accepts_list_vetoed_beats():
     assert veto_reason({"veto_power_exercised": True, "vetoed_beats": 1})
-    assert "未给出具体节拍" in veto_reason({"veto_power_exercised": True, "vetoed_beats": 1})
-    assert "未给出具体节拍" in veto_reason({"veto_power_exercised": True, "vetoed_beats": "abc"})
+    assert "no beat was named" in veto_reason({"veto_power_exercised": True, "vetoed_beats": 1})
+    assert "no beat was named" in veto_reason({"veto_power_exercised": True, "vetoed_beats": "abc"})
 
 
 def test_final_commit_rejects_bool_chapter_seq(pg_pool):

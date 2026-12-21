@@ -22,7 +22,7 @@ from ai_novel.factory.quality_gate import (
 from ai_novel.interact.models import CharacterCandidate, CharacterPoll, PlotOption
 from ai_novel.interact.service import InteractService
 from ai_novel.memory.checkpoint import CheckpointManager
-from ai_novel.memory.l1_buffer import L1Buffer
+from ai_novel.memory.l1_buffer import L1Buffer, closing_excerpt
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.models import ChapterState, EnhancedDirection, ProjectManifest, SeedOperation
@@ -86,7 +86,7 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
             "kind": "quality",
             "reviewer": "N3",
             "verdict": "Veto",
-            "reasons": [f"角色否决: {veto_reason(audit)}"],
+            "reasons": [f"Character veto: {veto_reason(audit)}"],
         }
     prose = (result.get("n7_prose") or "").strip()
     if not prose:
@@ -95,7 +95,7 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
             "kind": "quality",
             "reviewer": "N7",
             "verdict": "Reject",
-            "reasons": ["正文为空"],
+            "reasons": ["the chapter text is empty"],
         }
     n8 = result.get("n8_beta_report")
     if not isinstance(n8, dict):
@@ -121,7 +121,7 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
                 "kind": "quality",
                 "reviewer": "fallback",
                 "verdict": "Reject",
-                "reasons": [f"节点回退: {nodes}"],
+                "reasons": [f"nodes fell back to defaults: {nodes}"],
             }
         return {"passed": True}
 
@@ -131,27 +131,28 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
             "kind": "review_unavailable",
             "reviewer": reviewer,
             "verdict": verdict,
-            "reasons": [f"{reviewer} 审阅输出无法解析"],
+            "reasons": [f"{reviewer} returned no usable review"],
         }
 
     reasons: list[str] = []
     if reviewer == "N8":
         for key, label in (
-            ("ooc_alert", "人设违例"),
-            ("world_violation_alert", "世界观违例"),
-            ("revision_notes", "修改意见"),
+            ("ooc_alert", "Out of character"),
+            ("world_violation_alert", "World rule broken"),
+            ("revision_notes", "Revision notes"),
         ):
             if report.get(key):
                 reasons.append(f"{label}: {report[key]}")
     else:
-        if report.get("theme_re_anchor指令"):
-            reasons.append(f"主题重锚: {report['theme_re_anchor指令']}")
+        for key, label in (("revision_notes", "Revision notes"), ("theme_re_anchor", "Return to the theme")):
+            if report.get(key):
+                reasons.append(f"{label}: {report[key]}")
     low = _low_scores(report)
     if low:
-        reasons.append("低分项: " + ", ".join(low))
+        reasons.append("Low scores: " + ", ".join(low))
     below = _scores_below_thresholds(report, thresholds)
     if below:
-        reasons.append("低于阈值: " + ", ".join(below))
+        reasons.append("Below threshold: " + ", ".join(below))
     return {
         "passed": False,
         "kind": "quality",
@@ -523,7 +524,7 @@ class NovelOrchestrator:
         for attempt in range(MAX_CHAPTER_ATTEMPTS):
             feedback = (
                 [
-                    f"上一轮被 {failures[-1]['reviewer']} 否决（{failures[-1]['verdict']}）— {r}"
+                    f"Last attempt was rejected by {failures[-1]['reviewer']} ({failures[-1]['verdict']}): {r}"
                     for r in failures[-1]["reasons"]
                 ]
                 if failures
@@ -729,7 +730,7 @@ class NovelOrchestrator:
         # Update L1 sliding windows
         l1_buffer.append_beat_sheet(chapter_id, beat_sheet_dict, state_deltas, conn=conn)
         l1_buffer.append_event(f"[Event]: Generated {chapter_id}", conn=conn)
-        l1_buffer.append_prose(chapter_id, prose[:1300], conn=conn)
+        l1_buffer.append_prose(chapter_id, closing_excerpt(prose), conn=conn)
 
         # Update L1 chapter summary
         chapter_summary = result.get("chapter_summary")
@@ -806,7 +807,7 @@ class NovelOrchestrator:
                             cid,
                             chapter_id,
                             role=role,
-                            key_action=f"初次登场: {nc.get('relationship_to_protagonist', '')}",
+                            key_action=f"First appearance: {nc.get('relationship_to_protagonist', '')}",
                         )
                         logger.info(
                             "Auto-registered new character: %s (tier=%s, role=%s)",
@@ -823,7 +824,7 @@ class NovelOrchestrator:
                         key_action=delta.arc_stage_progress or "",
                     )
                     if delta.location_change:
-                        parts = delta.location_change.split("→")
+                        parts = re.split(r"→|->", delta.location_change)
                         node.location = {
                             "current": parts[-1].strip() if len(parts) > 1 else delta.location_change,
                             "previous": parts[0].strip() if len(parts) > 1 else "",
@@ -849,7 +850,7 @@ class NovelOrchestrator:
                                             chapter_id,
                                             role=target_node.type or "supporting",
                                             key_action=(
-                                                f"关系变更: {node.name}→{target_node.name} ({new_rel})"
+                                                f"Relationship change: {node.name}→{target_node.name} ({new_rel})"
                                             ),
                                         )
                                 cg.add_edge(node.char_id, target_node.char_id, relation_type=new_rel)
@@ -988,7 +989,7 @@ class NovelOrchestrator:
                     if delta.moral_position is not None:
                         state_entry["moral_position"] = delta.moral_position
                     if delta.location_change:
-                        parts = delta.location_change.split("→")
+                        parts = re.split(r"→|->", delta.location_change)
                         state_entry["location"] = (
                             parts[-1].strip() if len(parts) > 1 else delta.location_change
                         )
@@ -1117,7 +1118,9 @@ class NovelOrchestrator:
             from ai_novel.memory.tension_tracker import TensionTracker
 
             tt = TensionTracker(project_id)
-            verdict = tt.update(avg_tension, chapter_in_vol, volume=volume, conn=conn)
+            verdict = tt.update(
+                avg_tension, chapter_in_vol, volume=volume, conn=conn, chapter_peak=max(tension_values)
+            )
 
             if verdict.get("verdict") == "FORCE_BREATHE":
                 quality_gate["breathing_time_required"] = True
@@ -1222,9 +1225,9 @@ class NovelOrchestrator:
             n9_report = {}
         ta = l2_store.read("Thematic_Anchor", conn=conn)
         if ta:
-            re_anchor = n9_report.get("theme_re_anchor指令", "")
+            re_anchor = n9_report.get("theme_re_anchor", "")
             if re_anchor:
-                ta.payload["last_re_anchor指令"] = re_anchor
+                ta.payload["last_re_anchor"] = re_anchor
             golden_lines = _string_list(n9_report.get("golden_lines"))
             if golden_lines:
                 archive = ta.payload.get("golden_lines_archive")

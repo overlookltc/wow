@@ -87,7 +87,7 @@ def test_resolved_ratio_uses_current_seed_count():
     for k in range(7):  # pool grows to 10 seeds -> need 2 resolved
         sm.plant_seed(f"N{k}", f"new{k}", seed_type="sub_line", chapter="CH_005")
     result = sm.convergence_check(1, 10)
-    assert result["gate"] == "FAIL" and "1已回收" in result["message"]
+    assert result["gate"] == "FAIL" and "1 resolved (goal 2)" in result["message"]
 
 
 def test_legacy_positional_gates_still_work():

@@ -64,7 +64,7 @@ def derive_chapter_summary(
     if not isinstance(new_chars, list):
         new_chars = []
     new_elements = [
-        f"新角色: {c.get('name', '')} ({c.get('role', 'cameo')})"
+        f"New character: {c.get('name', '')} ({c.get('role', 'cameo')})"
         for c in new_chars if isinstance(c, dict) and c.get("name")
     ]
 

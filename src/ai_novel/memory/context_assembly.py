@@ -30,7 +30,7 @@ def _format_world_codex(payload: dict[str, Any]) -> str:
     setting = payload.get("setting", "")
     if setting:
         parts.append(f"The world: {setting}")
-    factions = _format_collection(payload.get("factions"), separator="; ", limit=4)
+    factions = _format_collection(payload.get("factions"), separator="; ", limit=12)
     if factions:
         parts.append(f"Factions you can reference: {factions}")
     mechanism = payload.get("core_mechanism", {})
@@ -41,7 +41,56 @@ def _format_world_codex(payload: dict[str, Any]) -> str:
         rarity = mechanism.get("rarity", "")
         if any([src, lim, cost, rarity]):
             parts.append(f"Power system: source={src}, limitation={lim}, cost={cost}, rarity={rarity}")
+    for key, label in _WORLD_FIELDS:
+        _append_field(parts, label, payload.get(key))
+    topology = payload.get("spatial_topology")
+    if isinstance(topology, dict):
+        _append_field(parts, "Travel times", _format_distances(topology.get("distance_matrix")))
+        _append_field(parts, "When rivals meet", topology.get("collision_detection_rules"))
     return " | ".join(parts) if parts else str(payload)
+
+
+_WORLD_FIELDS = (
+    ("geography_ecology", "Places"),
+    ("active_locations", "Active locations"),
+    ("society_power_structure", "Society"),
+    ("historical_echoes", "History"),
+    ("eras", "Eras"),
+    ("magic_system_or_tech_level", "Magic or technology"),
+    ("dynamic_ecology", "How the world responds"),
+    ("threats", "Threats"),
+)
+_GENRE_FIELDS = (
+    ("direction", "Author's direction"),
+    ("pov", "Point of view"),
+    ("tense", "Tense"),
+    ("reader_promise", "What readers came for"),
+    ("fresh_angle", "Fresh angle"),
+    ("pacing_notes", "Pacing"),
+    ("cliffhanger_types", "Chapter endings that suit this genre"),
+    ("chapter_hook_template", "Chapter hook"),
+)
+
+
+def _append_field(parts: list[str], label: str, value: Any) -> None:
+    if isinstance(value, dict):
+        value = "; ".join(
+            f"{key}: {_format_collection(item, separator='; ', limit=12)}" for key, item in value.items() if item
+        )
+    text = _format_collection(value, separator="; ", limit=12)
+    if text:
+        parts.append(f"{label}: {text}")
+
+
+def _format_distances(matrix: Any) -> str:
+    """Render ``A to B: 3 days (snow line)`` for each usable distance entry."""
+    routes = []
+    for entry in matrix if isinstance(matrix, list) else []:
+        if not isinstance(entry, dict) or not (entry.get("from") and entry.get("to") and entry.get("travel_time")):
+            continue
+        shift = f" ({entry['climate_shift']})" if entry.get("climate_shift") else ""
+        routes.append(f"{entry['from']} to {entry['to']}: {entry['travel_time']}{shift}")
+    return "; ".join(routes)
 
 
 def _format_genre_engine(payload: dict[str, Any]) -> str:
@@ -59,6 +108,8 @@ def _format_genre_engine(payload: dict[str, Any]) -> str:
     logline = payload.get("logline", "")
     if logline:
         parts.append(f"Logline: {logline}")
+    for key, label in _GENRE_FIELDS:
+        _append_field(parts, label, payload.get(key))
     return " | ".join(parts) if parts else str(payload)
 
 

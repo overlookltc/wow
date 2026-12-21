@@ -27,11 +27,11 @@ def test_end_to_end_one_chapter(pg_pool):
     responses = init_responses + [
         '{"branch_type": "conservative", "seeds_to_plant": [], "seeds_to_resolve": [], "reasoning": "steady"}',
         '{"chapter_id": "CH_001", "structural_role": "setup", "atomic_beats": [{"beat_id":"b1","action":"open","function":"hook"}], "state_deltas": {"actors":{"C_001":{"sanity":90}}}, "estimated_word_count": 2000}',
-        '{"consistency_score": 9, "motivation_trace": "", "修正建议": ""}',
+        '{"consistency_score": 9, "motivation_trace": "", "fix_suggestion": ""}',
         '{"scenes": [{"speaker":"C_001","line":"It begins.","action_beats":"nods"}]}',
         'It begins with a single drop of rain. The city held its breath.',
         '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 7, "information_density": 7, "thematic_alignment": 8}}',
-        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor指令": ""}',
+        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor": ""}',
     ]
     llm = FakeLLM(responses)
     orch = NovelOrchestrator(llm)
@@ -83,21 +83,21 @@ def test_end_to_end_two_chapters_with_plot_choice(pg_pool):
     ch1_responses = [
         '{"branch_type": "conservative", "seeds_to_plant": [], "seeds_to_resolve": [], "reasoning": "steady"}',
         '{"chapter_id": "CH_001", "structural_role": "setup", "atomic_beats": [], "state_deltas": {}, "estimated_word_count": 2000, "has_plot_choice": true, "plot_choice_hint": "接下来会发生什么？"}',
-        '{"consistency_score": 9, "motivation_trace": "", "修正建议": ""}',
+        '{"consistency_score": 9, "motivation_trace": "", "fix_suggestion": ""}',
         '{"scenes": []}',
         'Chapter one prose.',
         '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 7, "information_density": 7, "thematic_alignment": 8}}',
-        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor指令": ""}',
+        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor": ""}',
         '{"cover_image_prompt": "cover one"}',
     ]
     ch2_responses = [
         '{"branch_type": "conservative", "seeds_to_plant": [], "seeds_to_resolve": [], "reasoning": "steady"}',
         '{"chapter_id": "CH_002", "structural_role": "development", "atomic_beats": [], "state_deltas": {}, "estimated_word_count": 2000}',
-        '{"consistency_score": 9, "motivation_trace": "", "修正建议": ""}',
+        '{"consistency_score": 9, "motivation_trace": "", "fix_suggestion": ""}',
         '{"scenes": []}',
         'Chapter two prose.',
         '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 7, "information_density": 7, "thematic_alignment": 8}}',
-        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor指令": ""}',
+        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor": ""}',
         '{"cover_image_prompt": "cover two"}',
     ]
     responses = init_responses + ch1_responses + ch2_responses
@@ -149,7 +149,7 @@ def test_character_poll_to_heat_ranking_api(pg_pool):
         '{"scenes": []}',
         'Prose.',
         '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 7, "information_density": 7, "thematic_alignment": 8}}',
-        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor指令": ""}',
+        '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor": ""}',
     ]
     responses = init_responses + ch1_responses
 

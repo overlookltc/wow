@@ -68,9 +68,9 @@ def test_init_phase_proposal_handles_short_lists():
     runner = InitPhaseRunner("init_short", llm)
     text = runner.run("short lists")
     assert "- Only One" in text
-    assert "- 待定" in text
-    assert "第一卷粗纲（10 章）" in text
-    assert "待定" in text
+    assert "- TBD" in text
+    assert "Volume 1 Outline (10 chapters)" in text
+    assert "TBD" in text
 
 
 def test_init_phase_proposal_handles_non_list_metadata():
@@ -83,5 +83,5 @@ def test_init_phase_proposal_handles_non_list_metadata():
     llm = FakeLLM(responses)
     runner = InitPhaseRunner("init_nonlist", llm)
     text = runner.run("non list")
-    assert "- 待定" in text
-    assert "第一卷粗纲（10 章）" in text
+    assert "- TBD" in text
+    assert "Volume 1 Outline (10 chapters)" in text

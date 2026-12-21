@@ -58,6 +58,10 @@ CLI 和 HTTP 服务均无本地业务文件状态，统一连接 `DATABASE_URL` 
 
 一次尝试内，N3 否决、N8/N9 `Revise` 与 N8 低于阈值的回退共用 `MAX_REVISE_LOOPS = 2`。编排器对单章最多执行 `MAX_CHAPTER_ATTEMPTS = 3` 次完整尝试。
 
+N6、N7、N8 通过 `chapter_brief` 获得 N4 决定的视角人物、叙事距离、倒叙安排与章末设计。退回重写时，N5 可看到上一版节拍表，N6、N7 可看到修改意见，N7 还可看到上一稿正文。
+
+提示词与生成内容均为英文，面向美国读者；所有节点共用的规则集中在 `agents/prompts.py` 的 `SHARED_RULES`。连续 3 章的最高张力达到 9 时，下一章强制为低张力的“喘息章”。
+
 质量门控 `src/ai_novel/factory/quality_gate.py` 使用 `math.isfinite` 校验所有分数，拒绝 `bool`、非数值、`NaN`、`Infinity` 与 `-Infinity`。以下任一条件均判失败：
 
 - N3 触发否决

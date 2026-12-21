@@ -22,6 +22,20 @@ def _invoke(llm: LLMType, prompt: str) -> str:
 
 _extract_json = extract_json
 
+CUSTOM_OPTION = "Type my own"
+# First match wins, so the more specific names come first.
+_SUBGENRES = (
+    ("mystery", ("Cozy mystery", "Police procedural", "Amateur sleuth", "Locked room")),
+    ("thriller", ("Psychological thriller", "Domestic suspense", "Legal thriller", "Spy thriller")),
+    ("romantasy", ("Fae court", "Enemies to lovers", "Academy romantasy")),
+    ("romance", ("Small-town romance", "Romantic comedy", "Second chance", "Historical romance")),
+    ("fantasy", ("Epic fantasy", "Cozy fantasy", "Urban fantasy", "Dark fantasy")),
+    ("science fiction", ("Space opera", "Cyberpunk", "First contact", "Post-apocalyptic")),
+    ("litrpg", ("Progression fantasy", "Dungeon core", "System apocalypse")),
+    ("horror", ("Haunted house", "Folk horror", "Psychological horror")),
+    ("young adult", ("Coming of age", "YA fantasy", "YA contemporary")),
+)
+
 
 class InitWizard:
     def __init__(self, llm: Any):
@@ -52,7 +66,7 @@ class InitWizard:
         self._stage_1_story_seed()
         self._abort_if_quit()
         if not self.profile.story_seed.strip():
-            print("\n  故事核心为必填项，已取消。")
+            print("\n  A story idea is required. Canceled.")
             raise SystemExit(0)
         self._stage_2_genre()
         self._stage_3_world()
@@ -64,14 +78,14 @@ class InitWizard:
     def _print_welcome(self) -> None:
         print()
         print("  ╔══════════════════════════════════════════════╗")
-        print("  ║       AI Novel Wizard · 创作向导             ║")
+        print("  ║       AI Novel Wizard                        ║")
         print("  ╚══════════════════════════════════════════════╝")
         print()
-        print("  我们将分 5 个阶段收集你的创作信息。")
-        print("  只有第 1 阶段是必填的。")
+        print("  Five short stages collect what you want to write.")
+        print("  Only stage 1 is required.")
         print()
-        print("  随时可以按 [s] 跳过当前阶段，按 [q] 退出。")
-        print("  你提供的信息越多，生成质量越高。")
+        print("  Type s to skip a question or stage, or q to quit.")
+        print("  The more you tell us, the better the result.")
         print()
 
     def _print_header(self, num: int, total: int, title: str = "") -> None:
@@ -86,17 +100,17 @@ class InitWizard:
         return "\u2588" * filled + "\u2591" * (width - filled)
 
     def _stage_1_story_seed(self) -> None:
-        self._print_header(1, 5, "故事核心 (Story Seed)")
-        print("  请用一段话描述你想创作的故事。")
-        print("  可以包含：主角是谁、核心冲突、故事反转或悬念。")
+        self._print_header(1, 5, "Story Idea")
+        print("  Describe the story you want in one paragraph.")
+        print("  Who is it about, what is the conflict, and what is the twist or mystery?")
         print()
-        print("  示例:")
-        print("    独立记者顾深调查连环失踪案，发现所有失踪者")
-        print("    都曾是他采访过的对象，而他自己也是名单上的下一个。")
+        print("  Examples:")
+        print("    A freelance reporter looks into a string of disappearances and finds")
+        print("    that he once interviewed every victim, and that he is next on the list.")
         print()
-        print("    患有感官统合失调症的侦探Q，能尝到别人情绪的味道。")
-        print("    当他开始调查与自己记忆空白相关的连环谋杀案时，")
-        print("    发现凶手似乎比他更了解自己的能力极限。")
+        print("    A burned-out baker inherits her aunt's island inn and a guest book")
+        print("    signed by people who died before they checked in. The only person who")
+        print("    can explain it is the rival who wants to buy her out.")
         print()
         print("  " + "\u2500" * 25)
         seed = self._multiline_input("  \u2192 ")
@@ -107,12 +121,12 @@ class InitWizard:
             self.profile.story_seed = seed.strip()
 
     def _stage_2_genre(self) -> None:
-        self._print_header(2, 5, "类型与风格 (Genre & Tone)")
+        self._print_header(2, 5, "Genre & Tone")
         genre = self._prompt_choice(
-            "一级类型",
-            self._suggest("genre", "故事的一级类型", [
-                "悬疑推理", "犯罪惊悚", "心理悬疑", "奇幻史诗",
-                "科幻", "言情", "历史", "武侠", "青春校园", "自行输入",
+            "Genre",
+            self._suggest("genre", "the story's main genre", [
+                "Mystery", "Thriller", "Romance", "Romantasy", "Epic Fantasy", "Urban Fantasy",
+                "Science Fiction", "LitRPG", "Horror", "Historical Fiction", "Young Adult",
             ]),
             allow_skip=True,
         )
@@ -120,10 +134,10 @@ class InitWizard:
             return
         self.profile.genre = genre
         sub = self._prompt_choice(
-            "子类型",
+            "Sub-genre",
             self._suggest(
                 "sub_genre",
-                f"故事的一级类型是 {genre}。推荐最匹配的子类型（1-3个词）：",
+                f"the best sub-genre for a {genre} story (1 to 3 words)",
                 self._default_subgenres(genre),
             ),
             allow_skip=True,
@@ -131,101 +145,103 @@ class InitWizard:
         if sub:
             self.profile.sub_genre = sub
         tone = self._prompt_choice(
-            "基调",
-            self._suggest("tone", "适合这个故事的叙事基调（1-2个词）：",
-                          ["冷峻/黑暗", "紧张/悬疑", "幽默/轻松", "温馨治愈", "史诗/宏大", "自行输入"]),
+            "Tone",
+            self._suggest("tone", "the narrative tone (1 or 2 words)",
+                          ["Dark and gritty", "Tense", "Funny and light", "Warm and cozy", "Sweeping"]),
             allow_skip=True,
         )
         if tone:
             self.profile.tone = tone
         pov = self._prompt_choice(
-            "视角",
-            ["第三人称有限（聚焦主角）", "第一人称", "第三人称全知", "自行输入"],
+            "Point of view",
+            ["Third person limited (stays with the protagonist)", "First person",
+             "Multiple third person limited", "Omniscient", CUSTOM_OPTION],
             allow_skip=True,
         )
         if pov:
             self.profile.pov = pov
         structure = self._prompt_choice(
-            "叙事结构",
-            self._suggest("structure_mode", "适合这个故事的叙事结构：",
-                          ["单元剧（3-5章一个案件/事件）", "连续长篇（单主线贯穿）",
-                           "单元+主线混合", "自行输入"]),
+            "Structure",
+            self._suggest("structure_mode", "the best structure for this story",
+                          ["Episodic (one case or event every 3 to 5 chapters)", "One continuous plot",
+                           "Episodes within a larger plot"]),
             allow_skip=True,
         )
         if structure:
             self.profile.structure_mode = structure
 
     def _stage_3_world(self) -> None:
-        self._print_header(3, 5, "世界观 (World Setting)")
+        self._print_header(3, 5, "World")
         setting = self._prompt_choice(
-            "时代/世界类型",
-            self._suggest("setting_type", "最适合这个故事的世界类型：",
-                          ["现代都市", "近未来（10-50年后）", "架空历史", "异世界奇幻",
-                           "赛博朋克", "当代校园", "自行输入"]),
+            "Setting",
+            self._suggest("setting_type", "the best setting for this story",
+                          ["Contemporary city", "Small town", "Near future (10 to 50 years)", "Alternate history",
+                           "Secondary-world fantasy", "Cyberpunk", "Campus"]),
             allow_skip=True,
         )
         if setting is None:
             return
         self.profile.setting_type = setting
         atmosphere = self._prompt_choice(
-            "氛围关键词",
-            self._suggest("atmosphere", "描述这个世界的氛围（1-3个词）：",
-                          ["潮湿灰暗的工业城市", "繁华冷漠的金融中心", "古老神秘的封闭小镇",
-                           "阳光明媚的校园", "荒芜破败的战后废墟", "自行输入"]),
+            "Atmosphere",
+            self._suggest("atmosphere", "the atmosphere of this world (a short phrase)",
+                          ["A gray, rain-soaked industrial city", "A glittering, indifferent financial district",
+                           "An old town that keeps its secrets", "A sunlit coastal community",
+                           "Ruins after a long war"]),
             allow_skip=True,
         )
         if atmosphere:
             self.profile.atmosphere = atmosphere
         locations = self._prompt_choice(
-            "核心场景",
-            self._suggest("locations", "故事的核心场景或地域（1-2句话描述）：", []),
+            "Main locations",
+            self._suggest("locations", "the story's main locations (1 or 2 sentences)", []),
             allow_skip=True,
         )
         if locations:
             self.profile.location_hints = locations
         tech = self._prompt_choice(
-            "科技/魔法水平",
-            self._suggest("tech_level", "世界的科技或魔法水平（1-2个词）：",
-                          ["当代水平", "略高于当代（近未来）", "中古/冷兵器", "高魔幻", "自行输入"]),
+            "Technology or magic",
+            self._suggest("tech_level", "the world's level of technology or magic (a few words)",
+                          ["Present day", "Slightly ahead of today", "Medieval", "High magic"]),
             allow_skip=True,
         )
         if tech:
             self.profile.tech_level = tech
 
     def _stage_4_narrative(self) -> None:
-        self._print_header(4, 5, "叙事结构 (Narrative)")
-        print("  以下信息将决定小说的篇幅和节奏。")
-        print("  不确定可以跳过，系统将使用默认值。")
+        self._print_header(4, 5, "Narrative")
+        print("  These answers set the length and pace of the novel.")
+        print("  Skip anything you are unsure of to use the default.")
         print()
-        vol = self._prompt_number("计划卷数", "（每卷建议 8-20 章）", 1, 10, default=3)
+        vol = self._prompt_number("Volumes", "(8 to 20 chapters each works well)", 1, 10, default=3)
         self._abort_if_quit()
         if self._take_skip():
             return
         if vol is not None:
             self.profile.volume_count = vol
-        cpv = self._prompt_number("每卷章数", "（每章约 2000 字）", 5, 50, default=12)
+        cpv = self._prompt_number("Chapters per volume", "(about 2,000 words each)", 5, 50, default=12)
         self._abort_if_quit()
         if self._take_skip():
             return
         if cpv is not None:
             self.profile.chapters_per_volume = cpv
         ending = self._prompt_choice(
-            "结局类型",
-            ["闭合式（主线彻底完结）", "开放式（留有悬念和想象空间）",
-             "系列化（为续集或下一季留下钩子）", "自行输入"],
+            "Ending",
+            ["Closed (the main plot is fully resolved)", "Open (some questions stay unanswered)",
+             "Series (sets up a sequel)", CUSTOM_OPTION],
             allow_skip=True,
         )
         if ending:
             self.profile.ending_type = ending
 
     def _stage_5_characters(self) -> None:
-        self._print_header(5, 5, "角色设定 (Characters)")
-        print("  这是影响生成质量最关键的阶段。")
-        print("  至少建议填写主角概念。")
+        self._print_header(5, 5, "Characters")
+        print("  This stage affects quality the most.")
+        print("  Try to describe at least the protagonist.")
         print()
         protag = self._prompt_free_input(
-            "主角一句话概念",
-            "例如: 一个能尝到情绪味道的联觉侦探，他破案越多感官越接近崩溃",
+            "Protagonist in one sentence",
+            "a detective who tastes other people's emotions and loses a little of his senses with every case",
         )
         self._abort_if_quit()
         if self._take_skip():
@@ -233,8 +249,8 @@ class InitWizard:
         if protag:
             self.profile.protagonist_concept = protag
         flaw = self._prompt_free_input(
-            "主角核心缺陷/矛盾",
-            "例如: 他为破案付出的代价是永久感官损伤，且无法维持亲密关系",
+            "Protagonist's flaw or contradiction",
+            "he solves everyone's problems so that nobody asks about his",
         )
         self._abort_if_quit()
         if self._take_skip():
@@ -242,23 +258,23 @@ class InitWizard:
         if flaw:
             self.profile.protagonist_flaw = flaw
         antag = self._prompt_free_input(
-            "对手/反派概念（如果有）",
-            "例如: 一个精通心理操控的前精神科医生，正在测试Q的人体极限",
+            "Antagonist (if any)",
+            "a former psychiatrist who treats the detective as an experiment",
         )
         self._abort_if_quit()
         if self._take_skip():
             return
         if antag:
             self.profile.antagonist_concept = antag
-        supp = self._prompt_number("核心配角数量", "（主角之外的队友、对手、导师等）", 0, 20, default=3)
+        supp = self._prompt_number("Supporting characters", "(allies, rivals, mentors)", 0, 20, default=3)
         self._abort_if_quit()
         if self._take_skip():
             return
         if supp is not None:
             self.profile.supporting_count = supp
         rel = self._prompt_free_input(
-            "核心关系类型（可选）",
-            "例如: 亦敌亦友的警探搭档、镜像宿敌、师徒传承",
+            "Core relationship (optional)",
+            "rivals who need each other, a mentor with a secret, estranged sisters",
         )
         self._abort_if_quit()
         if self._take_skip():
@@ -269,25 +285,26 @@ class InitWizard:
 
     def _default_character_role_suggestions(self) -> list[dict[str, str]]:
         return [
-            {"type": "导师/引路人", "why": "提供经验、线索与价值参照", "example": "退休老刑警在关键时刻点破线索"},
-            {"type": "搭档/盟友", "why": "与主角并肩行动并形成互动", "example": "性格互补的搭档共同查案"},
-            {"type": "对手/竞争者", "why": "制造压力与持续冲突", "example": "理念相左的同行处处抢先一步"},
-            {"type": "情感纽带", "why": "承载主角的私人动机与软肋", "example": "等待主角回家的家人"},
-            {"type": "信息提供者", "why": "推动调查与情节转折", "example": "掌握内幕消息的线人"},
+            {"type": "Mentor", "why": "offers experience and a standard to measure up to", "example": "a retired detective who spots what everyone missed"},
+            {"type": "Partner", "why": "acts alongside the protagonist and argues with them", "example": "a by-the-book partner paired with a rule breaker"},
+            {"type": "Rival", "why": "keeps up the pressure", "example": "a colleague who is always one step ahead"},
+            {"type": "Emotional anchor", "why": "gives the protagonist something to lose", "example": "a daughter who has stopped returning calls"},
+            {"type": "Source", "why": "brings in information that turns the plot", "example": "a clerk who knows where the records went"},
         ]
 
     def _derive_character_roles(self) -> None:
-        prompt = f"""你是一位经验丰富的类型小说编辑。请根据以下信息，分析这个故事需要哪些角色类型。
+        prompt = f"""You are an experienced editor of genre fiction for US readers. Suggest the character roles this story needs.
 
-故事核心: {self.profile.story_seed}
-类型: {self.profile.genre or '未知'}
-主角: {self.profile.protagonist_concept or '未知'}
-反派: {self.profile.antagonist_concept or '未知'}
+Story idea: {self.profile.story_seed}
+Genre: {self.profile.genre or 'unknown'}
+Protagonist: {self.profile.protagonist_concept or 'unknown'}
+Antagonist: {self.profile.antagonist_concept or 'unknown'}
 
-列出这个故事通常需要的 4-6 个角色类型（不包括主角和反派本身）。
-每个角色类型提供: type(角色类型名称), why(为什么需要这个角色, 20字内), example(一句话示例)
+List 4 to 6 roles, not counting the protagonist and the antagonist. For each give:
+type (name of the role), why (why the story needs it, at most 12 words), example (one sentence).
+Write in American English even if the story idea is in another language.
 
-输出 JSON 数组:
+Output a JSON array:
 [{{"type": "...", "why": "...", "example": "..."}}, ...]"""
         suggestions: list[dict] = []
         try:
@@ -303,13 +320,13 @@ class InitWizard:
         if self.profile.character_suggestions:
             print()
             print("  " + "\u2500" * 25)
-            print("  LLM 分析: 你的故事可能需要以下角色类型:\n")
+            print("  Your story may need these roles:\n")
             for i, s in enumerate(self.profile.character_suggestions, 1):
                 print(f"  [{i}] {s.get('type', '?')}")
-                print(f"      需要原因: {s.get('why', '?')}")
-                print(f"      示例: {s.get('example', '?')}")
+                print(f"      Why: {s.get('why', '?')}")
+                print(f"      Example: {s.get('example', '?')}")
                 print()
-            print("  这些建议将传给 Agent，你不需要额外操作。")
+            print("  These suggestions are passed on automatically.")
 
     def _stage_6_review(self) -> None:
         while True:
@@ -317,7 +334,7 @@ class InitWizard:
             self._print_header(6, 5, "Review")
             score = self.profile.completeness_score()
             bar = self._score_bar(score, 14)
-            print(f"  总完整度: {bar} {score:.0%}")
+            print(f"  Completeness: {bar} {score:.0%}")
             print()
             for name, (s, missing) in report.items():
                 color = "\U0001f7e2" if s >= 0.7 else "\U0001f7e1" if s >= 0.3 else "\U0001f534"
@@ -326,7 +343,7 @@ class InitWizard:
                 for m in missing:
                     print(f"       \u26a0  {m}")
             print()
-            action = input("  [c] 确认开始  [r1-r5] 回到某阶段修改  [q] 退出\n  \u2192 ").strip().lower()
+            action = input("  [c] start  [r1-r5] go back to a stage  [q] quit\n  \u2192 ").strip().lower()
             if action == "c":
                 break
             elif action == "q":
@@ -337,11 +354,11 @@ class InitWizard:
                     if 1 <= n <= 5:
                         self._reedit_stage(n)
                     else:
-                        print(f"  无效选项: {action}")
+                        print(f"  Invalid option: {action}")
                 except ValueError:
-                    print(f"  无效选项: {action}")
+                    print(f"  Invalid option: {action}")
             else:
-                print(f"  无效选项: {action}")
+                print(f"  Invalid option: {action}")
 
     def _reedit_stage(self, n: int) -> None:
         if n == 1:
@@ -349,7 +366,7 @@ class InitWizard:
             self.profile.story_seed = ""
             self._stage_1_story_seed()
             if not self.profile.story_seed.strip():
-                self.profile.story_seed = original if original.strip() else "\uff08\u5f85\u8865\u5145\uff09"
+                self.profile.story_seed = original if original.strip() else "(to be added)"
         elif n == 2:
             self._stage_2_genre()
         elif n == 3:
@@ -367,21 +384,20 @@ class InitWizard:
                 value = item.strip()
                 if value and value not in cleaned:
                     cleaned.append(value)
-        if "\u81ea\u884c\u8f93\u5165" not in cleaned:
-            cleaned.append("\u81ea\u884c\u8f93\u5165")
+        if CUSTOM_OPTION not in cleaned:
+            cleaned.append(CUSTOM_OPTION)
         return cleaned
 
     def _suggest(self, context: str, instruction: str, fallback: list[str]) -> list[str]:
         fallback_options = self._with_self_input(list(fallback))
         if not self.profile.story_seed:
             return fallback_options
-        prompt = f"""基于以下创作信息，为「{instruction}」生成 3-4 个最匹配的选项。每个选项应是一句话，简洁明了。
+        prompt = f"""Suggest 3 or 4 options for {instruction}. Each option is a short phrase in American English, even if the story is in another language.
 
-故事: {self.profile.story_seed}
-已有设定: genre={self.profile.genre}, tone={self.profile.tone}, setting={self.profile.setting_type}
+Story: {self.profile.story_seed}
+Already chosen: genre={self.profile.genre}, tone={self.profile.tone}, setting={self.profile.setting_type}
 
-输出 JSON: {{"options": ["选项1", "选项2", "选项3"]}}
-只输出 JSON，不要其他文字。"""
+Output only JSON: {{"options": ["<option>", "<option>", "<option>"]}}"""
         try:
             raw = _invoke(self.llm, prompt)
             data = _extract_json(raw)
@@ -400,29 +416,19 @@ class InitWizard:
 
     def _default_subgenres(self, genre: str) -> list[str]:
         g = genre.lower() if genre else ""
-        if "\u60ac\u7591" in g:
-            return ["\u672c\u683c\u63a8\u7406\uff08\u903b\u8f91\u89e3\u8c1c\uff09", "\u793e\u4f1a\u6d3e\uff08\u5173\u6ce8\u793e\u4f1a\u95ee\u9898\uff09", "\u53d8\u683c\u63a8\u7406\uff08\u8d85\u5e38\u8981\u7d20\uff09", "\u81ea\u884c\u8f93\u5165"]
-        if "\u72af\u7f6a" in g:
-            return ["\u8fde\u73af\u6740\u624b", "\u8b66\u532a\u5bf9\u6297", "\u9ed1\u5e2e/\u9ed1\u8272\u7535\u5f71", "\u81ea\u884c\u8f93\u5165"]
-        if "\u5947\u5e7b" in g:
-            return ["\u9ad8\u9b54\u53f2\u8bd7", "\u4f4e\u9b54\u5199\u5b9e", "\u90fd\u5e02\u5947\u5e7b", "\u81ea\u884c\u8f93\u5165"]
-        if "\u79d1\u5e7b" in g:
-            return ["\u786c\u79d1\u5e7b", "\u8d5b\u535a\u670b\u514b", "\u592a\u7a7a\u6b4c\u5267", "\u81ea\u884c\u8f93\u5165"]
-        if "\u6821\u56ed" in g or "\u9752\u6625" in g:
-            return ["\u6e29\u99a8\u6cbb\u6108", "\u9752\u6625\u75db\u611f", "\u70ed\u8840\u6210\u957f", "\u81ea\u884c\u8f93\u5165"]
-        return ["\u81ea\u884c\u8f93\u5165"]
+        for keyword, options in _SUBGENRES:
+            if keyword in g:
+                return [*options, CUSTOM_OPTION]
+        return [CUSTOM_OPTION]
 
     def _prompt_choice(self, label: str, options: list[str], allow_skip: bool = False) -> str | None:
         print(f"  [{label}]")
         if not options:
             return self._prompt_free_input_no_label("  \u2192 ")
         for i, opt in enumerate(options, 1):
-            if opt == "\u81ea\u884c\u8f93\u5165":
-                print(f"  [{i}] \u81ea\u884c\u8f93\u5165")
-            else:
-                print(f"  [{i}] {opt}")
-        skip_hint = " / [s] \u8df3\u8fc7" if allow_skip else ""
-        hint = f"  \u8f93\u5165\u5e8f\u53f7 (1-{len(options)}{skip_hint})" + " \u2192 "
+            print(f"  [{i}] {opt}")
+        skip_hint = ", s to skip" if allow_skip else ""
+        hint = f"  Enter a number (1-{len(options)}{skip_hint})" + " \u2192 "
         while True:
             raw = input(hint).strip()
             lowered = raw.lower()
@@ -434,8 +440,8 @@ class InitWizard:
             try:
                 idx = int(raw)
                 if 1 <= idx <= len(options):
-                    if options[idx - 1] == "\u81ea\u884c\u8f93\u5165":
-                        val = input("  \u81ea\u884c\u8f93\u5165 \u2192 ").strip()
+                    if options[idx - 1] == CUSTOM_OPTION:
+                        val = input("  Your answer \u2192 ").strip()
                         print()
                         if val.lower() == "q":
                             raise SystemExit(0)
@@ -446,14 +452,14 @@ class InitWizard:
                 if raw:
                     print()
                     return raw
-            skip_hint = " 或 s" if allow_skip else ""
-            print(f"  无效选项，请输入 1-{len(options)}{skip_hint}")
+            skip_hint = " or s" if allow_skip else ""
+            print(f"  Invalid option. Enter 1-{len(options)}{skip_hint}.")
 
     def _prompt_free_input(self, label: str, example: str = "") -> str | None:
         print(f"  [{label}]")
         if example:
-            print(f"  \u793a\u4f8b: {example}")
-        ans = input("  (\u7559\u7a7a\u8df3\u8fc7) \u2192 ").strip()
+            print(f"  For example: {example}")
+        ans = input("  (leave empty to skip) \u2192 ").strip()
         print()
         lowered = ans.lower()
         if lowered == "q":
@@ -478,7 +484,7 @@ class InitWizard:
 
     def _prompt_number(self, label: str, hint: str, min_val: int, max_val: int, default: int) -> int | None:
         print(f"  [{label}] {hint}")
-        ans = input(f"  (\u9ed8\u8ba4 {default}, \u7559\u7a7a\u8df3\u8fc7) \u2192 ").strip()
+        ans = input(f"  (default {default}, leave empty to use it) \u2192 ").strip()
         print()
         lowered = ans.lower()
         if lowered == "q":
@@ -493,7 +499,7 @@ class InitWizard:
             val = int(ans)
             if min_val <= val <= max_val:
                 return val
-            print(f"  \u8f93\u5165\u8d85\u51fa\u8303\u56f4 ({min_val}-{max_val})\uff0c\u4f7f\u7528\u9ed8\u8ba4\u503c {default}")
+            print(f"  Out of range ({min_val}-{max_val}); using the default, {default}")
         except ValueError:
             pass
         return default

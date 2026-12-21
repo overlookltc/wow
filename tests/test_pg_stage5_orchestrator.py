@@ -165,7 +165,7 @@ def test_init_project_persists_project_13_l2_l1_and_returns_proposal(pg_pool, tm
     pid, proposal = orch.init_project_with_proposal("fog_city_case")
 
     assert pid == "fog_city_case"
-    assert "# 《创作方案确认书》" in proposal
+    assert "# Story Proposal" in proposal
     assert "雾城档案" in proposal
     assert not list(tmp_path.rglob("project_proposal.md"))
 

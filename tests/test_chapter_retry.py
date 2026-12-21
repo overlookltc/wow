@@ -109,7 +109,7 @@ def test_unavailable_review_ends_attempt_without_rewrite(pg_pool):
 
 
 def test_n9_revise_loops_back_within_budget(pg_pool):
-    n9_revise = '{"overall_verdict": "Revise", "theme_re_anchor指令": "anchor"}'
+    n9_revise = '{"overall_verdict": "Revise", "theme_re_anchor": "anchor"}'
     llm = RecordingLLM([N4, *draft("v1"), N8_PASS, n9_revise, *draft("v2"), N8_PASS, N9_PASS, N10])
     result = run_graph(llm)
     assert result["n7_prose"] == "v2"

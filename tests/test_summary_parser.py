@@ -43,9 +43,9 @@ def test_real_run_shapes_are_mapped():
     (loc,) = summary.state_changes.location_deltas
     assert (loc.id, loc.status) == ("霓渊-下环", "执法堂缉拿定位")
     assert summary.state_changes.character_deltas[0].stress_level == "8"
-    assert summary.new_elements == ["黑市中间人（character）：业债风险关联者",
-                                    "只读灵根日志（item）：游离于灵网审计之外", "旁路补丁"]
-    assert summary.unresolved_threads == ["谁在追踪陈砚", "苏鸢的判决：封存"]
+    assert summary.new_elements == ["黑市中间人 (character): 业债风险关联者",
+                                    "只读灵根日志 (item): 游离于灵网审计之外", "旁路补丁"]
+    assert summary.unresolved_threads == ["谁在追踪陈砚", "苏鸢的判决: 封存"]
     assert dropped == ["seed_deltas[2]: ValueError"]  # only the id-less item is lost
 
 
@@ -61,7 +61,7 @@ def test_well_formed_summary_round_trips():
 
 def test_template_title_is_ignored_and_junk_tolerated():
     summary, dropped = coerce_chapter_summary(
-        {"title": "本章标题", "key_events": "not a list", "state_changes": ["bad"], "new_elements": None}, "CH_009")
+        {"title": "<the title, without the chapter number>", "key_events": "not a list", "state_changes": ["bad"], "new_elements": None}, "CH_009")
     assert (summary.chapter_id, summary.title, summary.key_events) == ("CH_009", "", [])
     assert dropped == []
 

@@ -195,22 +195,22 @@ def test_prompt_choice_preserves_case_and_handles_control_keys():
     wiz = InitWizard(lambda _p: "{}")
 
     with patch("builtins.input", side_effect=["Cyberpunk Noir"]):
-        assert wiz._prompt_choice("类型", ["悬疑", "自行输入"], allow_skip=True) == "Cyberpunk Noir"
+        assert wiz._prompt_choice("类型", ["悬疑", "Type my own"], allow_skip=True) == "Cyberpunk Noir"
 
     with patch("builtins.input", side_effect=["2", "Cyberpunk NOIR"]):
-        assert wiz._prompt_choice("类型", ["悬疑", "自行输入"], allow_skip=True) == "Cyberpunk NOIR"
+        assert wiz._prompt_choice("类型", ["悬疑", "Type my own"], allow_skip=True) == "Cyberpunk NOIR"
 
     with patch("builtins.input", side_effect=["S"]):
-        assert wiz._prompt_choice("类型", ["悬疑", "自行输入"], allow_skip=True) is None
+        assert wiz._prompt_choice("类型", ["悬疑", "Type my own"], allow_skip=True) is None
 
     with patch("builtins.input", side_effect=["Q"]):
         with pytest.raises(SystemExit) as exc_info:
-            wiz._prompt_choice("类型", ["悬疑", "自行输入"], allow_skip=True)
+            wiz._prompt_choice("类型", ["悬疑", "Type my own"], allow_skip=True)
         assert exc_info.value.code == 0
 
     with patch("builtins.input", side_effect=["2", "Q"]):
         with pytest.raises(SystemExit) as exc_info:
-            wiz._prompt_choice("类型", ["悬疑", "自行输入"], allow_skip=True)
+            wiz._prompt_choice("类型", ["悬疑", "Type my own"], allow_skip=True)
         assert exc_info.value.code == 0
 
 
@@ -230,7 +230,7 @@ def test_reedit_story_seed_restores_original_when_skipped_or_empty():
     wiz_empty = InitWizard(lambda _p: "{}")
     with patch("builtins.input", side_effect=["s"]):
         wiz_empty._reedit_stage(1)
-    assert wiz_empty.profile.story_seed == "（待补充）"
+    assert wiz_empty.profile.story_seed == "(to be added)"
 
     wiz_changed = InitWizard(lambda _p: "{}")
     wiz_changed.profile.story_seed = "Original Seed"

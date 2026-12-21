@@ -305,7 +305,7 @@ def test_relationship_target_created_when_not_registered(pg_pool):
     assert len(target_entries) == 1
     assert target_entries[0].chapter == "CH_001"
     assert target_entries[0].role_in_chapter == "supporting"
-    assert "关系变更" in target_entries[0].key_action
+    assert "Relationship change" in target_entries[0].key_action
 
 
 def test_unregistered_relationship_target_appearance_not_duplicated(pg_pool):

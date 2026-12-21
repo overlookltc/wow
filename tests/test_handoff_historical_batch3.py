@@ -145,7 +145,7 @@ def test_enhanced_direction_fields_all_appear_in_proposal(pg_pool):
     )
     orch = NovelOrchestrator(ScriptedLLM())
     _pid, proposal = orch.init_project_with_proposal(direction)
-    assert "## 创作偏好" in proposal
+    assert "## Preferences" in proposal
     for value in (
         "第一人称限知",
         "单元+主线混合",

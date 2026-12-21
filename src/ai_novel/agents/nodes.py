@@ -66,13 +66,68 @@ def veto_reason(audit: dict[str, Any], limit: int = 600) -> str:
     if isinstance(vetoed_beats, list):
         for beat in vetoed_beats:
             parts.append(json.dumps(beat, ensure_ascii=False) if isinstance(beat, (dict, list)) else str(beat))
-    for key in ("corrected_beat", "修正建议"):
+    for key in ("corrected_beat", "fix_suggestion"):
         value = audit.get(key)
         if value:
             text = json.dumps(value, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value)
             parts.append(f"{key}: {text}")
-    reason = "; ".join(parts) or "角色行为与人设不符（未给出具体节拍）"
+    reason = "; ".join(parts) or "a character acts against their profile (no beat was named)"
     return reason[:limit]
+
+
+def _chapter_brief(state: ChapterState, l2_store: L2Store) -> dict[str, Any]:
+    """The N4 decisions the writing and review nodes need: number, POV, flashback, ending.
+
+    N4's full output only reaches N5, and the beat sheet has no field for the POV.
+    """
+    decision = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
+    pov = decision.get("pov_decision")
+    if not isinstance(pov, dict):
+        pov = {}
+    char_id = pov.get("selected_pov")
+    if not isinstance(char_id, str) or not char_id.strip():
+        char_id = "PROTAG"
+    distance = pov.get("narrative_distance")
+    brief: dict[str, Any] = {
+        "chapter_number": state.chapter_seq,
+        "pov": {
+            "id": char_id,
+            "name": _character_name(l2_store, char_id),
+            "narrative_distance": distance if isinstance(distance, str) and distance.strip() else "close",
+        },
+        "ending_type": decision.get("cliffhanger_type") or "",
+        "ending": decision.get("cliffhanger_precision") or "",
+    }
+    flashback = _flashback_annotation(decision)
+    if flashback:
+        brief["flashback"] = flashback
+    return brief
+
+
+def _character_name(l2_store: L2Store, char_id: str) -> str:
+    nodes = l2_store.read_payload("Character_Graph").get("nodes")
+    for node in nodes if isinstance(nodes, list) else []:
+        if isinstance(node, dict) and node.get("char_id") == char_id and node.get("name"):
+            return str(node["name"])
+    if char_id == "PROTAG":
+        protagonist = l2_store.read_payload("Psycho_Matrix").get("protagonist")
+        if isinstance(protagonist, dict) and protagonist.get("name"):
+            return str(protagonist["name"])
+    return char_id
+
+
+def _flashback_annotation(decision: dict[str, Any]) -> dict[str, Any] | None:
+    """N4's flashback annotation when a flashback is enabled, else None."""
+    pov = decision.get("pov_decision")
+    if not isinstance(pov, dict):
+        pov = {}
+    annotation = pov.get("flashback_annotation") or decision.get("flashback_annotation")
+    if not isinstance(annotation, dict):
+        annotation = {}
+    flag = pov.get("flashback_enabled") or decision.get("flashback_enabled")
+    if isinstance(flag, str):
+        flag = flag.strip().lower() in ("true", "yes", "1")
+    return annotation if annotation.get("enabled") or flag is True else None
 
 
 def _run_review(llm: LLMType, ctx: str, verdict_key: str, reviewer: str) -> dict[str, Any]:
@@ -133,7 +188,7 @@ def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
             "seeds_to_plant": [],
             "seeds_to_resolve": [],
             "mandatory_recovery_command": None,
-            "cliffhanger_type": "悬念",
+            "cliffhanger_type": "suspense",
             "cliffhanger_precision": "",
             "decision_matrix": {"logic_fit_score": 7, "emotional_impact_score": 6},
             "reasoning": "default",
@@ -150,16 +205,19 @@ def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
 def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
     def n5(state: ChapterState) -> dict[str, Any]:
         n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
+        task_input: dict[str, Any] = {
+            "n4_decision": n4_state,
+            "chapter_seq": state.chapter_seq,
+            "revise_notes": state.revise_notes,
+        }
+        if state.n5_beat_sheet is not None and "N5" not in state.fallbacks:
+            task_input["previous_beat_sheet"] = state.n5_beat_sheet.model_dump()
         ctx = assemble_context(
             "plot-architect",
             l2_store,
             l1_buffer,
             l3_builder,
-            task_input={
-                "n4_decision": n4_state,
-                "chapter_seq": state.chapter_seq,
-                "revise_notes": state.revise_notes,
-            },
+            task_input=task_input,
             system_instruction=get_prompt("plot-architect"),
         )
         parsed = _parse_node_output(llm(ctx), "N5", state.chapter_seq)
@@ -216,16 +274,8 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
             task_input["heat_ranking"] = popularity
 
         # Inject snapshot data if flashback is enabled
-        pov_decision = n4_state.get("pov_decision")
-        if not isinstance(pov_decision, dict):
-            pov_decision = {}
-        fb_annotation = pov_decision.get("flashback_annotation") or n4_state.get("flashback_annotation")
-        if not isinstance(fb_annotation, dict):
-            fb_annotation = {}
-        fb_flag = pov_decision.get("flashback_enabled") or n4_state.get("flashback_enabled")
-        if isinstance(fb_flag, str):
-            fb_flag = fb_flag.strip().lower() in ("true", "yes", "1")
-        if fb_annotation.get("enabled") or fb_flag is True:
+        fb_annotation = _flashback_annotation(n4_state)
+        if fb_annotation is not None:
             target_chapter = fb_annotation.get("target_chapter", "")
             if isinstance(target_chapter, str) and target_chapter:
                 from ai_novel.memory.timeline_engine import TimelineEngine
@@ -255,7 +305,7 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
             "vetoed_beats": [],
             "character_states": {},
             "motivation_trace": "",
-            "修正建议": "",
+            "fix_suggestion": "",
         }
         audit = parsed if parsed is not None else default
         return {"n3_character_audit": audit,
@@ -272,7 +322,9 @@ def make_n6_dialog(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
             l3_builder,
             task_input={
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+                "chapter_brief": _chapter_brief(state, l2_store),
                 "audit": state.n3_character_audit,
+                "revise_notes": state.revise_notes,
             },
             system_instruction=get_prompt("dialog-specialist"),
         )
@@ -290,16 +342,21 @@ def make_n6_dialog(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
 
 def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
     def n7(state: ChapterState) -> dict[str, Any]:
+        task_input: dict[str, Any] = {
+            "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+            "chapter_brief": _chapter_brief(state, l2_store),
+            "dialog": state.n6_dialog_scene,
+            "audit": state.n3_character_audit,
+            "revise_notes": state.revise_notes,
+        }
+        if state.n7_prose.strip():
+            task_input["previous_draft"] = state.n7_prose
         ctx = assemble_context(
             "editor",
             l2_store,
             l1_buffer,
             l3_builder,
-            task_input={
-                "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
-                "dialog": state.n6_dialog_scene,
-                "audit": state.n3_character_audit,
-            },
+            task_input=task_input,
             system_instruction=get_prompt("editor"),
         )
         prose = strip_unstorable_chars(llm(ctx))
@@ -331,6 +388,7 @@ def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
             l3_builder,
             task_input={
                 "prose": state.n7_prose,
+                "chapter_brief": _chapter_brief(state, l2_store),
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             },
             system_instruction=get_prompt("beta-reader"),
@@ -362,10 +420,10 @@ def make_n9_critic(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
         )
         report = _run_review(llm, ctx, "overall_verdict", "BookCritic(N9)")
 
-        # Feed-forward: if Revise/Reject, append re-anchor instruction for N5
+        # Feed-forward: if Revise/Reject, append notes on the writing and the theme
         updates: dict[str, Any] = {"n9_critic_report": report}
         if report.get("overall_verdict") in ("Revise", "Reject"):
-            notes = report.get("theme_re_anchor指令", "")
+            notes = "; ".join(str(report[key]) for key in ("revision_notes", "theme_re_anchor") if report.get(key))
             if notes:
                 updates["revise_notes"] = state.revise_notes + [f"BookCritic: {notes}"]
         return updates

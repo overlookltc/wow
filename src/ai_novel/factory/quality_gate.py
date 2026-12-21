@@ -48,7 +48,7 @@ def scores_below_thresholds(
 ) -> list[str]:
     scores = _scores_mapping(report)
     if scores is None:
-        return ["scores 非对象"]
+        return ["scores is not an object"]
     if not isinstance(thresholds, dict):
         return []
     misses: list[str] = []
@@ -69,11 +69,11 @@ def scores_below_thresholds(
 def low_scores(report: dict[str, Any]) -> list[str]:
     scores = _scores_mapping(report)
     if scores is None:
-        return ["scores 非对象"]
+        return ["scores is not an object"]
     bad: list[str] = []
     for key, value in scores.items():
         if not _is_number(value):
-            bad.append(f"{key}={value}(非法分值)")
+            bad.append(f"{key}={value} (invalid score)")
         elif value < 6:
             bad.append(f"{key}={value}")
     return bad

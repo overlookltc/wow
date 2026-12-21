@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import logging
+import re
 from typing import Any, Callable
 
 from pydantic import ValidationError
@@ -26,14 +27,16 @@ from ai_novel.models import (
 logger = logging.getLogger(__name__)
 
 # Prompt-template values the model sometimes echoes back verbatim.
-_PLACEHOLDER_TITLES = {"本章标题", "string", "title"}
+_PLACEHOLDER_TITLES = {"string", "title"}
+_PLACEHOLDER = re.compile(r"<[^<>]*>")
 
 
 def _text(value: Any) -> str:
     if value is None:
         return ""
     if isinstance(value, str):
-        return value.strip()
+        text = value.strip()
+        return "" if _PLACEHOLDER.fullmatch(text) else text
     if isinstance(value, (dict, list)):
         return json.dumps(value, ensure_ascii=False)
     return str(value)
@@ -53,8 +56,8 @@ def _strings(values: Any) -> list[str]:
             name = _text(_first(v, "name", "title", "id", "thread"))
             kind = _text(_first(v, "type", "kind"))
             desc = _text(_first(v, "description", "desc", "detail", "note", "status"))
-            label = f"{name}（{kind}）" if name and kind else (name or kind)
-            text = f"{label}：{desc}" if label and desc else (label or desc)
+            label = f"{name} ({kind})" if name and kind else (name or kind)
+            text = f"{label}: {desc}" if label and desc else (label or desc)
         else:
             text = _text(v)
         if text:
