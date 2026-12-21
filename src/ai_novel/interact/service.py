@@ -1,19 +1,39 @@
+"""Stateless PostgreSQL-backed interaction service using row locks and ACID transactions."""
 from __future__ import annotations
+
 import uuid
-from datetime import datetime, timezone, timedelta
-from pathlib import Path
-from typing import Any
+from contextlib import contextmanager
+from datetime import datetime, timedelta, timezone
+from typing import Any, Iterator
 
-from filelock import FileLock
+import psycopg
 
-from ai_novel.interact.models import PlotChoice, PlotOption, CharacterPoll, CharacterCandidate, VoteRecord
+from ai_novel.db.pg_pool import PGPool
+from ai_novel.interact.models import (
+    CharacterCandidate,
+    CharacterPoll,
+    PlotChoice,
+    PlotOption,
+    VoteRecord,
+)
 from ai_novel.interact.store import InteractStore
 from ai_novel.utils import validate_path_segment
 
 
+@contextmanager
+def _tx(conn: psycopg.Connection[Any] | None) -> Iterator[psycopg.Connection[Any]]:
+    if conn is not None:
+        yield conn
+        return
+    with PGPool.transaction() as pooled:
+        yield pooled
+
+
 class InteractService:
-    def __init__(self, project_dir: Path | str):
-        self.store = InteractStore(project_dir)
+    """Reader plot choices and character polls serialized by PostgreSQL row locks."""
+
+    def __init__(self) -> None:
+        self.store = InteractStore()
 
     @staticmethod
     def _validate_choice_id(choice_id: str, message: str) -> None:
@@ -29,15 +49,6 @@ class InteractService:
         except ValueError:
             raise ValueError(message) from None
 
-    def _choice_lock(self, choice_id: str) -> FileLock:
-        workspace = Path(getattr(self.store, "_workspace", self.store.root))
-        return FileLock(str(workspace / f".choice_{choice_id}.lock"))
-
-    def _poll_lock(self, project_id: str) -> FileLock:
-        validate_path_segment(project_id, field_name="project_id")
-        workspace = Path(getattr(self.store, "_workspace", self.store.root))
-        return FileLock(str(workspace / f".poll_{project_id}.lock"))
-
     def create_plot_choice(
         self,
         project_id: str,
@@ -48,7 +59,9 @@ class InteractService:
         options: list[PlotOption],
         deadline_days: int = 7,
         deadline: datetime | None = None,
+        conn: psycopg.Connection[Any] | None = None,
     ) -> PlotChoice:
+        validate_path_segment(project_id, field_name="project_id")
         choice = PlotChoice(
             choice_id=f"pc_{uuid.uuid4().hex[:8]}",
             project_id=project_id,
@@ -59,25 +72,38 @@ class InteractService:
             deadline=deadline or datetime.now(timezone.utc) + timedelta(days=deadline_days),
             options=options,
         )
-        self.store.save_plot_choice(choice)
+        self.store.save_plot_choice(choice, conn=conn)
         return choice
 
-    def get_plot_choice(self, choice_id: str) -> PlotChoice | None:
-        return self.store.get_plot_choice(choice_id)
+    def get_plot_choice(
+        self,
+        choice_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> PlotChoice | None:
+        return self.store.get_plot_choice(choice_id, conn=conn)
 
-    def list_plot_choices(self, project_id: str) -> list[PlotChoice]:
-        return self.store.list_plot_choices(project_id)
+    def list_plot_choices(
+        self,
+        project_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[PlotChoice]:
+        return self.store.list_plot_choices(project_id, conn=conn)
 
-    def _require_plot_option(self, choice: PlotChoice, option_id: str) -> None:
+    @staticmethod
+    def _require_plot_option(choice: PlotChoice, option_id: str) -> None:
         if not any(opt.option_id == option_id for opt in choice.options):
             raise ValueError("Plot choice option not found")
 
-    def vote_plot_choice(self, user_id: str, choice_id: str, option_id: str) -> PlotChoice:
+    def vote_plot_choice(
+        self,
+        user_id: str,
+        choice_id: str,
+        option_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> PlotChoice:
         self._validate_choice_id(choice_id, "Plot choice not found or not active")
-        if self.store.get_plot_choice(choice_id) is None:
-            raise ValueError("Plot choice not found or not active")
-        with self._choice_lock(choice_id):
-            choice = self.store.get_plot_choice(choice_id)
+        with _tx(conn) as c:
+            choice = self.store.get_plot_choice(choice_id, for_update=True, conn=c)
             if choice is None or choice.status != "active":
                 raise ValueError("Plot choice not found or not active")
             deadline = choice.deadline
@@ -87,39 +113,42 @@ class InteractService:
                 if deadline <= datetime.now(timezone.utc):
                     raise ValueError("Plot choice voting has closed")
             self._require_plot_option(choice, option_id)
-            existing = self.store.get_user_vote(user_id, choice_id)
+            existing = self.store.get_user_vote(user_id, choice_id, conn=c)
             if existing and existing.option_id == option_id:
-                self.store.recompute_counts("plot_choice", choice_id)
-                return self.store.get_plot_choice(choice_id)
-            # The vote record (one per user per choice, upserted) is the source of truth;
-            # counts are recomputed from the records rather than incremented in place.
-            self.store.record_vote(VoteRecord(
-                vote_id=f"v_{uuid.uuid4().hex[:8]}",
-                user_id=user_id,
-                poll_type="plot_choice",
-                poll_id=choice_id,
-                option_id=option_id,
-            ))
-            self.store.recompute_counts("plot_choice", choice_id)
-            return self.store.get_plot_choice(choice_id)
+                self.store.recompute_counts("plot_choice", choice_id, conn=c)
+                return self.store.get_plot_choice(choice_id, conn=c)  # type: ignore[return-value]
+            self.store.record_vote(
+                VoteRecord(
+                    vote_id=f"v_{uuid.uuid4().hex[:8]}",
+                    user_id=user_id,
+                    poll_type="plot_choice",
+                    poll_id=choice_id,
+                    option_id=option_id,
+                ),
+                conn=c,
+            )
+            return self.store.get_plot_choice(choice_id, conn=c)  # type: ignore[return-value]
 
-    def close_plot_choice(self, choice_id: str, winner_option_id: str | None = None) -> PlotChoice:
-        """Resolve a plot choice.
+    def close_plot_choice(
+        self,
+        choice_id: str,
+        winner_option_id: str | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> PlotChoice:
+        """Resolve a plot choice atomically under a row lock.
 
         If ``winner_option_id`` is given (e.g. from the weighted-vote rule) it is
         used as-is; otherwise the option with the most raw votes wins.
         """
         self._validate_choice_id(choice_id, "Plot choice not found")
-        if self.store.get_plot_choice(choice_id) is None:
-            raise ValueError("Plot choice not found")
-        with self._choice_lock(choice_id):
-            choice = self.store.get_plot_choice(choice_id)
+        with _tx(conn) as c:
+            choice = self.store.get_plot_choice(choice_id, for_update=True, conn=c)
             if choice is None:
                 raise ValueError("Plot choice not found")
             if choice.status != "active":
                 return choice
-            self.store.recompute_counts("plot_choice", choice_id)
-            choice = self.store.get_plot_choice(choice_id)
+            self.store.recompute_counts("plot_choice", choice_id, conn=c)
+            choice = self.store.get_plot_choice(choice_id, conn=c)
             if choice is None:
                 raise ValueError("Plot choice not found")
             if winner_option_id is not None:
@@ -134,7 +163,7 @@ class InteractService:
                         winner = opt.option_id
             choice.status = "resolved"
             choice.winner_option_id = winner
-            self.store.save_plot_choice(choice)
+            self.store.save_plot_choice(choice, conn=c)
             return choice
 
     def create_character_poll(
@@ -143,7 +172,9 @@ class InteractService:
         week_label: str,
         question: str,
         candidates: list[CharacterCandidate],
+        conn: psycopg.Connection[Any] | None = None,
     ) -> CharacterPoll:
+        validate_path_segment(project_id, field_name="project_id")
         poll = CharacterPoll(
             poll_id=f"cp_{uuid.uuid4().hex[:8]}",
             project_id=project_id,
@@ -152,50 +183,77 @@ class InteractService:
             description="",
             candidates=candidates,
         )
-        validate_path_segment(project_id, field_name="project_id")
-        with self._poll_lock(project_id):
-            self.store.close_active_character_polls(project_id, datetime.now(timezone.utc))
-            self.store.save_character_poll(poll)
+        with _tx(conn) as c:
+            # Lock the owning project row so concurrent poll creation on the same
+            # project cannot leave two polls active simultaneously.
+            proj = c.execute(
+                "SELECT project_id FROM projects WHERE project_id = %s FOR UPDATE",
+                (project_id,),
+            ).fetchone()
+            if proj is None:
+                raise ValueError(f"Project not found: {project_id}")
+            self.store.close_active_character_polls(
+                project_id, datetime.now(timezone.utc), conn=c
+            )
+            self.store.save_character_poll(poll, conn=c)
         return poll
 
-    def get_character_poll(self, poll_id: str) -> CharacterPoll | None:
-        return self.store.get_character_poll(poll_id)
+    def get_character_poll(
+        self,
+        poll_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> CharacterPoll | None:
+        return self.store.get_character_poll(poll_id, conn=conn)
 
-    def list_character_polls(self, project_id: str) -> list[CharacterPoll]:
-        return self.store.list_character_polls(project_id)
+    def list_character_polls(
+        self,
+        project_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[CharacterPoll]:
+        return self.store.list_character_polls(project_id, conn=conn)
 
-    def _require_poll_candidate(self, poll: CharacterPoll, candidate_id: str) -> None:
+    @staticmethod
+    def _require_poll_candidate(poll: CharacterPoll, candidate_id: str) -> None:
         if not any(c.candidate_id == candidate_id for c in poll.candidates):
             raise ValueError("Character poll candidate not found")
 
-    def vote_character_poll(self, user_id: str, poll_id: str, candidate_id: str) -> CharacterPoll:
+    def vote_character_poll(
+        self,
+        user_id: str,
+        poll_id: str,
+        candidate_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> CharacterPoll:
         self._validate_poll_id(poll_id, "Character poll not found or not active")
-        poll = self.store.get_character_poll(poll_id)
-        if poll is None:
-            raise ValueError("Character poll not found or not active")
-        with self._poll_lock(poll.project_id):
-            poll = self.store.get_character_poll(poll_id)
+        with _tx(conn) as c:
+            poll = self.store.get_character_poll(poll_id, for_update=True, conn=c)
             if poll is None or poll.status != "active":
                 raise ValueError("Character poll not found or not active")
             self._require_poll_candidate(poll, candidate_id)
-            existing = self.store.get_user_vote(user_id, poll_id)
+            existing = self.store.get_user_vote(user_id, poll_id, conn=c)
             if existing and existing.candidate_id == candidate_id:
-                self.store.recompute_counts("character_poll", poll_id)
-                return self.store.get_character_poll(poll_id)
-            self.store.record_vote(VoteRecord(
-                vote_id=f"v_{uuid.uuid4().hex[:8]}",
-                user_id=user_id,
-                poll_type="character_poll",
-                poll_id=poll_id,
-                candidate_id=candidate_id,
-            ))
-            self.store.recompute_counts("character_poll", poll_id)
-            return self.store.get_character_poll(poll_id)
+                self.store.recompute_counts("character_poll", poll_id, conn=c)
+                return self.store.get_character_poll(poll_id, conn=c)  # type: ignore[return-value]
+            self.store.record_vote(
+                VoteRecord(
+                    vote_id=f"v_{uuid.uuid4().hex[:8]}",
+                    user_id=user_id,
+                    poll_type="character_poll",
+                    poll_id=poll_id,
+                    candidate_id=candidate_id,
+                ),
+                conn=c,
+            )
+            return self.store.get_character_poll(poll_id, conn=c)  # type: ignore[return-value]
 
-    def get_heat_ranking(self, project_id: str) -> list[dict[str, Any]]:
+    def get_heat_ranking(
+        self,
+        project_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[dict[str, Any]]:
         all_votes: dict[str, int] = {}
-        for poll in self.store.list_character_polls(project_id):
-            for c in poll.candidates:
-                all_votes[c.candidate_id] = all_votes.get(c.candidate_id, 0) + c.vote_count
+        for poll in self.store.list_character_polls(project_id, conn=conn):
+            for cand in poll.candidates:
+                all_votes[cand.candidate_id] = all_votes.get(cand.candidate_id, 0) + cand.vote_count
         ranking = sorted(all_votes.items(), key=lambda x: x[1], reverse=True)
         return [{"candidate_id": cid, "heat": heat} for cid, heat in ranking]

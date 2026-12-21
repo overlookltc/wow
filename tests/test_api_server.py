@@ -206,8 +206,30 @@ class TestChapterRoutes:
             _cleanup()
 
 
+def _seed_pg_project() -> None:
+    from datetime import datetime, timezone
+
+    from ai_novel.db.project_repo import ProjectRepository
+    from ai_novel.models import ProjectManifest
+
+    ProjectRepository().upsert(
+        ProjectManifest(
+            project_id=TEST_PROJECT,
+            status="serializing",
+            title="Test Novel",
+            genre="sci-fi",
+            synopsis="A test story.",
+            tags=["悬疑", "文艺"],
+            season="第一季",
+            update_schedule="每周一更",
+            created_at=datetime(2024, 1, 1, tzinfo=timezone.utc),
+            progress={"current_chapter": 2, "total_published_words": 5000},
+        )
+    )
+
+
 class TestUserRoutes:
-    def test_create_user(self):
+    def test_create_user(self, pg_pool):
         response = client.post("/api/users")
         assert response.status_code == 200
         data = response.json()
@@ -215,19 +237,19 @@ class TestUserRoutes:
         assert "user_id" in data["data"]
         assert data["data"]["nickname"] == "一个安静的读者"
 
-    def test_get_user_not_found(self):
+    def test_get_user_not_found(self, pg_pool):
         response = client.get("/api/users/nonexistent")
         assert response.status_code == 404
 
-    def test_users_get_rejects_invalid_user_id_400(self):
+    def test_users_get_rejects_invalid_user_id_400(self, pg_pool):
         response = client.get("/api/users/%5C%5Cevil")
         assert response.status_code == 400
 
-    def test_users_interactions_rejects_invalid_user_id_400(self):
+    def test_users_interactions_rejects_invalid_user_id_400(self, pg_pool):
         response = client.get("/api/users/%5C%5Cevil/interactions")
         assert response.status_code == 400
 
-    def test_users_progress_rejects_invalid_project_id_400(self):
+    def test_users_progress_rejects_invalid_project_id_400(self, pg_pool):
         created = client.post("/api/users").json()["data"]
         response = client.get(
             f"/api/users/{created['user_id']}/progress/%5C%5Cevil",
@@ -237,75 +259,66 @@ class TestUserRoutes:
 
 
 class TestVoteRoutes:
-    def test_vote_choice_returns_400_for_unknown_option(self):
+    def test_vote_choice_returns_400_for_unknown_option(self, pg_pool):
         from ai_novel.interact.service import InteractService
         from ai_novel.interact.models import PlotOption
-        _setup_test_project()
-        try:
-            svc = InteractService(_project_dir())
-            choice = svc.create_plot_choice(
-                TEST_PROJECT, 1, "第一章", "选什么？", "",
-                [PlotOption(option_id="a", label="A", title="A", description="", hint="")]
-            )
-            created = client.post("/api/users")
-            user_id = created.json()["data"]["user_id"]
-            token = created.json()["data"]["api_token"]
-            response = client.post(
-                f"/api/choices/{choice.choice_id}/vote",
-                json={"user_id": user_id, "option_id": "bogus"},
-                headers={"X-User-Token": token},
-            )
-            assert response.status_code == 400
+        _seed_pg_project()
+        svc = InteractService()
+        choice = svc.create_plot_choice(
+            TEST_PROJECT, 1, "第一章", "选什么？", "",
+            [PlotOption(option_id="a", label="A", title="A", description="", hint="")]
+        )
+        created = client.post("/api/users")
+        user_id = created.json()["data"]["user_id"]
+        token = created.json()["data"]["api_token"]
+        response = client.post(
+            f"/api/choices/{choice.choice_id}/vote",
+            json={"user_id": user_id, "option_id": "bogus"},
+            headers={"X-User-Token": token},
+        )
+        assert response.status_code == 400
 
-            # verify totals unchanged
-            choice = svc.get_plot_choice(choice.choice_id)
-            assert choice.total_votes == 0
-        finally:
-            _cleanup()
+        # verify totals unchanged
+        choice = svc.get_plot_choice(choice.choice_id)
+        assert choice.total_votes == 0
 
-    def test_vote_poll_returns_400_for_unknown_candidate(self):
+    def test_vote_poll_returns_400_for_unknown_candidate(self, pg_pool):
         from ai_novel.interact.service import InteractService
         from ai_novel.interact.models import CharacterCandidate
-        _setup_test_project()
-        try:
-            svc = InteractService(_project_dir())
-            poll = svc.create_character_poll(
-                TEST_PROJECT, "2026-W16", "最喜欢谁？",
-                [CharacterCandidate(candidate_id="c1", name="Alice", role="主角", quote="你好")]
-            )
-            created = client.post("/api/users")
-            user_id = created.json()["data"]["user_id"]
-            token = created.json()["data"]["api_token"]
-            response = client.post(
-                f"/api/polls/{poll.poll_id}/vote",
-                json={"user_id": user_id, "candidate_id": "bogus"},
-                headers={"X-User-Token": token},
-            )
-            assert response.status_code == 400
+        _seed_pg_project()
+        svc = InteractService()
+        poll = svc.create_character_poll(
+            TEST_PROJECT, "2026-W16", "最喜欢谁？",
+            [CharacterCandidate(candidate_id="c1", name="Alice", role="主角", quote="你好")]
+        )
+        created = client.post("/api/users")
+        user_id = created.json()["data"]["user_id"]
+        token = created.json()["data"]["api_token"]
+        response = client.post(
+            f"/api/polls/{poll.poll_id}/vote",
+            json={"user_id": user_id, "candidate_id": "bogus"},
+            headers={"X-User-Token": token},
+        )
+        assert response.status_code == 400
 
-            poll = svc.get_character_poll(poll.poll_id)
-            assert poll.total_votes == 0
-        finally:
-            _cleanup()
+        poll = svc.get_character_poll(poll.poll_id)
+        assert poll.total_votes == 0
 
 
 class TestStatsRoutes:
-    def test_get_stats_404(self):
+    def test_get_stats_404(self, pg_pool):
         response = client.get("/api/novels/nonexistent/stats")
         assert response.status_code == 404
 
-    def test_get_stats_success(self):
-        _setup_test_project()
-        try:
-            response = client.get(f"/api/novels/{TEST_PROJECT}/stats")
-            assert response.status_code == 200
-            data = response.json()["data"]
-            assert data["total_chapters"] == 2
-            assert data["total_words"] == 5000
-            assert data["total_interactions"] == 0
-            assert data["total_votes"] == 0
-        finally:
-            _cleanup()
+    def test_get_stats_success(self, pg_pool):
+        _seed_pg_project()
+        response = client.get(f"/api/novels/{TEST_PROJECT}/stats")
+        assert response.status_code == 200
+        data = response.json()["data"]
+        assert data["total_chapters"] == 2
+        assert data["total_words"] == 5000
+        assert data["total_interactions"] == 0
+        assert data["total_votes"] == 0
 
 
 class TestFaultInjection:
@@ -323,16 +336,37 @@ class TestFaultInjection:
         finally:
             _cleanup()
 
-    def test_missing_choice_vote_returns_404(self):
-        response = client.post(
+    def test_missing_choice_vote_returns_404(self, pg_pool):
+        # Unauthenticated request fails auth first (no resource probing leak).
+        unauth = client.post(
             "/api/choices/nonexistent_choice/vote",
             json={"user_id": "u1", "option_id": "a"},
         )
-        assert response.status_code == 404
+        assert unauth.status_code == 404
+        assert unauth.json()["detail"] == "User not found"
 
-    def test_missing_poll_vote_returns_404(self):
+        created = client.post("/api/users").json()["data"]
         response = client.post(
+            "/api/choices/nonexistent_choice/vote",
+            json={"user_id": created["user_id"], "option_id": "a"},
+            headers={"X-User-Token": created["api_token"]},
+        )
+        assert response.status_code == 404
+        assert response.json()["detail"] == "Choice not found"
+
+    def test_missing_poll_vote_returns_404(self, pg_pool):
+        unauth = client.post(
             "/api/polls/nonexistent_poll/vote",
             json={"user_id": "u1", "candidate_id": "c1"},
         )
+        assert unauth.status_code == 404
+        assert unauth.json()["detail"] == "User not found"
+
+        created = client.post("/api/users").json()["data"]
+        response = client.post(
+            "/api/polls/nonexistent_poll/vote",
+            json={"user_id": created["user_id"], "candidate_id": "c1"},
+            headers={"X-User-Token": created["api_token"]},
+        )
         assert response.status_code == 404
+        assert response.json()["detail"] == "Poll not found"

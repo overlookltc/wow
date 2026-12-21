@@ -1,48 +1,37 @@
 """Unknown readers cannot mint accounts by voting or saving progress."""
-import os
-import sqlite3
+from __future__ import annotations
+
 import sys
-from pathlib import Path
+from datetime import datetime, timezone
 
 from fastapi.testclient import TestClient
 
 from ai_novel.api.server import app
+from ai_novel.db.pg_pool import PGPool
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.interact.models import PlotOption
 from ai_novel.interact.service import InteractService
 from ai_novel.models import ProjectManifest
-from datetime import datetime, timezone
-
-
-def _workspace() -> Path:
-    return Path(os.environ["AI_NOVEL_WORKSPACE"])
 
 
 def _user_exists(user_id: str) -> bool:
-    db = _workspace() / "platform.db"
-    if not db.exists():
-        return False
-    conn = sqlite3.connect(db)
-    try:
-        row = conn.execute("SELECT 1 FROM users WHERE user_id = ?", (user_id,)).fetchone()
-    finally:
-        conn.close()
+    with PGPool.connection() as conn:
+        row = conn.execute("SELECT 1 FROM users WHERE user_id = %s", (user_id,)).fetchone()
     return row is not None
 
 
 def _novel_with_choice() -> str:
-    workspace = _workspace()
-    project = workspace / "novel_a"
-    project.mkdir(parents=True, exist_ok=True)
-    manifest = ProjectManifest(
-        project_id="novel_a",
-        status="serializing",
-        title="夜航",
-        genre="奇幻",
-        created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
-        progress={"current_chapter": 3},
+    ProjectRepository().upsert(
+        ProjectManifest(
+            project_id="novel_a",
+            status="serializing",
+            title="夜航",
+            genre="奇幻",
+            created_at=datetime(2026, 12, 1, tzinfo=timezone.utc),
+            progress={"current_chapter": 3},
+        )
     )
-    (project / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
-    choice = InteractService(project).create_plot_choice(
+    choice = InteractService().create_plot_choice(
         "novel_a",
         1,
         "第一章",
@@ -56,7 +45,7 @@ def _novel_with_choice() -> str:
     return choice.choice_id
 
 
-def test_unknown_user_cannot_vote_or_save_progress():
+def test_unknown_user_cannot_vote_or_save_progress(pg_pool):
     choice_id = _novel_with_choice()
     client = TestClient(app)
 
@@ -69,20 +58,22 @@ def test_unknown_user_cannot_vote_or_save_progress():
         json={"project_id": "novel_a", "chapter_seq": 1},
     )
 
-    assert vote.status_code >= 400
-    assert progress.status_code >= 400
+    assert vote.status_code == 404
+    assert vote.json()["detail"] == "User not found"
+    assert progress.status_code == 404
+    assert progress.json()["detail"] == "User not found"
     assert _user_exists("ghost") is False
 
 
-def test_created_user_can_vote_and_save_progress():
+def test_created_user_can_vote_and_save_progress(pg_pool):
     choice_id = _novel_with_choice()
     client = TestClient(app)
     created = client.post("/api/users")
     assert created.status_code == 200
     user_id = created.json()["data"]["user_id"]
-
     token = created.json()["data"]["api_token"]
     headers = {"X-User-Token": token}
+
     progress = client.post(
         f"/api/users/{user_id}/progress",
         json={"project_id": "novel_a", "chapter_seq": 3, "chapter_title": "三", "percent": 12},
@@ -98,7 +89,7 @@ def test_created_user_can_vote_and_save_progress():
     assert _user_exists(user_id) is True
 
 
-def test_unknown_user_progress_and_interactions_are_404():
+def test_unknown_user_progress_and_interactions_are_404(pg_pool):
     client = TestClient(app)
     assert client.get("/api/users/ghost/progress/novel_a").status_code == 404
     assert client.get("/api/users/ghost/interactions").status_code == 404

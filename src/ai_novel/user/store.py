@@ -1,68 +1,117 @@
+"""Stateless PostgreSQL store wrapping ``UserRepository``."""
 from __future__ import annotations
-import logging
-from pathlib import Path
 
-from ai_novel.user.models import User, ReadingProgress, UserInteraction, Feedback, PushSubscription
-from ai_novel.utils import validate_path_segment
+from typing import Any
+
+import psycopg
+
 from ai_novel.db.user_repo import UserRepository
-
-logger = logging.getLogger(__name__)
+from ai_novel.user.models import (
+    Feedback,
+    PushSubscription,
+    ReadingProgress,
+    User,
+    UserInteraction,
+)
+from ai_novel.utils import validate_path_segment
 
 
 class UserStore:
-    def __init__(self, project_dir: Path | str):
-        self.root = Path(project_dir)
-        # SQLite: platform.db lives in workspace root.
-        # If self.root contains manifest.json it's a project dir -> workspace is parent.
-        # Otherwise self.root is already the workspace root.
-        if (self.root / "manifest.json").exists():
-            platform_db = self.root.parent / "platform.db"
-        else:
-            platform_db = self.root / "platform.db"
-        self._db = UserRepository(platform_db)
+    """Stateless PostgreSQL store for reader identity and activity."""
 
-    def save_user(self, user: User) -> None:
+    def __init__(self) -> None:
+        self._db = UserRepository()
+
+    def save_user(self, user: User, conn: psycopg.Connection[Any] | None = None) -> None:
         validate_path_segment(user.user_id, field_name="user_id")
-        self._db.save_user(user)
+        self._db.save_user(user, conn=conn)
 
-    def get_user(self, user_id: str) -> User | None:
+    def get_user(self, user_id: str, conn: psycopg.Connection[Any] | None = None) -> User | None:
         validate_path_segment(user_id, field_name="user_id")
-        return self._db.get_user(user_id)
+        return self._db.get_user(user_id, conn=conn)
 
-    def save_progress(self, progress: ReadingProgress) -> None:
+    def save_progress(
+        self,
+        progress: ReadingProgress,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
         validate_path_segment(progress.user_id, field_name="user_id")
         validate_path_segment(progress.project_id, field_name="project_id")
-        self._db.save_progress(progress)
+        self._db.save_progress(progress, conn=conn)
 
-    def get_progress(self, user_id: str, project_id: str) -> ReadingProgress | None:
+    def get_progress(
+        self,
+        user_id: str,
+        project_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> ReadingProgress | None:
         validate_path_segment(user_id, field_name="user_id")
         validate_path_segment(project_id, field_name="project_id")
-        return self._db.get_progress(user_id, project_id)
+        return self._db.get_progress(user_id, project_id, conn=conn)
 
-    def list_interactions(self, user_id: str) -> list[UserInteraction]:
+    def count_project_readers(
+        self,
+        project_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> int:
+        validate_path_segment(project_id, field_name="project_id")
+        return self._db.count_project_readers(project_id, conn=conn)
+
+    def list_interactions(
+        self,
+        user_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[UserInteraction]:
         validate_path_segment(user_id, field_name="user_id")
-        return self._db.list_interactions(user_id)
+        return self._db.list_interactions(user_id, conn=conn)
 
-    def add_interaction(self, interaction: UserInteraction) -> None:
+    def add_interaction(
+        self,
+        interaction: UserInteraction,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
         validate_path_segment(interaction.user_id, field_name="user_id")
-        self._db.add_interaction(interaction)
+        self._db.add_interaction(interaction, conn=conn)
 
-    def delete_interaction_by_key(self, user_id: str, interaction_type: str, key_id: str) -> None:
-        self._db.delete_interaction_by_key(user_id, interaction_type, key_id)
+    def delete_interaction_by_key(
+        self,
+        user_id: str,
+        interaction_type: str,
+        key_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        self._db.delete_interaction_by_key(user_id, interaction_type, key_id, conn=conn)
 
-    def upsert_interaction(self, interaction: UserInteraction) -> None:
+    def upsert_interaction(
+        self,
+        interaction: UserInteraction,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
         validate_path_segment(interaction.user_id, field_name="user_id")
-        self._db.upsert_interaction(interaction)
+        self._db.upsert_interaction(interaction, conn=conn)
 
-    def save_feedback(self, feedback: Feedback) -> None:
-        self._db.save_feedback(feedback)
+    def save_feedback(
+        self,
+        feedback: Feedback,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        self._db.save_feedback(feedback, conn=conn)
 
-    def save_subscription(self, sub: PushSubscription) -> None:
+    def save_subscription(
+        self,
+        sub: PushSubscription,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
         validate_path_segment(sub.user_id, field_name="user_id")
         validate_path_segment(sub.project_id, field_name="project_id")
-        self._db.save_subscription(sub)
+        self._db.save_subscription(sub, conn=conn)
 
-    def get_subscription(self, user_id: str, project_id: str) -> PushSubscription | None:
+    def get_subscription(
+        self,
+        user_id: str,
+        project_id: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> PushSubscription | None:
         validate_path_segment(user_id, field_name="user_id")
         validate_path_segment(project_id, field_name="project_id")
-        return self._db.get_subscription(user_id, project_id)
+        return self._db.get_subscription(user_id, project_id, conn=conn)

@@ -1,16 +1,13 @@
 import logging
 import uuid
+
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel, Field
 
-from ai_novel.api.dependencies import get_workspace_root, require_user
+from ai_novel.api.dependencies import require_pg_project, require_user
+from ai_novel.user.models import ReadingProgress, User
 from ai_novel.user.store import UserStore
-from ai_novel.user.models import User, ReadingProgress
-from ai_novel.utils import (
-    InvalidManifestError,
-    read_manifest_current_chapter,
-    resolve_project_location,
-)
+from ai_novel.utils import validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -18,7 +15,7 @@ router = APIRouter()
 
 
 def _get_user_store() -> UserStore:
-    return UserStore(get_workspace_root())
+    return UserStore()
 
 
 def _call_store(fn, *args, **kwargs):
@@ -26,6 +23,16 @@ def _call_store(fn, *args, **kwargs):
         return fn(*args, **kwargs)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+
+
+def _read_current_chapter(progress: dict) -> int:
+    raw = progress.get("current_chapter", 0) if isinstance(progress, dict) else 0
+    if raw is None:
+        return 0
+    if isinstance(raw, bool) or not isinstance(raw, int) or raw < 0:
+        logger.warning("invalid current_chapter in project progress: %r", raw)
+        raise HTTPException(status_code=500, detail="Invalid project manifest")
+    return raw
 
 
 @router.post("/api/users")
@@ -70,36 +77,23 @@ def update_progress(
     req: ProgressRequest,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
-    user_store = _get_user_store()
+    # Authenticate strictly before probing project existence.
     require_user(user_id, x_user_token)
-    try:
-        located = resolve_project_location(get_workspace_root(), req.project_id)
-    except InvalidManifestError as exc:
-        logger.warning("invalid manifest for project %s: %s", req.project_id, exc)
-        raise HTTPException(status_code=500, detail="Invalid project manifest")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    project_dir = located[0] if located is not None else None
-    canonical_id = located[1] if located is not None else req.project_id
-    if project_dir is not None:
-        try:
-            current_chapter = read_manifest_current_chapter(project_dir)
-        except InvalidManifestError:
-            logger.warning("invalid manifest for project %s", req.project_id, exc_info=True)
-            raise HTTPException(status_code=500, detail="Invalid project manifest")
-        if req.chapter_seq > current_chapter:
-            raise HTTPException(
-                status_code=400,
-                detail=f"chapter_seq {req.chapter_seq} exceeds published chapters ({current_chapter})",
-            )
+    project = require_pg_project(req.project_id)
+    current_chapter = _read_current_chapter(project.progress)
+    if req.chapter_seq > current_chapter:
+        raise HTTPException(
+            status_code=400,
+            detail=f"chapter_seq {req.chapter_seq} exceeds published chapters ({current_chapter})",
+        )
     progress = ReadingProgress(
         user_id=user_id,
-        project_id=canonical_id,
+        project_id=project.project_id,
         current_chapter_seq=req.chapter_seq,
         current_chapter_title=req.chapter_title,
         percent=req.percent,
     )
-    _call_store(user_store.save_progress, progress)
+    _call_store(_get_user_store().save_progress, progress)
     return {"code": 0, "data": None, "message": "success"}
 
 
@@ -109,17 +103,13 @@ def get_progress(
     project_id: str,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
-    user_store = _get_user_store()
+    # Authenticate strictly before probing project existence.
     require_user(user_id, x_user_token)
     try:
-        located = resolve_project_location(get_workspace_root(), project_id)
-    except InvalidManifestError as exc:
-        logger.warning("invalid manifest for project %s: %s", project_id, exc)
-        raise HTTPException(status_code=500, detail="Invalid project manifest")
+        validate_path_segment(project_id, field_name="project_id")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    canonical_id = located[1] if located is not None else project_id
-    progress = _call_store(user_store.get_progress, user_id, canonical_id)
+    progress = _call_store(_get_user_store().get_progress, user_id, project_id)
     if not progress:
         return {"code": 0, "data": None, "message": "success"}
     return {
@@ -139,9 +129,8 @@ def get_interactions(
     user_id: str,
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
-    user_store = _get_user_store()
     require_user(user_id, x_user_token)
-    interactions = _call_store(user_store.list_interactions, user_id)
+    interactions = _call_store(_get_user_store().list_interactions, user_id)
     return {
         "code": 0,
         "data": [

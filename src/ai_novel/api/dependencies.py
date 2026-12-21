@@ -5,8 +5,10 @@ from pathlib import Path
 
 from fastapi import HTTPException
 
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.store import InteractStore
+from ai_novel.models import ProjectManifest
 from ai_novel.user.models import User
 from ai_novel.user.store import UserStore
 from ai_novel.utils import (
@@ -36,12 +38,7 @@ def get_project_dir_or_400(project_id: str) -> Path:
 
 
 def resolve_project(project_id: str) -> tuple[Path, str]:
-    """Resolve a project strictly by directory name (Option A).
-
-    manifest.project_id must equal the project directory name. Returns
-    (project_dir, project_id). Raises 400 for unsafe/overlong ids, 404 when the
-    project or manifest is missing, and 500 for invalid manifests/symlinks.
-    """
+    """Legacy workspace project resolver kept for P3 novels/chapters until migrated."""
     try:
         resolved = resolve_project_location(get_workspace_root(), project_id)
     except InvalidManifestError as exc:
@@ -55,17 +52,33 @@ def resolve_project(project_id: str) -> tuple[Path, str]:
 
 
 def require_novel(project_id: str) -> Path:
-    """404 before any repository is built when the novel has no manifest."""
+    """404 before any legacy repository is built when the novel has no manifest."""
     project_dir, _canonical_id = resolve_project(project_id)
     return project_dir
 
 
-def get_interact_service(project_id: str) -> InteractService:
-    return InteractService(require_novel(project_id))
+def require_pg_project(project_id: str) -> ProjectManifest:
+    """Validate ``project_id`` and load its metadata from PostgreSQL."""
+    try:
+        validate_path_segment(project_id, field_name="project_id")
+    except ValueError as e:
+        raise HTTPException(status_code=400, detail=str(e))
+    project = ProjectRepository().get(project_id)
+    if project is None:
+        raise HTTPException(status_code=404, detail="Novel not found")
+    return project
 
 
-def get_interact_store(project_id: str) -> InteractStore:
-    return InteractStore(require_novel(project_id))
+def get_interact_service(project_id: str | None = None) -> InteractService:
+    if project_id is not None:
+        require_pg_project(project_id)
+    return InteractService()
+
+
+def get_interact_store(project_id: str | None = None) -> InteractStore:
+    if project_id is not None:
+        require_pg_project(project_id)
+    return InteractStore()
 
 
 def require_user(user_id: str, token: str | None) -> User:
@@ -75,7 +88,7 @@ def require_user(user_id: str, token: str | None) -> User:
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     try:
-        user = UserStore(get_workspace_root()).get_user(user_id)
+        user = UserStore().get_user(user_id)
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if user is None:

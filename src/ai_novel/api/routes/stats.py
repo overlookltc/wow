@@ -1,47 +1,28 @@
-import logging
-from fastapi import APIRouter, HTTPException
+from fastapi import APIRouter
 
-from ai_novel.api.dependencies import get_workspace_root, resolve_project
+from ai_novel.api.dependencies import require_pg_project
+from ai_novel.db.pg_pool import PGPool
+from ai_novel.db.user_repo import UserRepository
 from ai_novel.interact.store import InteractStore
-from ai_novel.utils import InvalidManifestError, load_project_manifest
-
-logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
 
 @router.get("/api/novels/{project_id}/stats")
 def get_stats(project_id: str):
-    project_dir, canonical_id = resolve_project(project_id)
-    try:
-        manifest = load_project_manifest(project_dir)
-    except InvalidManifestError:
-        logger.warning("invalid manifest for project %s", project_id, exc_info=True)
-        raise HTTPException(status_code=500, detail="Invalid project manifest")
-    total_chapters = manifest.progress.get("current_chapter", 0)
-    total_words = manifest.progress.get("total_published_words", 0)
+    project = require_pg_project(project_id)
+    total_chapters = project.progress.get("current_chapter", 0)
+    total_words = project.progress.get("total_published_words", 0)
 
-    store = InteractStore(project_dir)
-    plot_choices = store.list_plot_choices(canonical_id)
-    polls = store.list_character_polls(canonical_id)
+    store = InteractStore()
+    user_repo = UserRepository()
+    with PGPool.connection() as conn:
+        plot_choices = store.list_plot_choices(project.project_id, conn=conn)
+        polls = store.list_character_polls(project.project_id, conn=conn)
+        total_readers = user_repo.count_project_readers(project.project_id, conn=conn)
 
     total_interactions = len(plot_choices) + len(polls)
     total_votes = sum(pc.total_votes for pc in plot_choices) + sum(p.total_votes for p in polls)
-
-    # count distinct readers from reading_progress
-    total_readers = 0
-    try:
-        from ai_novel.db.connection import DBManager
-        platform_db = get_workspace_root() / "platform.db"
-        if platform_db.exists():
-            conn = DBManager.get(platform_db)
-            row = conn.execute(
-                "SELECT COUNT(DISTINCT user_id) FROM reading_progress WHERE project_id = ?",
-                (canonical_id,),
-            ).fetchone()
-            total_readers = row[0] if row else 0
-    except Exception:
-        logger.warning("reader count failed for %s", project_id, exc_info=True)
 
     return {
         "code": 0,

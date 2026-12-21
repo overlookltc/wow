@@ -1,9 +1,27 @@
+import os
+from contextlib import asynccontextmanager
+
 from fastapi import FastAPI
 from fastapi.middleware.cors import CORSMiddleware
 
-from ai_novel.api.routes import novels, chapters, choices, polls, users, stats
+from ai_novel.api.routes import chapters, choices, novels, polls, stats, users
+from ai_novel.db.pg_pool import PGPool
 
-app = FastAPI(title="AI Novel API", version="1.0.0")
+
+@asynccontextmanager
+async def lifespan(_app: FastAPI):
+    opened_here = False
+    if not PGPool.is_configured() and os.environ.get("DATABASE_URL"):
+        PGPool.configure()
+        opened_here = True
+    try:
+        yield
+    finally:
+        if opened_here:
+            PGPool.close()
+
+
+app = FastAPI(title="AI Novel API", version="1.0.0", lifespan=lifespan)
 
 app.add_middleware(
     CORSMiddleware,
