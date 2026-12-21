@@ -13,6 +13,10 @@ MAX_CLOSING_GROWTH = 2
 NOT_UNIQUE = "quoted text is missing or not unique"
 MALFORMED = "malformed edit"
 _WORD = re.compile(r"\w+(?:[:.'’-]\w+)*")
+_EVERYDAY = frozenset(
+    "a an the and or but of to in on at by for with from as is are was were be been it its he she his her "
+    "him they them their i you we my your that this not had has have do did so if then".split()
+)
 _RECORD_IDS = {"chapter_id", "id", "trigger_seed", "old_status", "new_status"}
 
 
@@ -23,21 +27,31 @@ def correct_chapter(
     prose, done, failed = _apply(prose, report.get("edits"))
     refused = [reason for _, reason in failed]
     if record:
-        # Repeating a refused correction in the record would make it contradict the published text.
-        undone = _changed_words(edit for edit, _ in failed) - _changed_words(done)
+        # Repeating a refused correction in the record would make it contradict the published text,
+        # unless the text already says it.
+        words = _words(prose)
+        undone: set[str] = set()
+        for edit, reason in failed:
+            if reason != MALFORMED:
+                removed, added = _changes(edit)
+                if removed & words or added - words:
+                    undone |= removed | added
+        for edit in done:
+            undone -= set().union(*_changes(edit))
         record, bad = apply_record_edits(record, report.get("record_edits"), undone)
-        record["claims"] = [c for c in record.get("claims") or [] if c["speaker"].strip() and c["claim"].strip()]
+        record["claims"] = [claim for claim in record.get("claims") or [] if claim["claim"].strip()]
         refused += bad
     return prose, record, refused
 
 
-def _changed_words(edits: Iterable[Any]) -> set[str]:
-    """Words that the edits add or remove, without short everyday ones."""
-    changed: set[str] = set()
-    for edit in edits:
-        if _bad_edit(edit) != MALFORMED:
-            changed |= set(_WORD.findall(edit["find"])) ^ set(_WORD.findall(edit["replace"]))
-    return {word for word in changed if len(word) > 3 or not word.islower()}
+def _words(text: str) -> set[str]:
+    return set(_WORD.findall(text.casefold())) - _EVERYDAY
+
+
+def _changes(edit: dict[str, str]) -> tuple[set[str], set[str]]:
+    """The telling words that an edit removes and adds."""
+    old, new = _words(edit["find"]), _words(edit["replace"])
+    return old - new, new - old
 
 
 def apply_edits(prose: str, edits: Any) -> tuple[str, list[str]]:
@@ -124,7 +138,7 @@ def apply_record_edits(
     original = record
     for edit in edits if isinstance(edits, list) else []:
         problem = _bad_edit(edit)
-        if not problem and _changed_words([edit]) & set(undone):
+        if not problem and set().union(*_changes(edit)) & set(undone):
             problem = "the text keeps the old wording"
         if not problem:
             before: list[bool] = []

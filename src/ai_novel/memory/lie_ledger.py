@@ -193,18 +193,18 @@ def without_truth(story_graph: dict[str, Any]) -> dict[str, Any]:
 def _reported(checks: Any) -> dict[str, Any]:
     """The reviewer's findings by item id, from an object or a list of objects."""
     if isinstance(checks, list):
-        checks = {c.get("item_id"): c.get("status") for c in checks if isinstance(c, dict)}
+        checks = {c["item_id"]: c for c in checks if isinstance(c, dict) and isinstance(c.get("item_id"), str)}
     if not isinstance(checks, dict):
         return {}
     return {
-        str(key).strip().upper(): value.get("status") if isinstance(value, dict) else value
+        str(key).strip().upper(): value.get("status", value.get("on_page")) if isinstance(value, dict) else value
         for key, value in checks.items()
     }
 
 
 def _found(status: Any) -> bool:
     words = re.sub(r"[\W_]+", " ", str(status)).strip().lower()
-    return re.match(r"(on (the )?page|yes|true|present)\b", words) is not None
+    return re.match(r"(on (the )?page|yes|true|present|found)\b", words) is not None
 
 
 def record_chapter(ledger: Any, chapter_seq: int, checks: Any = None) -> list[Any]:

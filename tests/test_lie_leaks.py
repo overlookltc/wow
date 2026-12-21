@@ -92,6 +92,7 @@ def test_anything_but_on_the_page_stays_due(checks, caplog):
     "checks",
     [
         {"LIE_001:tell": "on_page"}, {"LIE_001:tell": "On page."}, {"LIE_001:tell": "on the page"}, {"LIE_001:tell": True},
+        {"LIE_001:tell": {"on_page": True}}, {"LIE_001:tell": "found"}, [{"item_id": ["LIE_001:tell"], "status": "missing"}],
         {"lie_001:TELL": {"status": "on_page"}}, [{"item_id": "LIE_001:tell", "status": "on_page"}, "junk"],
     ],
 )
@@ -144,9 +145,26 @@ def test_malformed_corrections_change_nothing(edits):
 
 
 def test_claim_that_was_emptied_is_dropped():
-    record = _record(claims=[{"speaker": "Owen", "claim": "I was home."}, {"speaker": "Ruth", "claim": "I saw him."}])
+    rumor = {"speaker": "", "claim": "The inn is haunted."}
+    record = _record(claims=[{"speaker": "Owen", "claim": "I was home."}, rumor])
     fixed = correct_chapter(TEXT, record, {"record_edits": [_edit("I was home.", "")]})[1]
-    assert fixed["claims"] == [{"speaker": "Ruth", "claim": "I saw him."}]
+    assert fixed["claims"] == [rumor]
+
+
+@pytest.mark.parametrize(
+    ("text", "summary", "edit", "record_edit", "expected"),
+    [
+        ("A red car waits. A red car waits.", "A red car waits.", ("A red car", "A tan van"), ("A red car", "A tan van"), "A red car waits."),
+        ("It took six years. Six years, six years.", "It took six years.", ("six years", "ten years"), ("six years", "ten years"), "It took six years."),
+        ("Ruth is 34.", "Ruth is 36.", ("Ruth is 36", "Ruth is 34"), ("Ruth is 36", "Ruth is 34"), "Ruth is 34."),
+        ("The clock said 6:50.", "It is 6:50.", ("clock read 6:50", "clock read 6:30"), ("6:50", "6:30"), "It is 6:50."),
+    ],
+    ids=["short_words", "small_numbers", "only_the_record_is_wrong", "misquoted"],
+)
+def test_record_says_what_the_text_says(text, summary, edit, record_edit, expected):
+    report = {"edits": [_edit(*edit)], "record_edits": [_edit(*record_edit)]}
+    prose, record, _ = correct_chapter(text, _record(summary_200=summary), report)
+    assert (prose, record["summary_200"]) == (text, expected)
 
 
 @pytest.mark.self_check

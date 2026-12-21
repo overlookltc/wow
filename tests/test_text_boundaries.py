@@ -17,10 +17,14 @@ RECORD = '{"title": "Fog", "key_events": [], "summary_200": "Nora lands."}'
         f"She left.\n\n### Part 2: The Record\n[SUMMARY_JSON]\n{RECORD}",
         f"Part 1: The Chapter\n\nShe left.\n\n---\n\n**Part 2: the record**\n\n[SUMMARY_JSON]\n{RECORD}",
         f"She left.\n\n`[SUMMARY_JSON]`\n{RECORD}",
+        f"She left.\n\n**Part 2**\n\n[SUMMARY_JSON]\n{RECORD}",
+        f"She left.\n\n**Part 2 \u2014 The Record**\n{RECORD}",
+        f"She left.\n\nSUMMARY_JSON\n{RECORD}",
+        f"She left.\n\n[SUMMARY JSON]:\n```json\n{RECORD}\n```",
         f"She left.\n\n{RECORD}",
         f"She left.\n\n```json\n{RECORD}\n```",
     ],
-    ids=["plain", "bold", "part_label", "both_labels", "code", "no_marker", "no_marker_fenced"],
+    ids=["plain", "bold", "part_label", "both_labels", "code", "bare_part", "dash_part", "bare_marker", "spaced_marker", "no_marker", "no_marker_fenced"],
 )
 def test_reader_never_sees_the_record_or_its_labels(text):
     from ai_novel.utils import extract_json
@@ -36,6 +40,7 @@ def test_reader_never_sees_the_record_or_its_labels(text):
         "Part of her knew.\n\nShe left. Part 2 of the plan could wait.",
         'The screen read {"error": 5}. She left.',
         "She left.\n\n*\n\nHe stayed.",
+        "# Part 1\n\nShe left.\n\nPart 2 of the plan could wait.",
     ],
 )
 def test_ordinary_text_is_left_alone(text):
