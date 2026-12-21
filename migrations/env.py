@@ -3,10 +3,11 @@ from __future__ import annotations
 
 import os
 from logging.config import fileConfig
-from urllib.parse import urlsplit
 
 from alembic import context
 from sqlalchemy import create_engine, pool
+
+from ai_novel.db.pg_pool import normalize_pg_url
 
 config = context.config
 
@@ -14,33 +15,6 @@ if config.config_file_name is not None and config.attributes.get("configure_logg
     fileConfig(config.config_file_name, disable_existing_loggers=False)
 
 target_metadata = None
-
-
-def _normalize_sqlalchemy_url(raw_url: str) -> str:
-    """Normalize PostgreSQL URLs to SQLAlchemy psycopg (v3) dialect."""
-    if not isinstance(raw_url, str) or not raw_url.strip():
-        raise ValueError("DATABASE_URL is required and must be a non-empty PostgreSQL URL.")
-    url = raw_url.strip()
-    parsed = urlsplit(url)
-    scheme = parsed.scheme.lower()
-    if scheme == "postgresql+psycopg":
-        normalized = url
-    elif scheme == "postgresql":
-        normalized = "postgresql+psycopg://" + url[len("postgresql://") :]
-    elif scheme == "postgres":
-        normalized = "postgresql+psycopg://" + url[len("postgres://") :]
-    elif scheme == "postgresql+psycopg2":
-        raise ValueError(
-            "psycopg2 URLs are not supported; use postgresql:// or postgresql+psycopg://."
-        )
-    else:
-        raise ValueError(
-            f"Unsupported database URL scheme {parsed.scheme!r}; "
-            "expected postgres://, postgresql://, or postgresql+psycopg://."
-        )
-    if not parsed.netloc:
-        raise ValueError("PostgreSQL URL must include a host (netloc).")
-    return normalized
 
 
 def _resolve_database_url() -> str:
@@ -51,7 +25,7 @@ def _resolve_database_url() -> str:
         or os.environ.get("DATABASE_URL")
         or ""
     )
-    return _normalize_sqlalchemy_url(override)
+    return normalize_pg_url(override, for_sqlalchemy=True)
 
 
 def run_migrations_offline() -> None:
