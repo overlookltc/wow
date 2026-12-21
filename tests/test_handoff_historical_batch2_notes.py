@@ -75,7 +75,10 @@ def test_interactive_cancel_still_returns_zero(tmp_path, monkeypatch, capsys):
 
     monkeypatch.setattr("builtins.input", lambda _prompt="": "not-a-number")
     monkeypatch.setattr(sys, "argv", ["ai-novel", "continue"])
-    cli.main()  # invalid interactive selection returns normally (exit code 0)
+    with pytest.raises(SystemExit) as exc:
+        cli.main()
+    assert exc.value.code == 1
+    capsys.readouterr()
 
 
 # ── 2. config_project explicit invalid params win over held lock ────────────

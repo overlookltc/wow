@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import logging
+import os
 import re
 from typing import Any, Callable
 
@@ -26,10 +27,30 @@ class InitWizard:
     def __init__(self, llm: Any):
         self.llm = llm
         self.profile = EnhancedDirection()
+        self._quit_requested = False
+        self._skip_requested = False
+
+    def _abort_if_quit(self) -> None:
+        if self._quit_requested:
+            self._quit_requested = False
+            raise SystemExit(0)
+
+    def _take_skip(self) -> bool:
+        skip = self._skip_requested
+        self._skip_requested = False
+        return skip
 
     def run(self) -> EnhancedDirection:
+        from ai_novel.cli import LLMNotConfiguredError, MissingLLM
+
+        if isinstance(self.llm, MissingLLM) and os.environ.get("AI_NOVEL_FAKE_LLM") != "1":
+            raise LLMNotConfiguredError(
+                "DEEPSEEK_API_KEY is not set; refusing to start the interactive wizard. "
+                "Set the key in .env (or AI_NOVEL_FAKE_LLM=1 for a local demo only)."
+            )
         self._print_welcome()
         self._stage_1_story_seed()
+        self._abort_if_quit()
         if not self.profile.story_seed.strip():
             print("\n  故事核心为必填项，已取消。")
             raise SystemExit(0)
@@ -79,7 +100,10 @@ class InitWizard:
         print()
         print("  " + "\u2500" * 25)
         seed = self._multiline_input("  \u2192 ")
-        if seed.strip():
+        self._abort_if_quit()
+        if self._take_skip():
+            return
+        if seed and seed.strip():
             self.profile.story_seed = seed.strip()
 
     def _stage_2_genre(self) -> None:
@@ -174,9 +198,17 @@ class InitWizard:
         print("  不确定可以跳过，系统将使用默认值。")
         print()
         vol = self._prompt_number("计划卷数", "（每卷建议 8-20 章）", 1, 10, default=3)
-        self.profile.volume_count = vol
+        self._abort_if_quit()
+        if self._take_skip():
+            return
+        if vol is not None:
+            self.profile.volume_count = vol
         cpv = self._prompt_number("每卷章数", "（每章约 2000 字）", 5, 50, default=12)
-        self.profile.chapters_per_volume = cpv
+        self._abort_if_quit()
+        if self._take_skip():
+            return
+        if cpv is not None:
+            self.profile.chapters_per_volume = cpv
         ending = self._prompt_choice(
             "结局类型",
             ["闭合式（主线彻底完结）", "开放式（留有悬念和想象空间）",
@@ -195,29 +227,54 @@ class InitWizard:
             "主角一句话概念",
             "例如: 一个能尝到情绪味道的联觉侦探，他破案越多感官越接近崩溃",
         )
+        self._abort_if_quit()
+        if self._take_skip():
+            return
         if protag:
             self.profile.protagonist_concept = protag
         flaw = self._prompt_free_input(
             "主角核心缺陷/矛盾",
             "例如: 他为破案付出的代价是永久感官损伤，且无法维持亲密关系",
         )
+        self._abort_if_quit()
+        if self._take_skip():
+            return
         if flaw:
             self.profile.protagonist_flaw = flaw
         antag = self._prompt_free_input(
             "对手/反派概念（如果有）",
             "例如: 一个精通心理操控的前精神科医生，正在测试Q的人体极限",
         )
+        self._abort_if_quit()
+        if self._take_skip():
+            return
         if antag:
             self.profile.antagonist_concept = antag
         supp = self._prompt_number("核心配角数量", "（主角之外的队友、对手、导师等）", 0, 20, default=3)
-        self.profile.supporting_count = supp
+        self._abort_if_quit()
+        if self._take_skip():
+            return
+        if supp is not None:
+            self.profile.supporting_count = supp
         rel = self._prompt_free_input(
             "核心关系类型（可选）",
             "例如: 亦敌亦友的警探搭档、镜像宿敌、师徒传承",
         )
+        self._abort_if_quit()
+        if self._take_skip():
+            return
         if rel:
             self.profile.core_relationship = rel
         self._derive_character_roles()
+
+    def _default_character_role_suggestions(self) -> list[dict[str, str]]:
+        return [
+            {"type": "导师/引路人", "why": "提供经验、线索与价值参照", "example": "退休老刑警在关键时刻点破线索"},
+            {"type": "搭档/盟友", "why": "与主角并肩行动并形成互动", "example": "性格互补的搭档共同查案"},
+            {"type": "对手/竞争者", "why": "制造压力与持续冲突", "example": "理念相左的同行处处抢先一步"},
+            {"type": "情感纽带", "why": "承载主角的私人动机与软肋", "example": "等待主角回家的家人"},
+            {"type": "信息提供者", "why": "推动调查与情节转折", "example": "掌握内幕消息的线人"},
+        ]
 
     def _derive_character_roles(self) -> None:
         prompt = f"""你是一位经验丰富的类型小说编辑。请根据以下信息，分析这个故事需要哪些角色类型。
@@ -232,12 +289,17 @@ class InitWizard:
 
 输出 JSON 数组:
 [{{"type": "...", "why": "...", "example": "..."}}, ...]"""
-        raw = _invoke(self.llm, prompt)
-        data = _extract_json(raw)
-        if isinstance(data, list) and len(data) > 0:
-            self.profile.character_suggestions = [d for d in data if isinstance(d, dict)]
-        else:
-            self.profile.character_suggestions = []
+        suggestions: list[dict] = []
+        try:
+            raw = _invoke(self.llm, prompt)
+            data = _extract_json(raw)
+            if isinstance(data, list):
+                suggestions = [d for d in data if isinstance(d, dict)]
+        except Exception:
+            logger.debug("character role suggestion failed; using defaults", exc_info=True)
+        if not suggestions:
+            suggestions = self._default_character_role_suggestions()
+        self.profile.character_suggestions = suggestions
         if self.profile.character_suggestions:
             print()
             print("  " + "\u2500" * 25)
@@ -296,9 +358,22 @@ class InitWizard:
         elif n == 5:
             self._stage_5_characters()
 
+    @staticmethod
+    def _with_self_input(options: list[str]) -> list[str]:
+        cleaned: list[str] = []
+        for item in options:
+            if isinstance(item, str):
+                value = item.strip()
+                if value and value not in cleaned:
+                    cleaned.append(value)
+        if "\u81ea\u884c\u8f93\u5165" not in cleaned:
+            cleaned.append("\u81ea\u884c\u8f93\u5165")
+        return cleaned
+
     def _suggest(self, context: str, instruction: str, fallback: list[str]) -> list[str]:
+        fallback_options = self._with_self_input(list(fallback))
         if not self.profile.story_seed:
-            return fallback + (["\u81ea\u884c\u8f93\u5165"] if "\u81ea\u884c\u8f93\u5165" not in fallback else [])
+            return fallback_options
         prompt = f"""基于以下创作信息，为「{instruction}」生成 3-4 个最匹配的选项。每个选项应是一句话，简洁明了。
 
 故事: {self.profile.story_seed}
@@ -309,13 +384,18 @@ class InitWizard:
         try:
             raw = _invoke(self.llm, prompt)
             data = _extract_json(raw)
-            if isinstance(data, dict) and "options" in data:
-                options: list[str] = data["options"]
-                options.append("\u81ea\u884c\u8f93\u5165")
-                return options
+            raw_options = data.get("options") if isinstance(data, dict) else None
+            if isinstance(raw_options, list):
+                cleaned = [
+                    item.strip()
+                    for item in raw_options
+                    if isinstance(item, str) and item.strip()
+                ]
+                if cleaned:
+                    return self._with_self_input(cleaned)
         except Exception:
             logger.debug("LLM suggestion failed for %s", context, exc_info=True)
-        return fallback + (["\u81ea\u884c\u8f93\u5165"] if "\u81ea\u884c\u8f93\u5165" not in fallback else [])
+        return fallback_options
 
     def _default_subgenres(self, genre: str) -> list[str]:
         g = genre.lower() if genre else ""
@@ -371,17 +451,38 @@ class InitWizard:
             print(f"  \u793a\u4f8b: {example}")
         ans = input("  (\u7559\u7a7a\u8df3\u8fc7) \u2192 ").strip()
         print()
+        lowered = ans.lower()
+        if lowered == "q":
+            self._quit_requested = True
+            return None
+        if lowered == "s":
+            self._skip_requested = True
+            return None
         return ans if ans else None
 
     def _prompt_free_input_no_label(self, prompt: str) -> str | None:
         ans = input(prompt).strip()
         print()
+        lowered = ans.lower()
+        if lowered == "q":
+            self._quit_requested = True
+            return None
+        if lowered == "s":
+            self._skip_requested = True
+            return None
         return ans if ans else None
 
-    def _prompt_number(self, label: str, hint: str, min_val: int, max_val: int, default: int) -> int:
+    def _prompt_number(self, label: str, hint: str, min_val: int, max_val: int, default: int) -> int | None:
         print(f"  [{label}] {hint}")
         ans = input(f"  (\u9ed8\u8ba4 {default}, \u7559\u7a7a\u8df3\u8fc7) \u2192 ").strip()
         print()
+        lowered = ans.lower()
+        if lowered == "q":
+            self._quit_requested = True
+            return None
+        if lowered == "s":
+            self._skip_requested = True
+            return None
         if not ans:
             return default
         try:
@@ -393,16 +494,26 @@ class InitWizard:
             pass
         return default
 
-    def _multiline_input(self, prompt: str) -> str:
+    def _multiline_input(self, prompt: str) -> str | None:
         print(f"{prompt}", end="")
         lines: list[str] = []
         first = True
         while True:
             line = input()
-            if first and not line.strip():
+            stripped = line.strip()
+            lowered = stripped.lower()
+            if lowered == "q":
+                self._quit_requested = True
+                print()
+                return None
+            if first and lowered == "s":
+                self._skip_requested = True
+                print()
+                return None
+            if first and not stripped:
                 continue
             first = False
-            if line.strip() == "":
+            if stripped == "":
                 break
             lines.append(line)
             print("  " * (len(prompt) // 4), end="")

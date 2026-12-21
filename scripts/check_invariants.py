@@ -1,0 +1,237 @@
+#!/usr/bin/env python3
+"""Zero-dependency AST guardrails for recurring defect classes.
+
+Run directly with the project interpreter:
+    .venv/bin/python scripts/check_invariants.py
+
+Each rule encodes a mistake that previously shipped and was later fixed, so
+the next change fails loudly with a pointer to the single supported source.
+"""
+from __future__ import annotations
+
+import argparse
+import ast
+import sys
+from dataclasses import dataclass
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[1]
+
+EXTRACT_JSON_NAMES = {"extract_json", "_extract_json"}
+QUALITY_GATE_NAMES = {
+    "_scores_below_thresholds",
+    "scores_below_thresholds",
+    "_low_score_count",
+    "low_score_count",
+}
+
+
+@dataclass(frozen=True)
+class Violation:
+    rule: str
+    path: str
+    line: int
+    message: str
+    fix: str
+
+    def __str__(self) -> str:
+        return f"[{self.rule}] {self.path}:{self.line}: {self.message} -> fix: {self.fix}"
+
+
+def _parse(path: Path) -> ast.AST | None:
+    try:
+        return ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
+    except (OSError, UnicodeDecodeError, SyntaxError):
+        return None
+
+
+def _rel(root: Path, path: Path) -> str:
+    try:
+        return str(path.relative_to(root))
+    except ValueError:
+        return str(path)
+
+
+def _is_exception_type(node: ast.expr | None) -> bool:
+    if isinstance(node, ast.Name) and node.id == "Exception":
+        return True
+    if isinstance(node, ast.Tuple):
+        return any(_is_exception_type(elt) for elt in node.elts)
+    return False
+
+
+def _is_broad_except(handler: ast.ExceptHandler) -> bool:
+    return handler.type is None or _is_exception_type(handler.type)
+
+
+def _has_raise(node: ast.AST) -> bool:
+    return any(isinstance(child, ast.Raise) for child in ast.walk(node))
+
+
+def _check_single_definition(
+    root: Path,
+    *,
+    allowed_path: Path,
+    names: set[str],
+    rule: str,
+    message: str,
+    fix: str,
+) -> list[Violation]:
+    violations: list[Violation] = []
+    allowed_rel = allowed_path.resolve()
+    excluded_parts = {".venv", ".git", "__pycache__", ".pytest_cache", ".audit"}
+    for path in sorted(root.rglob("*.py")):
+        if any(part in excluded_parts for part in path.parts):
+            continue
+        if path.resolve() == allowed_rel:
+            continue
+        tree = _parse(path)
+        if tree is None:
+            continue
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name in names:
+                violations.append(
+                    Violation(
+                        rule=rule,
+                        path=_rel(root, path),
+                        line=node.lineno,
+                        message=f"{message}: found def {node.name}",
+                        fix=fix,
+                    )
+                )
+    return violations
+
+
+def _check_l2_store(root: Path) -> list[Violation]:
+    path = root / "src" / "ai_novel" / "memory" / "l2_store.py"
+    tree = _parse(path)
+    if tree is None:
+        return []
+    violations: list[Violation] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ExceptHandler) and _is_broad_except(node):
+            violations.append(
+                Violation(
+                    rule="no-broad-except-in-l2-store",
+                    path=_rel(root, path),
+                    line=node.lineno,
+                    message="l2_store.py must not contain a broad except Exception handler",
+                    fix="catch the specific validation/parse exception and preserve the error context",
+                )
+            )
+    return violations
+
+
+def _iter_commit_chapter_functions(tree: ast.AST):
+    found: list[ast.FunctionDef | ast.AsyncFunctionDef] = []
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ClassDef) and node.name == "NovelOrchestrator":
+            for item in node.body:
+                if isinstance(item, (ast.FunctionDef, ast.AsyncFunctionDef)) and item.name == "_commit_chapter":
+                    found.append(item)
+    if not found:
+        for node in ast.walk(tree):
+            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name == "_commit_chapter":
+                found.append(node)
+    return found
+
+
+def _check_commit_chapter(root: Path) -> list[Violation]:
+    path = root / "src" / "ai_novel" / "orchestrator" / "app.py"
+    tree = _parse(path)
+    if tree is None:
+        return []
+    violations: list[Violation] = []
+    for func in _iter_commit_chapter_functions(tree):
+        for node in ast.walk(func):
+            if isinstance(node, ast.ExceptHandler) and _is_broad_except(node) and not _has_raise(node):
+                violations.append(
+                    Violation(
+                        rule="no-silent-except-in-commit-chapter",
+                        path=_rel(root, path),
+                        line=node.lineno,
+                        message="NovelOrchestrator._commit_chapter swallows an except Exception without raise",
+                        fix="log and re-raise (or catch a specific recoverable exception) so commit can roll back",
+                    )
+                )
+    return violations
+
+
+def _check_db_datetime_now(root: Path) -> list[Violation]:
+    db_root = root / "src" / "ai_novel" / "db"
+    if not db_root.exists():
+        return []
+    violations: list[Violation] = []
+    for path in sorted(db_root.rglob("*.py")):
+        tree = _parse(path)
+        if tree is None:
+            continue
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "now"
+                and isinstance(node.func.value, ast.Name)
+                and node.func.value.id == "datetime"
+                and not node.args
+                and not node.keywords
+            ):
+                violations.append(
+                    Violation(
+                        rule="no-naive-datetime-now-in-db",
+                        path=_rel(root, path),
+                        line=node.lineno,
+                        message="db layer calls timezone-naive datetime.now()",
+                        fix="use datetime.now(timezone.utc) (or an explicit timezone)",
+                    )
+                )
+    return violations
+
+
+def check_invariants(root: Path | str | None = None) -> list[Violation]:
+    """Return all invariant violations under ``root`` (defaults to this repo)."""
+    repo = Path(root).resolve() if root is not None else REPO_ROOT
+    source_root = repo / "src" / "ai_novel"
+    violations: list[Violation] = []
+    violations.extend(
+        _check_single_definition(
+            repo,
+            allowed_path=source_root / "utils.py",
+            names=EXTRACT_JSON_NAMES,
+            rule="single-extract-json-source",
+            message="duplicate extract_json implementation outside src/ai_novel/utils.py",
+            fix="import extract_json from ai_novel.utils; do not redefine it",
+        )
+    )
+    violations.extend(
+        _check_single_definition(
+            repo,
+            allowed_path=source_root / "factory" / "quality_gate.py",
+            names=QUALITY_GATE_NAMES,
+            rule="single-quality-gate-source",
+            message="duplicate quality-gate helper outside src/ai_novel/factory/quality_gate.py",
+            fix="import the helper from ai_novel.factory.quality_gate; do not redefine it",
+        )
+    )
+    violations.extend(_check_l2_store(repo))
+    violations.extend(_check_commit_chapter(repo))
+    violations.extend(_check_db_datetime_now(repo))
+    return sorted(violations, key=lambda v: (v.path, v.line, v.rule))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Check structural invariants with stdlib AST.")
+    parser.add_argument("root", nargs="?", default=str(REPO_ROOT), help="repository root to inspect")
+    args = parser.parse_args(argv)
+    violations = check_invariants(args.root)
+    if not violations:
+        print("check_invariants.py: 0 violations")
+        return 0
+    for violation in violations:
+        print(str(violation), file=sys.stderr)
+    print(f"check_invariants.py: {len(violations)} violation(s) found", file=sys.stderr)
+    return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

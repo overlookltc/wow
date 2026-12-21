@@ -3,6 +3,8 @@ import json
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+import pytest
+
 from ai_novel.cli import main
 from ai_novel.models import ProjectManifest
 
@@ -45,5 +47,7 @@ def test_confirm_number_selects_first_discovered_novel(tmp_path, monkeypatch, ca
 def test_interact_poll_without_args_prints_usage(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path / "workspace"))
     with patch("sys.argv", ["ai-novel", "interact", "poll"]):
-        main()
-    assert "Unknown interact command or missing arguments." in capsys.readouterr().out
+        with pytest.raises(SystemExit) as exc:
+            main()
+    assert exc.value.code != 0
+    assert "required" in capsys.readouterr().err

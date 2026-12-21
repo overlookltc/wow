@@ -1,5 +1,6 @@
-import logging
+import argparse
 import json
+import logging
 import os
 import sys
 from pathlib import Path
@@ -87,7 +88,7 @@ def _resolve_project_location(workspace: Path, project_id: str) -> tuple[Path, s
         print(f"Error: {e}", file=sys.stderr)
         return None
     if located is None:
-        print(f"Error: Project '{project_id}' not found.")
+        print(f"Error: Project '{project_id}' not found.", file=sys.stderr)
         return None
     return located
 
@@ -105,6 +106,35 @@ def _canonical_cli_project_id(workspace: Path, project_id: str) -> str:
     return located[1] if located is not None else project_id
 
 
+def _same_named_project_dir_exists(workspace: Path, value: str) -> bool:
+    from ai_novel.utils import validate_path_segment
+
+    try:
+        validate_path_segment(value, field_name="project_id")
+    except ValueError:
+        return False
+    candidate = workspace / value
+    try:
+        return candidate.exists() or candidate.is_symlink()
+    except OSError:
+        return False
+
+
+def _resolve_project_selector(workspace: Path, arg: str, list_project_ids) -> str:
+    """Resolve a positional selector: exact project directory name wins over 1-based index."""
+    if _same_named_project_dir_exists(workspace, arg):
+        return arg
+    try:
+        idx = int(arg)
+    except (TypeError, ValueError):
+        return arg
+    project_ids = list_project_ids()
+    if 1 <= idx <= len(project_ids):
+        return project_ids[idx - 1]
+    print(f"Invalid index: {idx} (valid: 1-{len(project_ids)})", file=sys.stderr)
+    sys.exit(1)
+
+
 def _acquire_scheduler_lock(orch: NovelOrchestrator):
     from filelock import FileLock, Timeout
 
@@ -117,21 +147,94 @@ def _acquire_scheduler_lock(orch: NovelOrchestrator):
     return lock
 
 
-def _parse_cli_args(argv: list[str]) -> dict[str, str]:
-    """Parse --key value pairs from CLI args, returning a dict."""
-    kwargs: dict[str, str] = {}
-    i = 0
-    while i < len(argv):
-        if argv[i].startswith("--") and i + 1 < len(argv) and not argv[i + 1].startswith("--"):
-            kwargs[argv[i][2:]] = argv[i + 1]
-            i += 2
-        elif argv[i].startswith("--"):
-            # flag without value (e.g. --force)
-            kwargs[argv[i][2:]] = "true"
-            i += 1
-        else:
-            i += 1
-    return kwargs
+class _CLIArgumentParser(argparse.ArgumentParser):
+    def __init__(self, *args, **kwargs):
+        kwargs.setdefault("allow_abbrev", False)
+        super().__init__(*args, **kwargs)
+
+
+def _build_parser() -> argparse.ArgumentParser:
+    parser = _CLIArgumentParser(prog="ai-novel")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init")
+    p_init.add_argument("direction", nargs="*")
+
+    p_confirm = sub.add_parser("confirm")
+    p_confirm.add_argument("pid", nargs="?")
+    p_confirm.add_argument("--window", default=None)
+    p_confirm.add_argument("--max-chapters", dest="max_chapters", type=int, default=1)
+    p_confirm.add_argument("--force", action="store_true")
+
+    p_config = sub.add_parser("config")
+    p_config.add_argument("pid", nargs="?")
+    p_config.add_argument("--window", default=None)
+    p_config.add_argument("--max-chapters", dest="max_chapters", type=int, default=None)
+    p_config.add_argument("--title", default=None)
+    p_config.add_argument("--force", action="store_true")
+
+    sub.add_parser("run-cycle")
+    sub.add_parser("schedule")
+
+    p_status = sub.add_parser("status")
+    p_status.add_argument("--verbose", action="store_true")
+
+    p_continue = sub.add_parser("continue")
+    p_continue.add_argument("pid", nargs="?")
+
+    p_delete = sub.add_parser("delete")
+    p_delete.add_argument("pid", nargs="?")
+    p_delete.add_argument("--force", action="store_true")
+
+    p_maintain = sub.add_parser("maintain")
+    p_maintain.add_argument("pid", nargs="?")
+    p_maintain.add_argument("--all", dest="all_projects", action="store_true")
+
+    p_serve = sub.add_parser("serve")
+    p_serve.add_argument("--port", type=int, default=8001)
+    p_serve.add_argument("--host", default="127.0.0.1")
+    p_serve.add_argument("--reload", action="store_true")
+
+    p_run = sub.add_parser("run")
+    p_run.add_argument("pid")
+    p_run.add_argument("chapter_seq", type=int)
+
+    p_user = sub.add_parser("user")
+    user_sub = p_user.add_subparsers(dest="user_command", required=True)
+    p_user_get = user_sub.add_parser("get")
+    p_user_get.add_argument("user_id")
+    p_user_progress = user_sub.add_parser("progress")
+    p_user_progress.add_argument("user_id")
+    p_user_progress.add_argument("project_id")
+    p_user_progress.add_argument("chapter_seq", nargs="?", type=int, default=0)
+    p_user_interactions = user_sub.add_parser("interactions")
+    p_user_interactions.add_argument("user_id")
+    p_user_feedback = user_sub.add_parser("feedback")
+    p_user_feedback.add_argument("user_id")
+    p_user_feedback.add_argument("content", nargs="+")
+    p_user_subscribe = user_sub.add_parser("subscribe")
+    p_user_subscribe.add_argument("user_id")
+    p_user_subscribe.add_argument("project_id")
+
+    p_interact = sub.add_parser("interact")
+    interact_sub = p_interact.add_subparsers(dest="interact_command", required=True)
+    p_choices = interact_sub.add_parser("choices")
+    p_choices.add_argument("pid")
+    p_vote = interact_sub.add_parser("vote")
+    p_vote.add_argument("user_id")
+    p_vote.add_argument("choice_id")
+    p_vote.add_argument("option_id")
+    p_close = interact_sub.add_parser("close")
+    p_close.add_argument("choice_id")
+    p_polls = interact_sub.add_parser("polls")
+    p_polls.add_argument("pid")
+    p_heat = interact_sub.add_parser("heat")
+    p_heat.add_argument("pid")
+    p_poll = interact_sub.add_parser("poll")
+    poll_sub = p_poll.add_subparsers(dest="poll_command", required=True)
+    p_poll_create = poll_sub.add_parser("create")
+    p_poll_create.add_argument("pid", nargs="?")
+    return parser
 
 
 def _print_conflict_result(result: dict) -> None:
@@ -147,6 +250,18 @@ def _print_conflict_result(result: dict) -> None:
         for i, s in enumerate(sugg[:8], 1):
             print(f"  [{i}] {s}")
     print("\n  Use --force to override.")
+
+
+def _invalid_interactive_choice(choice: str, count: int) -> None:
+    text = choice.strip()
+    try:
+        idx = int(text)
+    except ValueError:
+        print(f"Invalid input: {text!r} is not a number.", file=sys.stderr)
+        sys.exit(1)
+    if not 1 <= idx <= count:
+        print(f"Invalid selection: {idx} (valid: 1-{count})", file=sys.stderr)
+        sys.exit(1)
 
 
 def _interactive_select_novel(workspace: Path, prompt: str = "选择小说") -> str | None:
@@ -166,14 +281,8 @@ def _interactive_select_novel(workspace: Path, prompt: str = "选择小说") -> 
     choice = input("  输入序号 (q 退出): ").strip()
     if choice.lower() == "q":
         return None
-    try:
-        idx = int(choice)
-        if 1 <= idx <= len(novels):
-            return novels[idx - 1][0]
-    except ValueError:
-        pass
-    print("Invalid selection.")
-    return None
+    _invalid_interactive_choice(choice, len(novels))
+    return novels[int(choice) - 1][0]
 
 
 def main():
@@ -184,32 +293,40 @@ def main():
     from ai_novel.orchestrator.app import ProjectAlreadyExists
     try:
         _main()
+    except KeyboardInterrupt:
+        print("\nInterrupted by user.", file=sys.stderr)
+        sys.exit(130)
+    except EOFError:
+        print("Error: Input ended unexpectedly (EOF).", file=sys.stderr)
+        sys.exit(1)
     except (LLMNotConfiguredError, InitPhaseError, ProjectAlreadyExists, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
 
 
 def _main():
+    args = _build_parser().parse_args(sys.argv[1:])
     workspace = Path(os.environ.get("AI_NOVEL_WORKSPACE") or "workspace").resolve()
-    llm = _build_llm()
-    orch = NovelOrchestrator(workspace, llm)
-
-    if len(sys.argv) < 2:
-        print("Usage: ai-novel <init|confirm|config|continue|maintain|delete|serve|run-cycle|schedule|status|run|interact> [args...]")
-        return
-
-    cmd = sys.argv[1]
+    cmd = args.command
 
     # ── init ────────────────────────────────────────────────────────
     if cmd == "init":
-        if len(sys.argv) >= 3:
-            direction = " ".join(sys.argv[2:])
-            pid = orch.init_project(direction)
-        else:
+        llm = _build_llm()
+        if not args.direction:
+            if isinstance(llm, MissingLLM):
+                raise LLMNotConfiguredError(
+                    "DEEPSEEK_API_KEY is not set; refusing to start the interactive wizard. "
+                    "Set the key in .env (or AI_NOVEL_FAKE_LLM=1 for a local demo only)."
+                )
             from ai_novel.cli_wizard import InitWizard
             wizard = InitWizard(llm)
             profile = wizard.run()
+            orch = NovelOrchestrator(workspace, llm)
             pid = orch.init_project(profile)
+        else:
+            direction = " ".join(args.direction)
+            orch = NovelOrchestrator(workspace, llm)
+            pid = orch.init_project(direction)
         print(f"Initialized project: {pid}")
         print(f"Workspace: {workspace}")
         print(f"Review proposal: {pid}/project_proposal.md")
@@ -218,37 +335,28 @@ def _main():
     # ── confirm (interactive if no args) ─────────────────────────────
     elif cmd == "confirm":
         pid: str | None = None
-        arg_start = 0
-        if len(sys.argv) >= 3 and not sys.argv[2].startswith("--"):
-            arg = sys.argv[2]
-            try:
-                idx = int(arg)
-                from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
-                novels = [manifest for manifest, _proj in TimeSlottedScheduler(workspace).discover_projects()]
-                if 1 <= idx <= len(novels):
-                    pid = novels[idx - 1].project_id
-                else:
-                    print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
-                    sys.exit(1)
-            except ValueError:
-                pid = arg
-                if _resolve_project_dir(workspace, pid) is None:
-                    sys.exit(1)
-            arg_start = 3
-
-        if pid is None:
+        if args.pid is not None:
+            from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+            sched = TimeSlottedScheduler(workspace)
+            pid = _resolve_project_selector(
+                workspace,
+                args.pid,
+                lambda: [m.project_id for m, _ in sched.discover_projects()],
+            )
+            if _resolve_project_dir(workspace, pid) is None:
+                sys.exit(1)
+        else:
             pid = _interactive_select_novel(workspace, "选择要确认的小说")
             if not pid:
                 return
-            arg_start = 2
 
-        kwargs = _parse_cli_args(sys.argv[arg_start:])
-        window = kwargs.get("window")
+        window = args.window
         if window and window.lower() == "none":
             window = None  # no window constraint
-        max_ch = int(kwargs.get("max-chapters", "1"))
-        force = kwargs.get("force") == "true"
+        max_ch = args.max_chapters
+        force = args.force
 
+        orch = NovelOrchestrator(workspace, None)
         result = orch.confirm_project(
             pid,
             preferred_time_window=window,
@@ -272,25 +380,17 @@ def _main():
 
     # ── config (interactive if no args) ──────────────────────────────
     elif cmd == "config":
-        from ai_novel.models import ProjectManifest
         from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
 
         pid: str | None = None
 
-        if len(sys.argv) >= 3:
-            arg = sys.argv[2]
-            if not arg.startswith("--"):
-                try:
-                    idx = int(arg)
-                    sched = TimeSlottedScheduler(workspace)
-                    novels = [m for m, _ in sched.discover_projects()]
-                    if 1 <= idx <= len(novels):
-                        pid = novels[idx - 1].project_id
-                    else:
-                        print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
-                        sys.exit(1)
-                except ValueError:
-                    pid = arg
+        if args.pid is not None:
+            sched = TimeSlottedScheduler(workspace)
+            pid = _resolve_project_selector(
+                workspace,
+                args.pid,
+                lambda: [m.project_id for m, _ in sched.discover_projects()],
+            )
 
         # interactive selection
         if pid is None:
@@ -308,29 +408,18 @@ def _main():
             choice = input("  输入序号 (q 退出): ").strip()
             if choice.lower() == "q":
                 return
-            try:
-                idx = int(choice)
-                if 1 <= idx <= len(novels_list):
-                    pid = novels_list[idx - 1][0]
-                else:
-                    print("Invalid selection.")
-                    return
-            except ValueError:
-                print("Invalid input.")
-                return
+            _invalid_interactive_choice(choice, len(novels_list))
+            pid = novels_list[int(choice) - 1][0]
 
         if _resolve_project_dir(workspace, pid) is None:
             sys.exit(1)
 
-        # parse remaining args
-        arg_start = 3 if (len(sys.argv) >= 3 and not sys.argv[2].startswith("--")) else 2
-        kwargs = _parse_cli_args(sys.argv[arg_start:])
-        window = kwargs.get("window")
+        window = args.window
         if window is not None and window.lower() == "none":
             window = ""
-        max_ch = int(kwargs["max-chapters"]) if "max-chapters" in kwargs else None
-        title = kwargs.get("title")
-        force = kwargs.get("force") == "true"
+        max_ch = args.max_chapters
+        title = args.title
+        force = args.force
 
         # if no flags passed, ask interactively
         if window is None and max_ch is None and title is None:
@@ -343,12 +432,14 @@ def _main():
                 try:
                     max_ch = int(m)
                 except ValueError:
-                    print(f"  Invalid number: {m}")
+                    print(f"Error: Invalid number of chapters per day: {m!r}", file=sys.stderr)
+                    sys.exit(1)
             t = input("  书名 (留空不变): ").strip()
             if t:
                 title = t
             print()
 
+        orch = NovelOrchestrator(workspace, None)
         result = orch.config_project(
             pid,
             preferred_time_window=window,
@@ -378,6 +469,8 @@ def _main():
 
     # ── run-cycle (new, replaces schedule) ──────────────────────────
     elif cmd in ("run-cycle", "schedule"):
+        llm = _build_llm()
+        orch = NovelOrchestrator(workspace, llm)
         result = orch.run_single_cycle()
         status = result.get("status", "unknown")
         if status == "locked":
@@ -417,14 +510,12 @@ def _main():
     # ── status (new) ────────────────────────────────────────────────
     elif cmd == "status":
         from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
-        kwargs = _parse_cli_args(sys.argv[2:])
-        verbose = kwargs.get("verbose") == "true"
         sched = TimeSlottedScheduler(workspace)
         invalid = sched.invalid_manifest_ids()
         if invalid:
-            print(f"Error: invalid manifest: {', '.join(invalid)}")
+            print(f"Error: invalid manifest: {', '.join(invalid)}", file=sys.stderr)
             sys.exit(1)
-        print(sched.get_status_table(verbose=verbose))
+        print(sched.get_status_table(verbose=args.verbose))
 
     # ── continue (auto-detect next chapter, interactive if no args) ──
     elif cmd == "continue":
@@ -450,21 +541,12 @@ def _main():
 
         # if argument given, resolve to project_id
         pid: str | None = None
-        if len(sys.argv) >= 3:
-            arg = sys.argv[2]
-            # try numeric index
-            try:
-                idx = int(arg)
-                if 1 <= idx <= len(serializing):
-                    pid = serializing[idx - 1]["project_id"]
-                else:
-                    print(f"Invalid index: {idx} (valid: 1-{len(serializing)})")
-                    sys.exit(1)
-            except ValueError:
-                # try project_id
-                pid = arg
-                if _resolve_project_dir(workspace, pid) is None:
-                    sys.exit(1)
+        if args.pid is not None:
+            pid = _resolve_project_selector(
+                workspace,
+                args.pid,
+                lambda: [n["project_id"] for n in serializing],
+            )
 
         # interactive selection
         if pid is None:
@@ -477,22 +559,16 @@ def _main():
             choice = input("  输入序号 (q 退出): ").strip()
             if choice.lower() == "q":
                 return
-            try:
-                idx = int(choice)
-                if 1 <= idx <= len(serializing):
-                    pid = serializing[idx - 1]["project_id"]
-                else:
-                    print("Invalid selection.")
-                    return
-            except ValueError:
-                print("Invalid input.")
-                return
+            _invalid_interactive_choice(choice, len(serializing))
+            pid = serializing[int(choice) - 1]["project_id"]
 
         # generate chapter
         project_dir = _resolve_project_dir(workspace, pid)
         if project_dir is None:
             sys.exit(1)
         manifest_path = project_dir / "manifest.json"
+        llm = _build_llm()
+        orch = NovelOrchestrator(workspace, llm)
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
             sys.exit(1)
@@ -522,7 +598,6 @@ def _main():
 
     # ── delete (interactive, with confirmation) ─────────────────────
     elif cmd == "delete":
-        from ai_novel.models import ProjectManifest
         from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
         import shutil
 
@@ -540,39 +615,25 @@ def _main():
                 "dir": str(proj_dir),
             })
 
-        force = False
-        positionals: list[str] = []
-        args = sys.argv[2:]
-        i = 0
-        while i < len(args):
-            arg = args[i]
-            if arg == "--force":
-                force = True
-                i += 1
-            elif arg.startswith("--"):
-                i += 1
-                if i < len(args) and not args[i].startswith("--"):
-                    i += 1
-            else:
-                positionals.append(arg)
-                i += 1
-
+        force = args.force
         pid: str | None = None
-        has_pos_arg = bool(positionals)
         numeric_out_of_range = False
-        if has_pos_arg:
-            arg = positionals[0]
-            try:
-                idx = int(arg)
-            except ValueError:
+        if args.pid is not None:
+            arg = args.pid
+            if _same_named_project_dir_exists(workspace, arg):
                 pid = arg
             else:
-                if all_novels and 1 <= idx <= len(all_novels):
-                    pid = all_novels[idx - 1]["project_id"]
-                else:
-                    # Allow deleting a corrupt project whose directory name is numeric.
+                try:
+                    idx = int(arg)
+                except ValueError:
                     pid = arg
-                    numeric_out_of_range = True
+                else:
+                    if all_novels and 1 <= idx <= len(all_novels):
+                        pid = all_novels[idx - 1]["project_id"]
+                    else:
+                        # Allow deleting a corrupt project whose directory name is numeric.
+                        pid = arg
+                        numeric_out_of_range = True
         elif not all_novels:
             print("No novels found.")
             sys.exit(1)
@@ -595,17 +656,9 @@ def _main():
             choice = input("  输入序号 (q 退出): ").strip()
             if choice.lower() == "q":
                 return
-            try:
-                idx = int(choice)
-                if 1 <= idx <= len(all_novels):
-                    novel = all_novels[idx - 1]
-                    pid = novel["project_id"]
-                else:
-                    print("Invalid selection.")
-                    return
-            except ValueError:
-                print("Invalid input.")
-                return
+            _invalid_interactive_choice(choice, len(all_novels))
+            novel = all_novels[int(choice) - 1]
+            pid = novel["project_id"]
         else:
             novel = next((n for n in all_novels if n["project_id"] == pid), None)
             if novel is None:
@@ -664,6 +717,7 @@ def _main():
                 print("  已取消。")
                 return
 
+        orch = NovelOrchestrator(workspace, None)
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
             sys.exit(1)
@@ -706,7 +760,12 @@ def _main():
 
     # ── maintain (manual daily maintenance) ───────────────────────────
     elif cmd == "maintain":
-        if len(sys.argv) >= 3 and sys.argv[2] == "--all":
+        if args.all_projects:
+            if not workspace.exists():
+                print("Running maintenance on all projects...")
+                print("Maintenance complete.")
+                return
+            orch = NovelOrchestrator(workspace, None)
             lock = _acquire_scheduler_lock(orch)
             if lock is None:
                 sys.exit(1)
@@ -719,27 +778,22 @@ def _main():
             return
 
         pid: str | None = None
-        if len(sys.argv) >= 3 and not sys.argv[2].startswith("--"):
-            arg = sys.argv[2]
-            try:
-                idx = int(arg)
-                from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
-                novels = [m for m, _ in TimeSlottedScheduler(workspace).discover_projects()]
-                if 1 <= idx <= len(novels):
-                    pid = novels[idx - 1].project_id
-                else:
-                    print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
-                    sys.exit(1)
-            except ValueError:
-                pid = arg
-
-        if pid is None:
+        if args.pid is not None:
+            from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+            sched = TimeSlottedScheduler(workspace)
+            pid = _resolve_project_selector(
+                workspace,
+                args.pid,
+                lambda: [m.project_id for m, _ in sched.discover_projects()],
+            )
+        else:
             pid = _interactive_select_novel(workspace, "选择要维护的小说")
             if not pid:
                 return
 
         if _resolve_project_dir(workspace, pid) is None:
             sys.exit(1)
+        orch = NovelOrchestrator(workspace, None)
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
             sys.exit(1)
@@ -752,10 +806,9 @@ def _main():
 
     # ── serve (new: start API server) ─────────────────────────────────
     elif cmd == "serve":
-        kwargs = _parse_cli_args(sys.argv[2:])
-        port = int(kwargs.get("port", "8001"))
-        host = kwargs.get("host", "127.0.0.1")
-        reload_flag = kwargs.get("reload") == "true"
+        port = args.port
+        host = args.host
+        reload_flag = args.reload
         print(f"Starting API server on {host}:{port} (workspace: {os.environ.get('AI_NOVEL_WORKSPACE') or 'workspace'})")
         import uvicorn
         uvicorn.run(
@@ -767,17 +820,15 @@ def _main():
         )
 
     # ── run ─────────────────────────────────────────────────────────
-    elif cmd == "run" and len(sys.argv) >= 4:
-        pid = sys.argv[2]
-        try:
-            seq = int(sys.argv[3])
-        except ValueError:
-            print(f"Error: invalid chapter_seq: {sys.argv[3]}", file=sys.stderr)
-            sys.exit(1)
+    elif cmd == "run":
+        pid = args.pid
+        seq = args.chapter_seq
         project_dir = _resolve_project_dir(workspace, pid)
         if project_dir is None:
             sys.exit(1)
         from ai_novel.models import ProjectManifest
+        llm = _build_llm()
+        orch = NovelOrchestrator(workspace, llm)
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
             sys.exit(1)
@@ -804,65 +855,72 @@ def _main():
             lock.release()
 
     # ── user ────────────────────────────────────────────────────────
-    elif cmd == "user" and len(sys.argv) >= 3:
-        sub = sys.argv[2]
-        if sub == "get" and len(sys.argv) >= 4:
+    elif cmd == "user":
+        sub = args.user_command
+        if sub == "get":
             from ai_novel.user.service import UserService
             svc = UserService(workspace)
-            user = svc.get_or_create_user(sys.argv[3])
+            user = svc.get_or_create_user(args.user_id)
             print(json.dumps(user.model_dump(mode="json"), indent=2, ensure_ascii=False))
-        elif sub == "progress" and len(sys.argv) >= 5:
+        elif sub == "progress":
             from ai_novel.user.service import UserService
             svc = UserService(workspace)
-            chapter_seq = int(sys.argv[5]) if len(sys.argv) >= 6 else 0
-            project_id = _canonical_cli_project_id(workspace, sys.argv[4])
-            svc.update_progress(sys.argv[3], project_id, chapter_seq, "", 0)
-            prog = svc.get_progress(sys.argv[3], project_id)
+            chapter_seq = args.chapter_seq
+            project_id = _canonical_cli_project_id(workspace, args.project_id)
+            svc.update_progress(args.user_id, project_id, chapter_seq, "", 0)
+            prog = svc.get_progress(args.user_id, project_id)
             if prog:
                 print(json.dumps(prog.model_dump(mode="json"), indent=2, ensure_ascii=False))
             else:
                 print(json.dumps({}, indent=2))
-        elif sub == "interactions" and len(sys.argv) >= 4:
+        elif sub == "interactions":
+            from ai_novel.utils import validate_path_segment
+            validate_path_segment(args.user_id, field_name="user_id")
+            platform_db = workspace / "platform.db"
+            if not platform_db.exists():
+                print(json.dumps([], indent=2, ensure_ascii=False))
+                return
             from ai_novel.user.service import UserService
             svc = UserService(workspace)
-            interactions = svc.list_interactions(sys.argv[3])
+            interactions = svc.list_interactions(args.user_id)
             print(json.dumps([i.model_dump(mode="json") for i in interactions], indent=2, ensure_ascii=False))
-        elif sub == "feedback" and len(sys.argv) >= 5:
+        elif sub == "feedback":
             from ai_novel.user.service import UserService
             svc = UserService(workspace)
-            content = " ".join(sys.argv[4:])
-            fb = svc.submit_feedback(sys.argv[3], content)
+            content = " ".join(args.content)
+            fb = svc.submit_feedback(args.user_id, content)
             print(json.dumps(fb.model_dump(mode="json"), indent=2, ensure_ascii=False))
-        elif sub == "subscribe" and len(sys.argv) >= 5:
+        elif sub == "subscribe":
             from ai_novel.user.service import UserService
             svc = UserService(workspace)
-            project_id = _canonical_cli_project_id(workspace, sys.argv[4])
-            current = svc.get_subscription(sys.argv[3], project_id)
+            project_id = _canonical_cli_project_id(workspace, args.project_id)
+            current = svc.get_subscription(args.user_id, project_id)
             new_enabled = not current.enabled if current else True
-            svc.set_subscription(sys.argv[3], project_id, new_enabled)
-            sub_data = svc.get_subscription(sys.argv[3], project_id)
+            svc.set_subscription(args.user_id, project_id, new_enabled)
+            sub_data = svc.get_subscription(args.user_id, project_id)
             if sub_data:
                 print(json.dumps(sub_data.model_dump(mode="json"), indent=2, ensure_ascii=False))
             else:
                 print(json.dumps({}, indent=2))
-        else:
-            print("Unknown user command or missing arguments.")
 
     # ── interact ────────────────────────────────────────────────────
-    elif cmd == "interact" and len(sys.argv) >= 3:
-        sub = sys.argv[2]
-        if sub == "choices" and len(sys.argv) >= 4:
+    elif cmd == "interact":
+        sub = args.interact_command
+        if sub == "choices":
             from ai_novel.interact.service import InteractService
-            located = _resolve_project_location(workspace, sys.argv[3])
+            located = _resolve_project_location(workspace, args.pid)
             if located is None:
                 sys.exit(1)
             project_dir, canonical_id = located
+            if not (project_dir / "novel.db").exists():
+                print(json.dumps([], indent=2, ensure_ascii=False))
+                return
             interact = InteractService(project_dir)
             choices = interact.list_plot_choices(canonical_id)
             print(json.dumps([c.model_dump(mode="json") for c in choices], indent=2, ensure_ascii=False))
-        elif sub == "vote" and len(sys.argv) >= 6:
+        elif sub == "vote":
             from ai_novel.interact.service import InteractService
-            choice_id = sys.argv[4]
+            choice_id = args.choice_id
             from ai_novel.interact import index
             choice_pid = index.get_choice_project(choice_id, workspace=workspace)
             if choice_pid is None:
@@ -874,14 +932,14 @@ def _main():
                 sys.exit(1)
             interact = InteractService(project_dir)
             try:
-                interact.vote_plot_choice(sys.argv[3], choice_id, sys.argv[5])
+                interact.vote_plot_choice(args.user_id, choice_id, args.option_id)
             except ValueError as e:
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
             print("Vote recorded.")
-        elif sub == "close" and len(sys.argv) >= 4:
+        elif sub == "close":
             from ai_novel.interact.service import InteractService
-            choice_id = sys.argv[3]
+            choice_id = args.choice_id
             from ai_novel.interact import index
             choice_pid = index.get_choice_project(choice_id, workspace=workspace)
             if choice_pid is None:
@@ -898,42 +956,42 @@ def _main():
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
             print("Choice closed.")
-        elif sub == "polls" and len(sys.argv) >= 4:
+        elif sub == "polls":
             from ai_novel.interact.service import InteractService
-            located = _resolve_project_location(workspace, sys.argv[3])
+            located = _resolve_project_location(workspace, args.pid)
             if located is None:
                 sys.exit(1)
             project_dir, canonical_id = located
+            if not (project_dir / "novel.db").exists():
+                print(json.dumps([], indent=2, ensure_ascii=False))
+                return
             interact = InteractService(project_dir)
             polls = interact.list_character_polls(canonical_id)
             print(json.dumps([p.model_dump(mode="json") for p in polls], indent=2, ensure_ascii=False))
-        elif sub == "heat" and len(sys.argv) >= 4:
+        elif sub == "heat":
             from ai_novel.interact.service import InteractService
-            located = _resolve_project_location(workspace, sys.argv[3])
+            located = _resolve_project_location(workspace, args.pid)
             if located is None:
                 sys.exit(1)
             project_dir, canonical_id = located
+            if not (project_dir / "novel.db").exists():
+                print(json.dumps({"ranking": []}, indent=2, ensure_ascii=False))
+                return
             interact = InteractService(project_dir)
             ranking = interact.get_heat_ranking(canonical_id)
             print(json.dumps({"ranking": ranking}, indent=2, ensure_ascii=False))
-        elif sub == "poll" and len(sys.argv) > 3 and sys.argv[3] == "create":
+        elif sub == "poll" and args.poll_command == "create":
             from ai_novel.interact.service import InteractService
             pid: str | None = None
-            if len(sys.argv) >= 5 and not sys.argv[4].startswith("--"):
-                arg = sys.argv[4]
-                try:
-                    idx = int(arg)
-                    from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
-                    novels = [m for m, _ in TimeSlottedScheduler(workspace).discover_projects()]
-                    if 1 <= idx <= len(novels):
-                        pid = novels[idx - 1].project_id
-                    else:
-                        print(f"Invalid index: {idx} (valid: 1-{len(novels)})")
-                        sys.exit(1)
-                except ValueError:
-                    pid = arg
-
-            if pid is None:
+            if args.pid is not None:
+                from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+                sched = TimeSlottedScheduler(workspace)
+                pid = _resolve_project_selector(
+                    workspace,
+                    args.pid,
+                    lambda: [m.project_id for m, _ in sched.discover_projects()],
+                )
+            else:
                 pid = _interactive_select_novel(workspace, "选择要创建角色投票的小说")
                 if not pid:
                     return
@@ -944,6 +1002,7 @@ def _main():
             if located is None:
                 sys.exit(1)
             project_dir, canonical_id = located
+            orch = NovelOrchestrator(workspace, None)
             lock = _acquire_scheduler_lock(orch)
             if lock is None:
                 sys.exit(1)
@@ -952,14 +1011,17 @@ def _main():
                 week_label = wall_clock(
                     datetime.now(timezone.utc), orch._scheduler.config.timezone
                 ).strftime("%Y-W%W")
-                orch._create_character_poll(project_dir, canonical_id, week_label, interact)
+                poll = orch._create_character_poll(project_dir, canonical_id, week_label, interact)
+                if poll is None:
+                    print(
+                        f"Error: failed to create character poll for '{canonical_id}' "
+                        "(missing Psycho_Matrix.json or no named characters).",
+                        file=sys.stderr,
+                    )
+                    sys.exit(1)
                 print(f"Character poll created for: {canonical_id} ({week_label})")
             finally:
                 lock.release()
-        else:
-            print("Unknown interact command or missing arguments.")
-    else:
-        print("Unknown command or missing arguments.")
 
 
 if __name__ == "__main__":

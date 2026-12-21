@@ -22,7 +22,7 @@ from ai_novel.factory.quality_gate import (
 )
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler, parse_window
 from ai_novel.interact.service import InteractService
-from ai_novel.interact.models import PlotOption, CharacterCandidate
+from ai_novel.interact.models import PlotOption, CharacterCandidate, CharacterPoll
 from ai_novel.utils import (
     atomic_write_json,
     iter_safe_project_dirs,
@@ -1394,12 +1394,12 @@ status: published
                 if not existing:
                     self._create_character_poll(project_dir, pid, week_label, interact)
 
-    def _create_character_poll(self, project_dir: Path, project_id: str, week_label: str, interact: InteractService) -> None:
+    def _create_character_poll(self, project_dir: Path, project_id: str, week_label: str, interact: InteractService) -> CharacterPoll | None:
         """从 Psycho_Matrix (L2) 读取角色，创建本周角色人气投票。"""
         import json
         psycho_path = project_dir / "l2_nusg" / "Psycho_Matrix.json"
         if not psycho_path.exists():
-            return
+            return None
         try:
             psycho = json.loads(psycho_path.read_text(encoding="utf-8"))
             payload = psycho.get("payload", {})
@@ -1426,11 +1426,13 @@ status: published
                     ))
 
             if candidates:
-                interact.create_character_poll(
+                return interact.create_character_poll(
                     project_id=project_id,
                     week_label=week_label,
                     question="本周你最关心的角色是？",
                     candidates=candidates,
                 )
+            return None
         except Exception:
             logger.warning("Failed to create character poll for %s", project_id, exc_info=True)
+            return None

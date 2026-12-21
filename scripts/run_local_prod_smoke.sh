@@ -66,12 +66,14 @@ check_status "get user (GET /api/users/$USER_ID)" 0 curl -sf "$BASE_URL/api/user
 
 # ---- 需要 PROJECT_ID 的测试 ----
 if [ -n "$PROJECT_ID" ]; then
-    PROFILE="$BASE_URL/api/novels/$PROJECT_ID/profile"
-    CHAPTERS="$BASE_URL/api/novels/$PROJECT_ID/chapters"
-    LATEST="$BASE_URL/api/novels/$PROJECT_ID/chapters/latest"
-    CHOICE="$BASE_URL/api/novels/$PROJECT_ID/choices/current"
-    POLL="$BASE_URL/api/novels/$PROJECT_ID/polls/current"
-    PROGRESS="$BASE_URL/api/users/$USER_ID/progress/$PROJECT_ID"
+    PROJECT_ID_ENCODED=$(python3 -c 'import sys, urllib.parse; print(urllib.parse.quote(sys.argv[1], safe=""))' "$PROJECT_ID")
+    PROFILE="$BASE_URL/api/novels/$PROJECT_ID_ENCODED/profile"
+    CHAPTERS="$BASE_URL/api/novels/$PROJECT_ID_ENCODED/chapters"
+    LATEST="$BASE_URL/api/novels/$PROJECT_ID_ENCODED/chapters/latest"
+    CHOICE="$BASE_URL/api/novels/$PROJECT_ID_ENCODED/choices/current"
+    POLL="$BASE_URL/api/novels/$PROJECT_ID_ENCODED/polls/current"
+    PROGRESS="$BASE_URL/api/users/$USER_ID/progress/$PROJECT_ID_ENCODED"
+    PROGRESS_PAYLOAD=$(python3 -c 'import json, sys; print(json.dumps({"project_id": sys.argv[1], "chapter_seq": 1, "chapter_title": "测试章", "percent": 50}, ensure_ascii=False))' "$PROJECT_ID")
 
     check_status "novel profile" 0 curl -sf "$PROFILE"
     check_status "chapters list" 0 curl -sf "$CHAPTERS"
@@ -84,7 +86,7 @@ if [ -n "$PROJECT_ID" ]; then
     check_status "update progress (POST)" 0 curl -sf -X POST "$BASE_URL/api/users/$USER_ID/progress" \
         -H "Content-Type: application/json" \
         -H "X-User-Token: $USER_TOKEN" \
-        -d "{\"project_id\":\"$PROJECT_ID\",\"chapter_seq\":1,\"chapter_title\":\"测试章\",\"percent\":50}"
+        -d "$PROGRESS_PAYLOAD"
 
     # 再次读取进度
     check_status "read progress after write" 0 curl -sf "$PROGRESS" -H "X-User-Token: $USER_TOKEN"

@@ -2,6 +2,7 @@ import json
 from pathlib import Path
 from typing import Any
 
+from pydantic import ValidationError
 
 from ai_novel.models import AMSDocument
 from ai_novel.utils import atomic_write_json
@@ -78,7 +79,7 @@ class L2Store:
             return None
         try:
             return AMSDocument.model_validate_json(text)
-        except Exception as exc:
+        except ValidationError as exc:
             raise ValueError(
                 f"Failed to read L2 module '{module_name}' from {path}: {exc}"
             ) from exc
