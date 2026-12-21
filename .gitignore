@@ -29,6 +29,5 @@ logs/
 *.db-wal
 *.lock
 
-# Local agent tooling and review trails
-.agents/
+# Local review trails
 .audit/
