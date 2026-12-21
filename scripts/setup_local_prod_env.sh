@@ -58,14 +58,22 @@ if [ -f "$ENV_FILE" ] && grep -qE "^(export[[:space:]]+)?DEEPSEEK_API_KEY=[\"']?
     fi
     if ! grep -qE '^(export[[:space:]]+)?DEEPSEEK_BASE_URL=' "$ENV_FILE"; then
         # 缺少这一行时，CLI 会改用 .env 里的地址，可能把这里的 Key 发给另一家服务商。
-        PROD_MODEL="$(grep -E '^(export[[:space:]]+)?DEEPSEEK_MODEL=' "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d "\"' ")"
+        PROD_MODEL="$(grep -E '^(export[[:space:]]+)?DEEPSEEK_MODEL=' "$ENV_FILE" | tail -1 | cut -d= -f2- | sed 's/#.*//' | tr -d "\"' ")"
         case "$PROD_MODEL" in
-            ""|"#"*|deepseek*)
-                printf "\nDEEPSEEK_BASE_URL=''\n" >> "$ENV_FILE"
-                echo "[OK] 向 .env.prod.local 补充空的 DEEPSEEK_BASE_URL（使用 DeepSeek 官方地址）" ;;
-            *)
-                echo "[WARN] .env.prod.local 没有 DEEPSEEK_BASE_URL，模型也不是 DeepSeek 的，请补上该服务商的地址" ;;
+            */*) OFFICIAL="" ;;  # 如 deepseek/deepseek-chat，属于聚合服务商
+            ""|deepseek*) OFFICIAL="yes" ;;
+            *) OFFICIAL="" ;;
         esac
+        if [ -n "$OFFICIAL" ]; then
+            printf "\nDEEPSEEK_BASE_URL=''\n" >> "$ENV_FILE"
+            # 模型名同理：缺少这一行时会借用 .env 里的模型。
+            if ! grep -qE '^(export[[:space:]]+)?DEEPSEEK_MODEL=' "$ENV_FILE"; then
+                echo "DEEPSEEK_MODEL=deepseek-flash" >> "$ENV_FILE"
+            fi
+            echo "[OK] 向 .env.prod.local 补充空的 DEEPSEEK_BASE_URL（使用 DeepSeek 官方地址）"
+        else
+            echo "[WARN] .env.prod.local 没有 DEEPSEEK_BASE_URL，模型也不是 DeepSeek 官方的，请补上该服务商的地址"
+        fi
     fi
 else
     EXISTING_KEY=""

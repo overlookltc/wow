@@ -197,14 +197,16 @@ def test_older_file_does_not_borrow_the_address_of_another_service(tmp_path, mod
     env_file.write_text(original, encoding="utf-8")
     (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=k\nDEEPSEEK_BASE_URL=https://llm.example.com/v1\n", encoding="utf-8")
     _run_setup(tmp_path)
-    assert env_file.read_text(encoding="utf-8") == original + "\nDEEPSEEK_BASE_URL=''\n"
+    added = "" if model else "DEEPSEEK_MODEL=deepseek-flash\n"
+    assert env_file.read_text(encoding="utf-8") == original + "\nDEEPSEEK_BASE_URL=''\n" + added
     _run_setup(tmp_path)
     assert env_file.read_text(encoding="utf-8").count("DEEPSEEK_BASE_URL") == 1
 
 
-def test_file_for_another_service_without_an_address_only_gets_a_warning(tmp_path):
+@pytest.mark.parametrize("model", ["other-model", "deepseek/deepseek-chat", '"deepseek-ai/DeepSeek-V4" # router'])
+def test_file_for_another_service_without_an_address_only_gets_a_warning(tmp_path, model):
     env_file = tmp_path / ".env.prod.local"
-    original = "DEEPSEEK_API_KEY=k\nDEEPSEEK_MODEL=other-model\nDATABASE_URL=postgresql://u:p@db/novel\n"
+    original = f"DEEPSEEK_API_KEY=k\nDEEPSEEK_MODEL={model}\nDATABASE_URL=postgresql://u:p@db/novel\n"
     env_file.write_text(original, encoding="utf-8")
     assert "[WARN]" in _run_setup(tmp_path)
     assert env_file.read_text(encoding="utf-8") == original
