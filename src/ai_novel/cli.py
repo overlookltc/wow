@@ -750,16 +750,6 @@ def _main():
                     print("  ✓ 已清理全局引用 (platform.db)")
             except Exception as e:
                 print(f"  ⚠ 清理全局引用时出现警告: {e}")
-
-            # clean interact index
-            try:
-                if (workspace / ".interact_index.json").exists():
-                    from ai_novel.interact.index import remove_project
-                    remove_project(pid, workspace=workspace)
-                    print("  ✓ 已清理交互索引")
-            except Exception as e:
-                logger.warning("interact index cleanup failed for %s", pid, exc_info=True)
-                print(f"  ⚠ 清理交互索引失败: {e}")
         finally:
             lock.release()
 
