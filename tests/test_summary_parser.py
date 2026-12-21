@@ -88,7 +88,7 @@ def test_chapter_title_resolution_order():
     assert _resolve_chapter_title(beat.model_copy(update={"chapter_title": "计划标题"}), summary, prose, 1) == "计划标题"
     assert _resolve_chapter_title(beat, summary, prose, 1) == "断供倒计时"
     assert _resolve_chapter_title(beat, None, prose, 1) == "第一章 断供倒计时"
-    assert _resolve_chapter_title(None, None, "没有标题的正文", 7) == "第 7 章"
+    assert _resolve_chapter_title(None, None, "没有标题的正文", 7) == "Chapter 7"
 
 
 def test_commit_uses_summary_title_and_keeps_model_summary(pg_pool):

@@ -11,7 +11,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from ai_novel.db.pg_pool import PGPool
-from ai_novel.utils import validate_path_segment
+from ai_novel.utils import DEFAULT_NICKNAME, validate_path_segment
 
 
 def _now_utc() -> datetime:
@@ -59,7 +59,7 @@ def _ensure_user(conn: psycopg.Connection[Any], user_id: str) -> None:
         VALUES (%s, %s, %s, %s, %s, %s)
         ON CONFLICT DO NOTHING
         """,
-        (user_id, user_id, "一个安静的读者", secrets.token_hex(16), now, now),
+        (user_id, user_id, DEFAULT_NICKNAME, secrets.token_hex(16), now, now),
     )
 
 
@@ -207,7 +207,7 @@ class UserRepository:
         settings = dict(raw_settings) if isinstance(raw_settings, dict) else {}
         return User(
             user_id=row["user_id"],
-            nickname=row["nickname"] or "一个安静的读者",
+            nickname=row["nickname"] or DEFAULT_NICKNAME,
             avatar=row["avatar_url"] or "",
             joined_at=_to_utc(row["created_at"]),
             settings=settings,

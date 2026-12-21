@@ -157,7 +157,7 @@ class TestUserRoutes:
         data = response.json()
         assert data["code"] == 0
         assert "user_id" in data["data"]
-        assert data["data"]["nickname"] == "一个安静的读者"
+        assert data["data"]["nickname"] == "A Quiet Reader"
 
     def test_get_user_not_found(self, pg_pool):
         response = client.get("/api/users/nonexistent")

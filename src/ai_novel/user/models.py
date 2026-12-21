@@ -3,10 +3,12 @@ from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 from pydantic import BaseModel, Field
 
+from ai_novel.utils import DEFAULT_NICKNAME
+
 
 class User(BaseModel):
     user_id: str
-    nickname: str = "一个安静的读者"
+    nickname: str = DEFAULT_NICKNAME
     avatar: str = ""
     joined_at: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
     settings: dict[str, Any] = Field(default_factory=dict)

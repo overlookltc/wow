@@ -5,6 +5,7 @@ from pathlib import Path
 from typing import Any
 
 MAX_PATH_SEGMENT_BYTES = 128
+DEFAULT_NICKNAME = "A Quiet Reader"
 
 # PostgreSQL text/jsonb rejects NUL, and a lone surrogate cannot be encoded as UTF-8.
 _UNSTORABLE_CHARS = re.compile("[\x00\ud800-\udfff]")
@@ -13,6 +14,11 @@ _UNSTORABLE_CHARS = re.compile("[\x00\ud800-\udfff]")
 def strip_unstorable_chars(text: str) -> str:
     """Drop characters from LLM text that PostgreSQL cannot store."""
     return _UNSTORABLE_CHARS.sub("", text)
+
+
+def default_chapter_title(seq: int) -> str:
+    """What readers see when a chapter has no title of its own."""
+    return f"Chapter {seq}"
 
 
 def is_placeholder(text: str) -> bool:

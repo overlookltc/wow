@@ -8,7 +8,7 @@ def test_get_or_create_user(pg_pool):
     svc = UserService()
     u = svc.get_or_create_user("u1")
     assert u.user_id == "u1"
-    assert u.nickname == "一个安静的读者"
+    assert u.nickname == "A Quiet Reader"
 
     u2 = svc.get_or_create_user("u1")
     assert u2.user_id == "u1"

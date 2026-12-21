@@ -36,7 +36,7 @@ from ai_novel.orchestrator.scheduler import (
     parse_window,
     wall_clock,
 )
-from ai_novel.utils import is_placeholder, validate_path_segment
+from ai_novel.utils import default_chapter_title, is_placeholder, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -161,7 +161,7 @@ def _resolve_chapter_title(beat: Any, summary: Any, prose: str, seq: int) -> str
             heading = re.sub(r"[\r\n]+", " ", line.lstrip("#")).strip()
             if heading:
                 return heading
-    return f"第 {seq} 章"
+    return default_chapter_title(seq)
 
 
 def _dedupe(items: list[str]) -> list[str]:
@@ -673,6 +673,8 @@ class NovelOrchestrator:
                 project_id=safe_id,
                 chapter_seq=seq,
                 n5_beat_sheet=result.get("n5_beat_sheet"),
+                chapter_summary=result.get("chapter_summary"),
+                n7_prose=result.get("n7_prose") or "",
             )
             self._auto_create_interactions(safe_id, seq, chapter_state)
         except Exception:
@@ -1243,7 +1245,7 @@ class NovelOrchestrator:
             l2_store.write(vd, conn=conn)
 
         # Save chapter row into PostgreSQL
-        word_count = len(prose)
+        word_count = len(prose.split())
         beat = result.get("n5_beat_sheet")
         chapter_title = _resolve_chapter_title(beat, chapter_summary, prose, seq)
         published_at = datetime.now(timezone.utc)
@@ -1429,17 +1431,17 @@ class NovelOrchestrator:
             return
 
         plot_data = getattr(beat, "plot_choice", {}) or {}
-        question = plot_data.get("question") or beat.plot_choice_hint or "接下来会发生什么？"
-        option_a = plot_data.get("option_a") or "选项A"
-        impact_a = plot_data.get("impact_a") or "→ 进入A分支"
-        option_b = plot_data.get("option_b") or "选项B"
-        impact_b = plot_data.get("impact_b") or "→ 进入B分支"
+        question = plot_data.get("question") or beat.plot_choice_hint or "What happens next?"
+        option_a = plot_data.get("option_a") or "Option A"
+        impact_a = plot_data.get("impact_a") or "The story follows option A."
+        option_b = plot_data.get("option_b") or "Option B"
+        impact_b = plot_data.get("impact_b") or "The story follows option B."
 
         options = [
-            PlotOption(option_id="opt_a", label="选择一", title=option_a, description="", hint=impact_a),
-            PlotOption(option_id="opt_b", label="选择二", title=option_b, description="", hint=impact_b),
+            PlotOption(option_id="opt_a", label="Choice A", title=option_a, description="", hint=impact_a),
+            PlotOption(option_id="opt_b", label="Choice B", title=option_b, description="", hint=impact_b),
         ]
-        chapter_title = _resolve_chapter_title(beat, None, "", chapter_seq)
+        chapter_title = _resolve_chapter_title(beat, state.chapter_summary, state.n7_prose, chapter_seq)
         interact.create_plot_choice(
             project_id=safe_id,
             chapter_seq=chapter_seq,
@@ -1534,9 +1536,9 @@ class NovelOrchestrator:
             if isinstance(protagonist, dict):
                 name = protagonist.get("name")
                 if isinstance(name, str) and name.strip():
-                    role = protagonist.get("role", "主角")
+                    role = protagonist.get("role", "Protagonist")
                     if not isinstance(role, str):
-                        role = "主角"
+                        role = "Protagonist"
                     candidates.append(
                         CharacterCandidate(
                             candidate_id=f"c_{safe_id}_p",
@@ -1572,7 +1574,7 @@ class NovelOrchestrator:
                 return interact.create_character_poll(
                     project_id=safe_id,
                     week_label=week_label,
-                    question="本周你最关心的角色是？",
+                    question="Which character matters most to you this week?",
                     candidates=candidates,
                     once_per_week=not replace_existing,
                 )

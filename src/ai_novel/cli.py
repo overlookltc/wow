@@ -21,7 +21,7 @@ from ai_novel.db.queue_repo import QueueRepository, failure_retry_at
 from ai_novel.models import ProjectManifest
 from ai_novel.orchestrator.app import NovelOrchestrator
 from ai_novel.orchestrator.scheduler_config import SchedulerConfig
-from ai_novel.utils import validate_path_segment
+from ai_novel.utils import DEFAULT_NICKNAME, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -374,7 +374,7 @@ def _build_parser() -> argparse.ArgumentParser:
     user_sub = p_user.add_subparsers(dest="user_command", required=True)
     p_user_create = user_sub.add_parser("create")
     p_user_create.add_argument("--user-id", dest="user_id", default=None)
-    p_user_create.add_argument("--nickname", default="一个安静的读者")
+    p_user_create.add_argument("--nickname", default=DEFAULT_NICKNAME)
     p_user_info = user_sub.add_parser("info")
     p_user_info.add_argument("user_id")
     p_user_get = user_sub.add_parser("get")

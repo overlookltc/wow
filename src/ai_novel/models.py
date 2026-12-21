@@ -40,8 +40,8 @@ class ProjectManifest(BaseModel):
     genre: str
     synopsis: str = ""
     tags: list[str] = Field(default_factory=list)
-    season: str = "第一季"
-    update_schedule: str = "每周一更"
+    season: str = "Season 1"
+    update_schedule: str = "New chapters weekly"
     created_at: datetime
     confirmed_at: Optional[datetime] = None
     schedule: dict[str, Any] = Field(default_factory=lambda: {

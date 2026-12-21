@@ -248,7 +248,7 @@ def test_final_commit_success_writes_all_tables_atomically(pg_pool):
     proj = ProjectRepository().get(pid)
     assert proj is not None
     assert proj.progress["current_chapter"] == 1
-    assert proj.progress["total_published_words"] == len(result["n7_prose"])
+    assert proj.progress["total_published_words"] == len(result["n7_prose"].split())
 
     chapter = ChapterRepository().get(pid, 1)
     assert chapter is not None

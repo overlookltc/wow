@@ -14,7 +14,7 @@ import psycopg
 
 from ai_novel.db.pg_pool import PGPool
 from ai_novel.db.project_repo import ProjectRepository
-from ai_novel.utils import safe_join, validate_path_segment
+from ai_novel.utils import default_chapter_title, safe_join, validate_path_segment
 
 _VALID_STATUSES = frozenset({"draft", "published"})
 _NEWLINE_RE = re.compile(r"[\r\n]+")
@@ -121,7 +121,7 @@ def _normalize_chapter(chapter: ChapterRecord) -> tuple[Any, ...]:
     )
     if not isinstance(chapter.title, str):
         raise ValueError(f"chapter title must be a string, got {type(chapter.title).__name__}.")
-    title = _sanitize_header_value(chapter.title) or f"第 {seq} 章"
+    title = _sanitize_header_value(chapter.title) or default_chapter_title(seq)
     if not isinstance(chapter.content, str):
         raise ValueError(f"chapter content must be a string, got {type(chapter.content).__name__}.")
     word_count = _validate_non_negative_int(chapter.word_count, field_name="word_count")
@@ -153,7 +153,7 @@ def render_chapter_markdown(chapter: ChapterRecord) -> str:
         raise TypeError(f"expected ChapterRecord, got {type(chapter).__name__}")
     seq = _validate_positive_int(chapter.seq, field_name="seq")
     chapter_id = _sanitize_header_value(chapter.chapter_id or f"CH_{seq:03d}")
-    title = _sanitize_header_value(chapter.title) or f"第 {seq} 章"
+    title = _sanitize_header_value(chapter.title) or default_chapter_title(seq)
     word_count = _validate_non_negative_int(chapter.word_count, field_name="word_count")
     status = _validate_status(chapter.status)
     published_dt = _to_utc(chapter.published_at)

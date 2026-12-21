@@ -107,7 +107,7 @@ def test_concurrent_get_or_create_returns_the_stored_token(pg_pool, monkeypatch,
     stored = original(UserStore(), "reader")
     assert stored.api_token
     assert {u.api_token for u in users} == {stored.api_token}
-    assert stored.nickname == ("Bob" if existing else "一个安静的读者")
+    assert stored.nickname == ("Bob" if existing else "A Quiet Reader")
 
 
 # ── 3. setup_local_prod_env.sh ────────────────────────────────────────

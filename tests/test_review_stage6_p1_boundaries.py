@@ -169,7 +169,7 @@ def test_resolve_chapter_title_folds_newlines_and_falls_back():
     assert _resolve_chapter_title(blank_beat, summary, "", 2) == "摘要 标题"
     blank_summary = SimpleNamespace(title="\n")
     assert _resolve_chapter_title(blank_beat, blank_summary, "# 正文标题\n内容", 3) == "正文标题"
-    assert _resolve_chapter_title(blank_beat, blank_summary, "没有标题的正文", 7) == "第 7 章"
+    assert _resolve_chapter_title(blank_beat, blank_summary, "没有标题的正文", 7) == "Chapter 7"
 
 
 def test_commit_sanitized_title_preserves_complete_frontmatter(pg_pool, tmp_path):
@@ -196,7 +196,7 @@ def test_commit_sanitized_title_preserves_complete_frontmatter(pg_pool, tmp_path
     meta, body = parse_frontmatter(md)
     assert meta["chapter_id"] == "CH_001"
     assert meta["title"] == "第一章 --- 恶意正文"
-    assert meta["word_count"] == str(len(prose))
+    assert meta["word_count"] == str(len(prose.split()))
     assert meta["published_at"]
     assert meta["status"] == "published"
     assert body == prose.strip()
