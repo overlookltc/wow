@@ -71,8 +71,11 @@ class TestChapterSummary:
 
 
 class TestL1BufferSummaries:
-    def test_append_and_retrieve(self, tmp_path):
-        buf = L1Buffer(tmp_path)
+    def test_append_and_retrieve(self, pg_pool):
+        from tests._pg_helpers import create_project
+
+        create_project("p_sum")
+        buf = L1Buffer("p_sum")
         cs = ChapterSummary(chapter_id="CH_001", title="测试", summary_200="摘要1")
         buf.append_chapter_summary(cs)
 
@@ -80,8 +83,11 @@ class TestL1BufferSummaries:
         assert len(all_s) == 1
         assert all_s[0]["chapter_id"] == "CH_001"
 
-    def test_range_filter(self, tmp_path):
-        buf = L1Buffer(tmp_path)
+    def test_range_filter(self, pg_pool):
+        from tests._pg_helpers import create_project
+
+        create_project("p_sum")
+        buf = L1Buffer("p_sum")
         for i in range(1, 6):
             buf.append_chapter_summary(
                 ChapterSummary(chapter_id=f"CH_{i:03d}", title=f"第{i}章", summary_200=f"摘要{i}")

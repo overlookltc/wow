@@ -7,16 +7,18 @@ from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.models import ChapterState
+from tests._pg_helpers import create_project
 
 
-def test_assemble_context_produces_valid_structure(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_assemble_context_produces_valid_structure(pg_pool):
+    create_project("test")
+    l2 = L2Store("test")
     l2.init_defaults("test")
     doc = l2.read("Story_Graph")
     doc.payload = {"seeds": ["seed1", "seed2"], "arc": "hero journey"}
     l2.write(doc)
 
-    l1 = L1Buffer(tmp_path)
+    l1 = L1Buffer("test")
     l1.append_event("test event")
 
     result = assemble_context(
@@ -33,8 +35,9 @@ def test_assemble_context_produces_valid_structure(tmp_path):
     assert "seed1" in result
 
 
-def test_assemble_context_different_agents_get_different_l2_slices(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_assemble_context_different_agents_get_different_l2_slices(pg_pool):
+    create_project("test")
+    l2 = L2Store("test")
     l2.init_defaults("test")
 
     result_n4 = assemble_context("narrative-designer", l2, None, None, {}, "test")
@@ -44,12 +47,13 @@ def test_assemble_context_different_agents_get_different_l2_slices(tmp_path):
     assert "Prose_Style_Guide" in result_n7
 
 
-def test_assemble_l3_injections_with_results(tmp_path):
-    l3 = L3Builder(tmp_path)
+def test_assemble_l3_injections_with_results(pg_pool):
+    create_project("test")
+    l3 = L3Builder("test")
     l3.index_chapter("CH_001", "rainy night old umbrella reunion scene")
     l3.index_chapter("CH_002", "who are you i waited long time")
 
-    l2 = L2Store(tmp_path)
+    l2 = L2Store("test")
     l2.init_defaults("test")
 
     result = assemble_context(
@@ -62,8 +66,9 @@ def test_assemble_l3_injections_with_results(tmp_path):
     assert "CH_001" in result or "<rag_injections>" in result
 
 
-def test_assemble_context_without_l1_and_l3(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_assemble_context_without_l1_and_l3(pg_pool):
+    create_project("test")
+    l2 = L2Store("test")
     l2.init_defaults("test")
 
     result = assemble_context(
@@ -77,11 +82,12 @@ def test_assemble_context_without_l1_and_l3(tmp_path):
     assert "chapter_seq" in result
 
 
-def test_assemble_context_character_agent_gets_l1_events(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_assemble_context_character_agent_gets_l1_events(pg_pool):
+    create_project("test")
+    l2 = L2Store("test")
     l2.init_defaults("test")
 
-    l1 = L1Buffer(tmp_path)
+    l1 = L1Buffer("test")
     l1.append_event("character A entered the room")
 
     result = assemble_context(
@@ -94,12 +100,13 @@ def test_assemble_context_character_agent_gets_l1_events(tmp_path):
     assert "entered the room" in result
 
 
-def test_selector_branch_includes_recent_prose_for_editor_and_beta_reader(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_selector_branch_includes_recent_prose_for_editor_and_beta_reader(pg_pool):
+    create_project("test")
+    l2 = L2Store("test")
     l2.init_defaults("test")
-    l1 = L1Buffer(tmp_path)
+    l1 = L1Buffer("test")
     l1.append_prose("CH_001", "the old umbrella in the rain")
-    l3 = L3Builder(tmp_path)
+    l3 = L3Builder("test")
 
     for agent in ("editor", "beta-reader"):
         result = assemble_context(agent, l2, l1, l3, task_input={}, system_instruction="test")
@@ -134,10 +141,11 @@ def _current_task(prompt: str) -> dict:
     return json.loads(prompt[start:end].strip())
 
 
-def test_n3_forwards_character_popularity_as_heat_ranking_only_when_present(tmp_path):
-    l2 = L2Store(tmp_path)
+def test_n3_forwards_character_popularity_as_heat_ranking_only_when_present(pg_pool):
+    create_project("p1")
+    l2 = L2Store("p1")
     l2.init_defaults("p1")
-    l1 = L1Buffer(tmp_path)
+    l1 = L1Buffer("p1")
 
     popularity = {"top": [{"name": "Lin", "role": "protagonist", "votes": 12}]}
     llm = _CaptureLLM()

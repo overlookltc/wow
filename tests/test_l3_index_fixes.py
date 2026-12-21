@@ -6,8 +6,9 @@ import pytest
 
 from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.memory.vector_store import VectorStore
+from tests._pg_helpers import create_project
 
-DIM = 64
+DIM = 512
 
 
 class OneHotEncoder:
@@ -36,35 +37,48 @@ def fake_encoder():
         yield enc
 
 
+def _rows(pg_pool, project_id: str):
+    with pg_pool.connection() as conn:
+        return conn.execute(
+            "SELECT id, partition, doc_id, chapter_seq, content, metadata "
+            "FROM l3_chunks WHERE project_id = %s ORDER BY id ASC",
+            (project_id,),
+        ).fetchall()
+
+
 def top1(store, text, **filt):
     res = store.search(text, top_k=1, filter_dict=filt or None)
     return res[0]["text"] if res else None
 
 
-def test_delete_by_ids_removes_the_right_vectors(tmp_path):
-    store = VectorStore(tmp_path)
+def test_delete_by_ids_removes_the_right_vectors(pg_pool):
+    create_project("p_l3")
+    store = VectorStore("p_l3")
     ids = store.add([f"t{i}" for i in range(6)])
     store.delete_by_ids([ids[1]])
     store.delete_by_ids([ids[3], ids[4]])  # second delete: ids no longer equal positions
     assert store.count() == 3
     for t in ("t0", "t2", "t5"):
         assert top1(store, t) == t
-    assert {m["text"] for m in store._metadata} == {"t0", "t2", "t5"}
+    assert {r["content"] for r in _rows(pg_pool, "p_l3")} == {"t0", "t2", "t5"}
 
 
-def test_ids_not_reused_after_reload(tmp_path):
-    store = VectorStore(tmp_path)
+def test_ids_not_reused_after_reload(pg_pool):
+    create_project("p_l3")
+    store = VectorStore("p_l3")
     ids = store.add(["a", "b", "c"])
     store.delete_by_ids([ids[0]])
-    reloaded = VectorStore(tmp_path)
+    reloaded = VectorStore("p_l3")
     new_id = reloaded.add(["d"])[0]
-    assert new_id not in {m["id"] for m in reloaded._metadata if m["text"] != "d"}
-    assert new_id == 3
+    existing_ids = {r["id"] for r in _rows(pg_pool, "p_l3") if r["content"] != "d"}
+    assert new_id not in existing_ids
+    assert new_id > max(ids)
     assert top1(reloaded, "c") == "c" and top1(reloaded, "d") == "d"
 
 
-def test_filtered_search_finds_matches_beyond_top_k(tmp_path):
-    store = VectorStore(tmp_path)
+def test_filtered_search_finds_matches_beyond_top_k(pg_pool):
+    create_project("p_l3")
+    store = VectorStore("p_l3")
     store.add([f"n{i}" for i in range(20)], [{"tag": "noise"} for _ in range(20)])
     store.add(["needle"], [{"tag": "rare"}])
     # Query an unrelated text: "needle" is not among the top 2*top_k by score.
@@ -72,21 +86,22 @@ def test_filtered_search_finds_matches_beyond_top_k(tmp_path):
     assert [r["text"] for r in res] == ["needle"]
 
 
-def test_reindexing_a_chapter_replaces_its_entries(tmp_path):
-    builder = L3Builder(tmp_path)
+def test_reindexing_a_chapter_replaces_its_entries(pg_pool):
+    create_project("p_l3")
+    builder = L3Builder("p_l3")
     prose_v1 = "第一版正文。" * 20
     prose_v2 = "第二版正文。" * 20
     builder.index_chapter("CH_001", prose_v1)
     builder.index_chapter("CH_002", "别的章节内容。" * 20)
-    n_ch2 = sum(1 for m in builder._store._metadata if m["chapter_id"] == "CH_002")
+    n_ch2 = sum(1 for r in _rows(pg_pool, "p_l3") if r["metadata"].get("chapter_id") == "CH_002")
 
     builder.index_chapter("CH_001", prose_v2)
     builder.index_chapter("CH_001", prose_v2)
 
-    ch1 = [m for m in builder._store._metadata if m["chapter_id"] == "CH_001"]
-    assert ch1 and all("第二版" in m["text"] for m in ch1)
-    assert len(ch1) == len({m["text"] for m in ch1})  # no duplicates
-    assert sum(1 for m in builder._store._metadata if m["chapter_id"] == "CH_002") == n_ch2
+    ch1 = [r for r in _rows(pg_pool, "p_l3") if r["metadata"].get("chapter_id") == "CH_001"]
+    assert ch1 and all("第二版" in r["content"] for r in ch1)
+    assert len(ch1) == len({r["content"] for r in ch1})  # no duplicates
+    assert sum(1 for r in _rows(pg_pool, "p_l3") if r["metadata"].get("chapter_id") == "CH_002") == n_ch2
 
 
 def test_local_encoder_dimension_comes_from_model():

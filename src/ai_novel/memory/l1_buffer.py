@@ -90,7 +90,16 @@ class L1Buffer:
                 f"SELECT {column} FROM l1_buffers WHERE project_id = %s FOR UPDATE",
                 (self.project_id,),
             ).fetchone()
-            entries = list(row[column] or []) if row is not None else []
+            raw = row[column] if row is not None else None
+            if raw is None:
+                entries: list[Any] = []
+            elif isinstance(raw, list):
+                entries = list(raw)
+            else:
+                raise ValueError(
+                    f"Corrupt L1 buffer column '{column}' for project '{self.project_id}': "
+                    f"expected list, got {type(raw).__name__}"
+                )
             entries.append(entry)
             trimmed = entries[-max_len:]
             c.execute(
@@ -114,10 +123,15 @@ class L1Buffer:
                 f"SELECT {column} FROM l1_buffers WHERE project_id = %s",
                 (self.project_id,),
             ).fetchone()
-        if row is None:
+        if row is None or row[column] is None:
             return []
-        entries = list(row[column] or [])
-        return entries[-valid_limit:]
+        raw = row[column]
+        if not isinstance(raw, list):
+            raise ValueError(
+                f"Corrupt L1 buffer column '{column}' for project '{self.project_id}': "
+                f"expected list, got {type(raw).__name__}"
+            )
+        return raw[-valid_limit:]
 
     def append_beat_sheet(
         self,

@@ -151,205 +151,180 @@ def _make_manifest(project_id: str, status: str = "serializing", window: str | N
     )
 
 
-def test_discover_projects_empty():
-    with tempfile.TemporaryDirectory() as tmp:
-        sched = TimeSlottedScheduler(tmp)
-        projects = sched.discover_projects()
-        assert len(projects) == 0
+def test_discover_projects_empty(pg_pool):
+    sched = TimeSlottedScheduler()
+    projects = sched.discover_projects()
+    assert len(projects) == 0
 
 
-def test_discover_projects_with_manifests():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid in ("novel_a", "novel_b", "novel_c"):
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_discover_projects_with_manifests(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
-        projects = sched.discover_projects()
-        assert len(projects) == 3
+    repo = ProjectRepository()
+    for pid in ("novel_a", "novel_b", "novel_c"):
+        repo.create(_make_manifest(pid))
+
+    sched = TimeSlottedScheduler()
+    projects = sched.discover_projects()
+    assert len(projects) == 3
 
 
-def test_get_serializing_projects_filters():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid, status in [("a", "serializing"), ("b", "init"), ("c", "suspended")]:
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid, status=status)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_get_serializing_projects_filters(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
-        projects = sched.get_serializing_projects()
-        assert len(projects) == 1
-        assert projects[0][0].project_id == "a"
+    repo = ProjectRepository()
+    for pid, status in [("a", "serializing"), ("b", "init"), ("c", "suspended")]:
+        repo.create(_make_manifest(pid, status=status))
+
+    sched = TimeSlottedScheduler()
+    projects = sched.get_serializing_projects()
+    assert len(projects) == 1
+    assert projects[0].project_id == "a"
 
 
-def test_get_serializing_projects_sorted_by_window():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid, window in [("b", "10:00-14:00"), ("a", "02:00-06:00"), ("c", None)]:
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid, window=window)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_get_serializing_projects_sorted_by_window(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
-        projects = sched.get_serializing_projects()
-        # windows first, sorted by start; no-window projects last
-        ids = [p[0].project_id for p in projects]
-        assert ids[0] == "a"  # 02:00
-        assert ids[1] == "b"  # 10:00
-        assert ids[2] == "c"  # no window
+    repo = ProjectRepository()
+    for pid, window in [("b", "10:00-14:00"), ("a", "02:00-06:00"), ("c", None)]:
+        repo.create(_make_manifest(pid, window=window))
+
+    sched = TimeSlottedScheduler()
+    projects = sched.get_serializing_projects()
+    # windows first, sorted by start; no-window projects last
+    ids = [p.project_id for p in projects]
+    assert ids[0] == "a"  # 02:00
+    assert ids[1] == "b"  # 10:00
+    assert ids[2] == "c"  # no window
 
 
-def test_find_active_project_in_window():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid, window=window)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_find_active_project_in_window(pg_pool):
+    from zoneinfo import ZoneInfo
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
-        from zoneinfo import ZoneInfo
-        los_angeles = ZoneInfo("America/Los_Angeles")
+    repo = ProjectRepository()
+    for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
+        repo.create(_make_manifest(pid, window=window))
 
-        # At 03:00 in the schedule zone, project "a" should be active
-        now_a = datetime(2026, 4, 30, 3, 0, 0, tzinfo=los_angeles)
-        found = sched.find_active_project(now_a)
-        assert found is not None
-        assert found[0].project_id == "a"
+    sched = TimeSlottedScheduler()
+    los_angeles = ZoneInfo("America/Los_Angeles")
 
-        # At 11:00 in the schedule zone, project "b" should be active
-        now_b = datetime(2026, 4, 30, 11, 0, 0, tzinfo=los_angeles)
-        found = sched.find_active_project(now_b)
-        assert found is not None
-        assert found[0].project_id == "b"
+    # At 03:00 in the schedule zone, project "a" should be active
+    now_a = datetime(2026, 4, 30, 3, 0, 0, tzinfo=los_angeles)
+    found = sched.find_active_project(now_a)
+    assert found is not None
+    assert found.project_id == "a"
+
+    # At 11:00 in the schedule zone, project "b" should be active
+    now_b = datetime(2026, 4, 30, 11, 0, 0, tzinfo=los_angeles)
+    found = sched.find_active_project(now_b)
+    assert found is not None
+    assert found.project_id == "b"
 
 
-def test_find_active_project_outside_all_windows():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid, window=window)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_find_active_project_outside_all_windows(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
+    repo = ProjectRepository()
+    for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
+        repo.create(_make_manifest(pid, window=window))
 
-        # At 07:00, no project's window is active
-        now = datetime(2026, 4, 30, 7, 0, 0, tzinfo=timezone.utc)
-        found = sched.find_active_project(now)
-        assert found is None
+    sched = TimeSlottedScheduler()
+
+    # At 07:00, no project's window is active
+    now = datetime(2026, 4, 30, 7, 0, 0, tzinfo=timezone.utc)
+    found = sched.find_active_project(now)
+    assert found is None
 
 
-def test_find_active_project_no_window_always_active():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid, window in [("a", "02:00-06:00"), ("b", None)]:
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid, window=window)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_find_active_project_no_window_always_active(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
+    repo = ProjectRepository()
+    for pid, window in [("a", "02:00-06:00"), ("b", None)]:
+        repo.create(_make_manifest(pid, window=window))
 
-        # At 07:00, "a" is not active but "b" (no window) should be
-        now = datetime(2026, 4, 30, 7, 0, 0, tzinfo=timezone.utc)
-        found = sched.find_active_project(now)
-        assert found is not None
-        assert found[0].project_id == "b"
+    sched = TimeSlottedScheduler()
+
+    # At 07:00, "a" is not active but "b" (no window) should be
+    now = datetime(2026, 4, 30, 7, 0, 0, tzinfo=timezone.utc)
+    found = sched.find_active_project(now)
+    assert found is not None
+    assert found.project_id == "b"
 
 
-def test_detect_conflicts():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid, window=window)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_detect_conflicts(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
+    repo = ProjectRepository()
+    for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
+        repo.create(_make_manifest(pid, window=window))
 
-        # No conflict with non-overlapping window
-        conflicts = sched.detect_conflicts("c", "06:00-10:00")
-        assert len(conflicts) == 0
+    sched = TimeSlottedScheduler()
 
-        # Conflict with "a"
-        conflicts = sched.detect_conflicts("c", "04:00-08:00")
-        assert len(conflicts) == 1
-        assert conflicts[0]["project_id"] == "a"
+    # No conflict with non-overlapping window
+    conflicts = sched.detect_conflicts("c", "06:00-10:00")
+    assert len(conflicts) == 0
+
+    # Conflict with "a"
+    conflicts = sched.detect_conflicts("c", "04:00-08:00")
+    assert len(conflicts) == 1
+    assert conflicts[0]["project_id"] == "a"
 
 
-def test_detect_conflicts_none_window():
-    with tempfile.TemporaryDirectory() as tmp:
-        sched = TimeSlottedScheduler(tmp)
-        assert sched.detect_conflicts("x", None) == []
+def test_detect_conflicts_none_window(pg_pool):
+    sched = TimeSlottedScheduler()
+    assert sched.detect_conflicts("x", None) == []
 
 
-def test_detect_conflicts_skips_non_active():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        d = ws / "a"
-        d.mkdir()
-        m = _make_manifest("a", status="suspended", window="02:00-06:00")
-        (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_detect_conflicts_skips_non_active(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
-        # suspended project not counted
-        conflicts = sched.detect_conflicts("c", "02:00-06:00")
-        assert len(conflicts) == 0
+    ProjectRepository().create(_make_manifest("a", status="suspended", window="02:00-06:00"))
+
+    sched = TimeSlottedScheduler()
+    # suspended project not counted
+    conflicts = sched.detect_conflicts("c", "02:00-06:00")
+    assert len(conflicts) == 0
 
 
-def test_suggest_alternatives():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid, window=window)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_suggest_alternatives(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
-        suggestions = sched.suggest_alternatives(window_hours=4)
-        assert len(suggestions) > 0
-        for s in suggestions:
-            assert "-" in s
+    repo = ProjectRepository()
+    for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
+        repo.create(_make_manifest(pid, window=window))
+
+    sched = TimeSlottedScheduler()
+    suggestions = sched.suggest_alternatives(window_hours=4)
+    assert len(suggestions) > 0
+    for s in suggestions:
+        assert "-" in s
 
 
-def test_is_project_daily_complete_under_limit():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        d = ws / "test_proj"
-        d.mkdir()
-        m = _make_manifest("test_proj", max_chapters=3)
-        (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_is_project_daily_complete_under_limit(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
-        assert sched.is_project_daily_complete(m) is False  # 0 chapters today
+    m = _make_manifest("test_proj", max_chapters=3)
+    ProjectRepository().create(m)
+
+    sched = TimeSlottedScheduler()
+    assert sched.is_project_daily_complete(m) is False  # 0 chapters today
 
 
-def test_status_table():
-    with tempfile.TemporaryDirectory() as tmp:
-        ws = Path(tmp)
-        for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
-            d = ws / pid
-            d.mkdir()
-            m = _make_manifest(pid, window=window)
-            (d / "manifest.json").write_text(m.model_dump_json(indent=2), encoding="utf-8")
+def test_status_table(pg_pool):
+    from ai_novel.db.project_repo import ProjectRepository
 
-        sched = TimeSlottedScheduler(tmp)
-        table = sched.get_status_table()
-        assert "A" in table
-        assert "B" in table
-        assert "02:00-06:00" in table
-        assert "10:00-14:00" in table
+    repo = ProjectRepository()
+    for pid, window in [("a", "02:00-06:00"), ("b", "10:00-14:00")]:
+        repo.create(_make_manifest(pid, window=window))
+
+    sched = TimeSlottedScheduler()
+    table = sched.get_status_table()
+    assert "A" in table
+    assert "B" in table
+    assert "02:00-06:00" in table
+    assert "10:00-14:00" in table
 
 
 def test_is_in_window_boundary():

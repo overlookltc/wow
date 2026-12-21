@@ -1,21 +1,15 @@
-import json
-from pathlib import Path
 import pytest
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.models import PlotOption, CharacterCandidate
+from tests._pg_helpers import create_project, register_pg_users
 
 
 @pytest.fixture
-def svc(tmp_path: Path):
-    from tests.conftest import register_users
-    for project_id in ("p1", "p2"):
-        project_dir = tmp_path / project_id
-        project_dir.mkdir(parents=True, exist_ok=True)
-        (project_dir / "manifest.json").write_text(
-            json.dumps({"project_id": project_id}), encoding="utf-8"
-        )
-    register_users(tmp_path, "u1", "u2", "u3")
-    return InteractService(tmp_path)
+def svc(pg_pool):
+    create_project("p1")
+    create_project("p2")
+    register_pg_users("u1", "u2", "u3")
+    return InteractService()
 
 
 def test_create_and_get_plot_choice(svc: InteractService):

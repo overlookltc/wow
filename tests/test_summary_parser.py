@@ -66,11 +66,14 @@ def test_template_title_is_ignored_and_junk_tolerated():
     assert dropped == []
 
 
-def test_n7_keeps_summary_despite_malformed_items(tmp_path, caplog):
-    l2 = L2Store(tmp_path)
+def test_n7_keeps_summary_despite_malformed_items(pg_pool, caplog):
+    from tests._pg_helpers import create_project
+
+    create_project("p1")
+    l2 = L2Store("p1")
     l2.init_defaults("p1")
     prose = "# 第一章 断供倒计时\n\n正文。\n[SUMMARY_JSON]\n" + json.dumps(REAL_RUN_SUMMARY, ensure_ascii=False)
-    n7 = make_n7_editor(lambda p: prose, l2, L1Buffer(tmp_path), L3Builder(tmp_path))
+    n7 = make_n7_editor(lambda p: prose, l2, L1Buffer("p1"), L3Builder("p1"))
     with caplog.at_level(logging.WARNING):
         out = n7(ChapterState(project_id="p1", chapter_seq=1))
     assert out["n7_prose"] == "# 第一章 断供倒计时\n\n正文。"
@@ -88,15 +91,16 @@ def test_chapter_title_resolution_order():
     assert _resolve_chapter_title(None, None, "没有标题的正文", 7) == "第 7 章"
 
 
-def test_commit_uses_summary_title_and_keeps_model_summary(tmp_path):
+def test_commit_uses_summary_title_and_keeps_model_summary(pg_pool):
     from unittest.mock import patch
+    from ai_novel.db.chapter_repo import ChapterRepository
     from ai_novel.orchestrator.app import NovelOrchestrator
 
     init = ['{"genre": "g", "title_candidates": ["T"], "logline": "L"}', '{"setting": "S"}',
             '{"arc": "A", "volume_structure": [{"volume": 1, "chapters": 10}], "seeds": []}',
             '{"protagonist": {"name": "P"}}']
     responses = list(init)
-    orch = NovelOrchestrator(tmp_path, lambda p: responses.pop(0) if responses else "{}")
+    orch = NovelOrchestrator(lambda p: responses.pop(0) if responses else "{}")
     pid = orch.init_project("title novel")
     orch.confirm_project(pid)
     summary, _ = coerce_chapter_summary(REAL_RUN_SUMMARY, "CH_001")
@@ -104,7 +108,7 @@ def test_commit_uses_summary_title_and_keeps_model_summary(tmp_path):
         orch.final_commit(pid, {"chapter_seq": 1,
                                 "n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),
                                 "n7_prose": "# 第一章 断供倒计时\n\n正文。", "chapter_summary": summary})
-    md = (tmp_path / pid / "chapters" / "CH_001.md").read_text(encoding="utf-8")
-    assert "title: 断供倒计时\n" in md
-    entries = json.loads((tmp_path / pid / "l1_buffer" / "chapter_summaries.json").read_text(encoding="utf-8"))["entries"]
+    chapter = ChapterRepository().get(pid, 1)
+    assert chapter is not None and chapter.title == "断供倒计时"
+    entries = L1Buffer(pid).get_chapter_summaries()
     assert entries[-1]["summary_200"].startswith("陈砚")  # the model's summary, not joined beats

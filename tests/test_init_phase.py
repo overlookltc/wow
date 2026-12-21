@@ -1,7 +1,6 @@
-import tempfile
-from pathlib import Path
+import pytest
 
-from ai_novel.orchestrator.init_phase import InitPhaseRunner
+from ai_novel.orchestrator.init_phase import InitPhaseError, InitPhaseRunner
 
 
 class FakeLLM:
@@ -24,36 +23,28 @@ def test_init_phase_run():
         '{"arc": "Redemption", "volume_structure": [{"volume": 1, "chapters": 12, "summary": "Hacker discovers AI conspiracy."}], "themes": ["freedom", "identity"], "seeds": ["AI betrayal", "underground network"]}',
         '{"protagonist": {"name": "Kaito", "age": 28, "core_wound": "lost sister", "desire": "destroy the AI", "fear": "becoming machine"}, "supporting": [{"name": "Mira", "role": "mentor"}], "relationship_web": "Kaito trusts Mira, fears AI."}',
     ]
-    with tempfile.TemporaryDirectory() as tmp:
-        llm = FakeLLM(responses)
-        runner = InitPhaseRunner(Path(tmp), llm)
-        proposal_path = runner.run("cyberpunk hacker vs AI")
-        assert Path(proposal_path).exists()
-        text = Path(proposal_path).read_text(encoding="utf-8")
-        assert "Neon Dreams" in text
-        assert "Kaito" in text
-        # Verify L2 writes
-        assert runner.l2.read_payload("Genre_Engine").get("genre") == "sci-fi"
-        assert runner.l2.read_payload("World_Codex").get("setting") == "Neo-Tokyo 2088"
-        assert runner.l2.read_payload("Story_Graph").get("arc") == "Redemption"
-        assert runner.l2.read_payload("Psycho_Matrix").get("protagonist", {}).get("name") == "Kaito"
-        # Verify additional L2 modules initialized
-        assert runner.l2.read_payload("Voice_Fingerprints") != {}
-        assert runner.l2.read_payload("Prose_Style_Guide") != {}
-        assert runner.l2.read_payload("Visual_DNA") != {}
-        assert runner.l2.read_payload("Thematic_Anchor") != {}
+    llm = FakeLLM(responses)
+    runner = InitPhaseRunner("init_test", llm)
+    proposal = runner.run("cyberpunk hacker vs AI")
+    assert "Neon Dreams" in proposal
+    assert "Kaito" in proposal
+    # Verify L2 writes in staging store
+    assert runner.l2.read_payload("Genre_Engine").get("genre") == "sci-fi"
+    assert runner.l2.read_payload("World_Codex").get("setting") == "Neo-Tokyo 2088"
+    assert runner.l2.read_payload("Story_Graph").get("arc") == "Redemption"
+    assert runner.l2.read_payload("Psycho_Matrix").get("protagonist", {}).get("name") == "Kaito"
+    # Verify additional L2 modules initialized
+    assert runner.l2.read_payload("Voice_Fingerprints") != {}
+    assert runner.l2.read_payload("Prose_Style_Guide") != {}
+    assert runner.l2.read_payload("Visual_DNA") != {}
+    assert runner.l2.read_payload("Thematic_Anchor") != {}
 
 
 def test_init_phase_aborts_on_bad_json():
     """Unparseable core output aborts init instead of building a project on empty defaults."""
-    import pytest
-    from ai_novel.orchestrator.init_phase import InitPhaseError
-
-    with tempfile.TemporaryDirectory() as tmp:
-        runner = InitPhaseRunner(Path(tmp), FakeLLM(["not json", "also not json", "bad", "worse"]))
-        with pytest.raises(InitPhaseError, match="genre-specialist"):
-            runner.run("some direction")
-        assert not (Path(tmp) / "project_proposal.md").exists()
+    runner = InitPhaseRunner("init_bad", FakeLLM(["not json", "also not json", "bad", "worse"]))
+    with pytest.raises(InitPhaseError, match="genre-specialist"):
+        runner.run("some direction")
 
 
 def test_init_phase_callable_llm():
@@ -61,11 +52,9 @@ def test_init_phase_callable_llm():
         def __call__(self, prompt: str) -> str:
             return '{"genre": "fantasy", "sub_genre": "epic", "tropes": [], "tone": "noble", "pov": "third", "title_candidates": ["A", "B", "C"], "logline": "x", "market_appeal": "mid"}'
 
-    with tempfile.TemporaryDirectory() as tmp:
-        runner = InitPhaseRunner(Path(tmp), CallableLLM())
-        # Only run genre specialist to test callable path
-        data = runner.run_genre_specialist("epic fantasy")
-        assert data["genre"] == "fantasy"
+    runner = InitPhaseRunner("init_callable", CallableLLM())
+    data = runner.run_genre_specialist("epic fantasy")
+    assert data["genre"] == "fantasy"
 
 
 def test_init_phase_proposal_handles_short_lists():
@@ -75,15 +64,13 @@ def test_init_phase_proposal_handles_short_lists():
         '{"arc": "rise", "volume_structure": [], "themes": []}',
         '{"protagonist": {"name": "Ava"}}',
     ]
-    with tempfile.TemporaryDirectory() as tmp:
-        llm = FakeLLM(responses)
-        runner = InitPhaseRunner(Path(tmp), llm)
-        proposal_path = runner.run("short lists")
-        text = Path(proposal_path).read_text(encoding="utf-8")
-        assert "- Only One" in text
-        assert "- 待定" in text
-        assert "第一卷粗纲（10 章）" in text
-        assert "待定" in text
+    llm = FakeLLM(responses)
+    runner = InitPhaseRunner("init_short", llm)
+    text = runner.run("short lists")
+    assert "- Only One" in text
+    assert "- 待定" in text
+    assert "第一卷粗纲（10 章）" in text
+    assert "待定" in text
 
 
 def test_init_phase_proposal_handles_non_list_metadata():
@@ -93,10 +80,8 @@ def test_init_phase_proposal_handles_non_list_metadata():
         '{"arc": "quest", "volume_structure": "bad", "themes": []}',
         '{"protagonist": {"name": "Elden"}}',
     ]
-    with tempfile.TemporaryDirectory() as tmp:
-        llm = FakeLLM(responses)
-        runner = InitPhaseRunner(Path(tmp), llm)
-        proposal_path = runner.run("non list")
-        text = Path(proposal_path).read_text(encoding="utf-8")
-        assert "- 待定" in text
-        assert "第一卷粗纲（10 章）" in text
+    llm = FakeLLM(responses)
+    runner = InitPhaseRunner("init_nonlist", llm)
+    text = runner.run("non list")
+    assert "- 待定" in text
+    assert "第一卷粗纲（10 章）" in text

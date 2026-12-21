@@ -3,12 +3,14 @@ and an unresolved veto fails the attempt."""
 import pytest
 
 from ai_novel.agents.nodes import character_veto, veto_reason
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.factory.chapter_factory import build_chapter_factory
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l3_builder import L3Builder
-from ai_novel.models import ChapterState, ProjectManifest
+from ai_novel.models import ChapterState
 from ai_novel.orchestrator.app import NovelOrchestrator, evaluate_attempt
+from tests._pg_helpers import create_project
 
 
 class RecordingLLM:
@@ -34,11 +36,12 @@ PASS9 = '{"overall_verdict": "Pass"}'
 N10 = '{"cover_image_prompt": "c"}'
 
 
-def run_graph(tmp_path, responses):
-    l2 = L2Store(tmp_path)
+def run_graph(responses):
+    create_project("p1")
+    l2 = L2Store("p1")
     l2.init_defaults("p1")
     llm = RecordingLLM(responses)
-    graph = build_chapter_factory(llm, l2, L1Buffer(tmp_path), L3Builder(tmp_path))
+    graph = build_chapter_factory(llm, l2, L1Buffer("p1"), L3Builder("p1"))
     result = graph.invoke(ChapterState(project_id="p1", chapter_seq=1), config={"configurable": {"thread_id": "t"}})
     return result, llm
 
@@ -66,8 +69,8 @@ def test_veto_reason_lists_beats_and_correction():
 
 # ── graph routing ─────────────────────────────────────────────────────────
 
-def test_veto_sends_beats_back_to_n5_with_reason(tmp_path):
-    result, llm = run_graph(tmp_path, [N4, N5, VETO, N5, OK, N6, "正文", PASS8, PASS9, N10])
+def test_veto_sends_beats_back_to_n5_with_reason(pg_pool):
+    result, llm = run_graph([N4, N5, VETO, N5, OK, N6, "正文", PASS8, PASS9, N10])
     assert result["n7_prose"] == "正文" and result["revise_loop_count"] == 1
     second_n5_prompt = llm.prompts[3]
     assert "CharacterVeto" in second_n5_prompt and "主角背叛挚友" in second_n5_prompt
@@ -75,8 +78,8 @@ def test_veto_sends_beats_back_to_n5_with_reason(tmp_path):
     assert evaluate_attempt(result) == {"passed": True}
 
 
-def test_unresolved_veto_ends_attempt_without_writing(tmp_path):
-    result, llm = run_graph(tmp_path, [N4, N5, VETO, N5, VETO, N5, VETO, "不该被调用"])
+def test_unresolved_veto_ends_attempt_without_writing(pg_pool):
+    result, llm = run_graph([N4, N5, VETO, N5, VETO, N5, VETO, "不该被调用"])
     assert len(llm.prompts) == 7  # N6/N7/N8 never ran
     assert result["n7_prose"] == ""
     outcome = evaluate_attempt(result)
@@ -84,15 +87,15 @@ def test_unresolved_veto_ends_attempt_without_writing(tmp_path):
     assert "主角背叛挚友" in outcome["reasons"][0]
 
 
-def test_veto_shares_budget_with_n8_revise(tmp_path):
+def test_veto_shares_budget_with_n8_revise(pg_pool):
     # N8 Revise uses loop 1, the first veto loop 2; the second veto exceeds the budget.
-    result, llm = run_graph(tmp_path, [N4, N5, OK, N6, "初稿", REVISE8, N5, VETO, N5, VETO, "不该被调用"])
+    result, llm = run_graph([N4, N5, OK, N6, "初稿", REVISE8, N5, VETO, N5, VETO, "不该被调用"])
     assert len(llm.prompts) == 10
     assert evaluate_attempt(result)["reviewer"] == "N3"
 
 
-def test_fallback_audit_never_vetoes(tmp_path):
-    result, _ = run_graph(tmp_path, [N4, N5, "无法解析", N6, "正文", PASS8, PASS9, N10])
+def test_fallback_audit_never_vetoes(pg_pool):
+    result, _ = run_graph([N4, N5, "无法解析", N6, "正文", PASS8, PASS9, N10])
     assert result["fallbacks"] == {"N3": "unparseable output"}
     outcome = evaluate_attempt(result)
     assert outcome["passed"] is False
@@ -109,22 +112,22 @@ INIT = [
 ]
 
 
-def test_persistent_veto_trips_circuit_breaker(tmp_path):
-    orch = NovelOrchestrator(tmp_path, RecordingLLM(INIT))
+def test_persistent_veto_trips_circuit_breaker(pg_pool):
+    orch = NovelOrchestrator(RecordingLLM(INIT))
     pid = orch.init_project("veto novel")
     orch.confirm_project(pid)
     orch.llm = RecordingLLM([N4, N5, VETO, N5, VETO, N5, VETO] * 3)
     orch.run_chapter_for_project(pid, 1)
 
-    manifest = ProjectManifest.model_validate_json((tmp_path / pid / "manifest.json").read_text(encoding="utf-8"))
-    assert manifest.status == "suspended"
+    manifest = ProjectRepository().get(pid)
+    assert manifest is not None and manifest.status == "suspended"
     failed = manifest.quality_gate["failed_attempts"]
     assert len(failed) == 3 and all(f["reviewer"] == "N3" for f in failed)
     assert manifest.quality_gate["last_failure_kind"] == "quality"
 
 
-def test_veto_reason_feeds_next_attempt(tmp_path):
-    orch = NovelOrchestrator(tmp_path, RecordingLLM(INIT))
+def test_veto_reason_feeds_next_attempt(pg_pool):
+    orch = NovelOrchestrator(RecordingLLM(INIT))
     pid = orch.init_project("veto retry novel")
     orch.confirm_project(pid)
     orch.llm = llm = RecordingLLM([N4, N5, VETO, N5, VETO, N5, VETO,

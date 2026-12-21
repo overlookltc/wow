@@ -4,6 +4,7 @@ from pathlib import Path
 
 import pytest
 
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.seed_manager import SeedManager, build_volume_gates
 from ai_novel.orchestrator.app import NovelOrchestrator
@@ -121,39 +122,36 @@ INIT = [
 
 
 @pytest.fixture
-def project(tmp_path):
-    orch = NovelOrchestrator(tmp_path, RecordingLLM(INIT))
+def project(pg_pool):
+    orch = NovelOrchestrator(RecordingLLM(INIT))
     pid = orch.init_project("gate novel")
     orch.confirm_project(pid)
-    return orch, pid, tmp_path / pid
+    return orch, pid
 
 
 def test_init_writes_template_gates(project):
-    _, _, pdir = project
-    gates = L2Store(pdir).read_payload("Story_Graph")["seed_pool"]["convergence_protocol"]["per_volume_gates"]
+    _, pid = project
+    gates = L2Store(pid).read_payload("Story_Graph")["seed_pool"]["convergence_protocol"]["per_volume_gates"]
     assert targets(gates) == ["confirmed", "climax", "resolved"]
     assert all(g["source"] == "template" for g in gates)
 
 
 def _first_n4_prompt(orch, pid, chapter_seq):
-    manifest_path = Path(orch.workspace) / pid / "manifest.json"
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    data.setdefault("progress", {})["current_chapter"] = chapter_seq - 1
-    manifest_path.write_text(json.dumps(data), encoding="utf-8")
+    ProjectRepository().update_progress(pid, {"current_chapter": chapter_seq - 1})
     orch.llm = llm = RecordingLLM()
     orch.run_chapter_for_project(pid, chapter_seq)
     return llm.prompts[0]
 
 
 def test_unconverged_seeds_reach_n4_inside_check_window(project):
-    orch, pid, _ = project
+    orch, pid = project
     assert "CONVERGENCE FAIL" not in _first_n4_prompt(orch, pid, 8)  # vol 1, before window
     assert "CONVERGENCE FAIL" in _first_n4_prompt(orch, pid, 9)      # vol 1, last 20%
 
 
 def test_projects_without_gates_get_template_on_the_fly(project):
-    orch, pid, pdir = project
-    l2 = L2Store(pdir)
+    orch, pid = project
+    l2 = L2Store(pid)
     doc = l2.read("Story_Graph")
     doc.payload["seed_pool"]["convergence_protocol"]["per_volume_gates"] = []
     l2.write(doc)

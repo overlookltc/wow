@@ -1,16 +1,14 @@
-import tempfile
-from pathlib import Path
-
 import pytest
 
 from ai_novel.memory.vector_store import VectorStore
+from tests._pg_helpers import create_project
 
 
 class TestVectorStore:
     @pytest.fixture
-    def store(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            yield VectorStore(Path(tmpdir))
+    def store(self, pg_pool):
+        create_project("p_vec")
+        yield VectorStore("p_vec")
 
     def test_add_and_count(self, store):
         assert store.count() == 0
@@ -43,7 +41,7 @@ class TestVectorStore:
         store.add(["persistent data"], [{"key": "value"}])
         assert store.count() == 1
 
-        store2 = VectorStore(store.index_dir)
+        store2 = VectorStore(store.project_id)
         assert store2.count() == 1
         results = store2.search("persistent")
         assert len(results) == 1

@@ -1,18 +1,18 @@
 """Reader plot choices: voting closes when the next chapter starts, and the
 winner actually reaches N4's prompt."""
-import json
 from datetime import datetime, timedelta, timezone
-from pathlib import Path
 from unittest.mock import patch
 
 import pytest
 
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.interact.models import PlotOption
 from ai_novel.interact.service import InteractService
 from ai_novel.models import BeatSheet
 from ai_novel.orchestrator.app import NovelOrchestrator
-from ai_novel.user.models import ReadingProgress
+from ai_novel.user.models import ReadingProgress, User
 from ai_novel.user.store import UserStore
+from tests._pg_helpers import create_project, register_pg_users
 
 
 class RecordingLLM:
@@ -36,12 +36,12 @@ INIT = [
 
 
 @pytest.fixture
-def project(tmp_path):
-    orch = NovelOrchestrator(tmp_path, RecordingLLM(INIT))
+def project(pg_pool):
+    orch = NovelOrchestrator(RecordingLLM(INIT))
     pid = orch.init_project("choice novel")
     orch.confirm_project(pid)
     with patch("ai_novel.memory.l3_builder.L3Builder.index_chapter"):
-        yield orch, pid, InteractService(tmp_path / pid)
+        yield orch, pid, InteractService()
 
 
 def _choice(interact, pid, chapter_seq=1):
@@ -54,8 +54,7 @@ def _choice(interact, pid, chapter_seq=1):
 
 def _eligible_votes(orch, interact, pid, choice_id, option_id, n=11):
     """n readers who have read 10 chapters (weight 1.0 each) vote for option_id."""
-    from ai_novel.user.models import User
-    users = UserStore(orch.workspace)
+    users = UserStore()
     for i in range(n):
         uid = f"reader{i}"
         users.save_user(User(user_id=uid))
@@ -64,10 +63,7 @@ def _eligible_votes(orch, interact, pid, choice_id, option_id, n=11):
 
 
 def _n4_prompt(orch, pid, chapter_seq):
-    manifest_path = Path(orch.workspace) / pid / "manifest.json"
-    data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    data.setdefault("progress", {})["current_chapter"] = chapter_seq - 1
-    manifest_path.write_text(json.dumps(data), encoding="utf-8")
+    ProjectRepository().update_progress(pid, {"current_chapter": chapter_seq - 1})
     orch.llm = llm = RecordingLLM()
     orch.run_chapter_for_project(pid, chapter_seq)
     return llm.prompts[0]
@@ -101,8 +97,7 @@ def test_generating_next_chapter_closes_choice_and_feeds_winner_to_n4(project):
 def test_indecisive_vote_defaults_to_option_a(project):
     orch, pid, interact = project
     pc = _choice(interact, pid, chapter_seq=10)
-    from tests.conftest import register_users
-    register_users(orch.workspace, "newcomer")
+    register_pg_users("newcomer")
     interact.vote_plot_choice("newcomer", pc.choice_id, "opt_b")  # no reading progress: ineligible
 
     prompt = _n4_prompt(orch, pid, 11)
@@ -115,8 +110,7 @@ def test_votes_after_generation_starts_are_rejected(project):
     orch, pid, interact = project
     pc = _choice(interact, pid)
     _n4_prompt(orch, pid, 2)
-    from tests.conftest import register_users
-    register_users(orch.workspace, "late")
+    register_pg_users("late")
     with pytest.raises(ValueError, match="not active"):
         interact.vote_plot_choice("late", pc.choice_id, "opt_b")
 
@@ -128,17 +122,18 @@ def test_only_previous_chapters_choice_is_closed(project):
     assert interact.get_plot_choice(older.choice_id).status == "active"
 
 
-def test_reader_context_survives_n4_output(tmp_path):
+def test_reader_context_survives_n4_output(pg_pool):
     from ai_novel.agents.nodes import make_n4_narrative
     from ai_novel.memory.l1_buffer import L1Buffer
     from ai_novel.memory.l2_store import L2Store
     from ai_novel.memory.l3_builder import L3Builder
     from ai_novel.models import ChapterState
 
-    l2 = L2Store(tmp_path)
+    create_project("p1")
+    l2 = L2Store("p1")
     l2.init_defaults("p1")
     rc = {"previous_choice": {"question": "Q", "winner": "W", "hint": "H"}}
-    out = make_n4_narrative(RecordingLLM(['{"branch_type": "aggressive"}']), l2, L1Buffer(tmp_path), L3Builder(tmp_path))(
+    out = make_n4_narrative(RecordingLLM(['{"branch_type": "aggressive"}']), l2, L1Buffer("p1"), L3Builder("p1"))(
         ChapterState(project_id="p1", chapter_seq=2, n4_narrative_decision={"reader_context": rc}))
     assert out["n4_narrative_decision"]["branch_type"] == "aggressive"
     assert out["n4_narrative_decision"]["reader_context"] == rc
