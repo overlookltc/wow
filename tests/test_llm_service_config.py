@@ -26,18 +26,25 @@ def llm_server():
 
         def do_POST(self):
             seen.append((self.path, json.loads(self.rfile.read(int(self.headers["Content-Length"])))))
-            time.sleep(reply.get("delay", 0))
             body = json.dumps({
                 "id": "1", "object": "chat.completion", "created": 1, "model": "m",
                 "choices": [{"index": 0, "finish_reason": reply["finish_reason"],
                              "message": {"role": "assistant", "content": reply["content"]}}],
                 "usage": {"prompt_tokens": 1, "completion_tokens": 1, "total_tokens": 2},
             }).encode()
-            self.send_response(200)
+            blank = b"\n" * 20 if reply.get("keep_alive") else b""
+            self.send_response(reply.get("status", 200))
             self.send_header("Content-Type", "application/json")
-            self.send_header("Content-Length", str(len(body)))
+            self.send_header("Content-Length", str(len(body) + len(blank)))
             self.end_headers()
-            self.wfile.write(body)
+            try:
+                for _ in blank:
+                    self.wfile.write(b"\n")
+                    self.wfile.flush()
+                    time.sleep(reply["delay"] / len(blank))
+                self.wfile.write(body)
+            except OSError:
+                pass  # the client stopped waiting
 
     server = HTTPServer(("127.0.0.1", 0), Handler)
     threading.Thread(target=server.serve_forever, daemon=True).start()
@@ -85,9 +92,10 @@ def test_interrupted_output_is_an_error(monkeypatch, llm_server, reason):
         cli._build_llm().invoke("hi")
 
 
-def test_service_that_gives_no_reason_is_accepted(monkeypatch, llm_server):
+@pytest.mark.parametrize("reason", [None, "", "eos", "STOP", "end_turn", "stop_sequence"])
+def test_every_normal_ending_is_accepted(monkeypatch, llm_server, reason):
     url, _, reply = llm_server
-    reply.update(finish_reason=None)
+    reply.update(finish_reason=reason)
     _use_service(monkeypatch, url)
     assert cli._build_llm().invoke("hi") == "done"
 
@@ -98,12 +106,29 @@ def test_stalled_service_does_not_hold_the_run_forever(monkeypatch, llm_server):
     limits = cli._build_llm().chat.root_client.timeout
     assert tuple(limits)[:2] == (30.0, 1200.0)
 
-    reply.update(delay=1.5)
-    monkeypatch.setattr(cli, "_LLM_TIMEOUT_SECONDS", 0.2)
-    llm = cli._build_llm()
-    llm.chat.root_client.max_retries = 0
-    with pytest.raises(Exception, match="(?i)timed out"):
-        llm.invoke("hi")
+    # The server keeps the connection busy, so only a limit on the whole call can end it.
+    reply.update(delay=2, keep_alive=True)
+    monkeypatch.setattr(cli, "_LLM_TIMEOUT_SECONDS", 0.5)
+    started = time.monotonic()
+    with pytest.raises(cli.LLMServiceError, match="did not finish within 0.5 s"):
+        cli._build_llm().invoke("hi")
+    assert time.monotonic() - started < 1.5
+
+
+def test_service_error_is_reported_without_a_traceback(monkeypatch, llm_server, capsys):
+    url, _, reply = llm_server
+    _use_service(monkeypatch, url)
+    reply.update(status=400)
+    with pytest.raises(cli.LLMServiceError, match="The LLM service failed") as failure:
+        cli._build_llm().invoke("hi")
+
+    def fail() -> None:
+        raise failure.value
+
+    monkeypatch.setattr(cli, "_main", fail)
+    with pytest.raises(SystemExit) as stopped:
+        cli.main()
+    assert stopped.value.code == 1 and "The LLM service failed" in capsys.readouterr().err
 
 
 def test_output_limit_can_be_lowered(monkeypatch, llm_server):

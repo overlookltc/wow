@@ -1,14 +1,17 @@
 import argparse
+import contextvars
 import json
 import logging
 import os
+import queue
 import re
 import sys
+import threading
 import uuid
 from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterator
+from typing import Any, Callable, Iterator
 from urllib.parse import urlsplit
 
 import psycopg
@@ -30,6 +33,10 @@ _ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 class LLMNotConfiguredError(RuntimeError):
     """Raised when a command needs the LLM but its configuration is missing or invalid."""
+
+
+class LLMServiceError(RuntimeError):
+    """The LLM service failed or did not finish in time."""
 
 
 class LLMOutputTruncatedError(RuntimeError):
@@ -86,10 +93,12 @@ _DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
 _DEFAULT_LLM_MODEL = "deepseek-flash"
 # Reasoning models count their thinking against this limit; one call used 53,800 tokens.
 _LLM_MAX_TOKENS = 64000
-# A reply is not streamed, so nothing arrives until the whole chapter is written. The longest
-# call so far took 268 s. Without a limit, a stalled service would hold the project lock forever.
+# The longest wait for one call, retries included; the slowest so far took 268 s. A stalled call
+# would hold the project lock. DeepSeek sends blank lines while it works, so a limit on silence
+# alone would never be reached.
 _LLM_TIMEOUT_SECONDS = 1200.0
 _LLM_CONNECT_TIMEOUT_SECONDS = 30.0
+_NORMAL_ENDINGS = {"", "stop", "eos", "eos_token", "end_turn", "stop_sequence"}
 
 
 def _llm_endpoint() -> tuple[str, str]:
@@ -125,6 +134,29 @@ def _llm_max_tokens() -> int:
     return int(raw)
 
 
+def _within(seconds: float, call: Callable[[], Any]) -> Any:
+    """Run a blocking call but stop waiting after ``seconds``.
+
+    The abandoned request ends by itself; its thread does not keep the process alive.
+    """
+    outcome: queue.Queue[tuple[Any, BaseException | None]] = queue.Queue(maxsize=1)
+
+    def run() -> None:
+        try:
+            outcome.put((call(), None))
+        except BaseException as e:  # handed to the waiting thread
+            outcome.put((None, e))
+
+    threading.Thread(target=contextvars.copy_context().run, args=(run,), daemon=True).start()
+    try:
+        value, error = outcome.get(timeout=seconds)
+    except queue.Empty:
+        raise LLMServiceError(f"The LLM service did not finish within {seconds:g} s.") from None
+    if error is not None:
+        raise error
+    return value
+
+
 def _build_llm():
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
@@ -140,6 +172,7 @@ def _build_llm():
     max_tokens = _llm_max_tokens()
     try:
         from langchain_openai import ChatOpenAI
+        from openai import APIError
     except ImportError as e:
         raise LLMNotConfiguredError(
             "langchain-openai is not installed; cannot build the LLM client."
@@ -162,8 +195,11 @@ def _build_llm():
             self.chat = chat_model
 
         def invoke(self, prompt: str) -> str:
-            msg = self.chat.invoke([("human", prompt)])
-            reason = (msg.response_metadata or {}).get("finish_reason")
+            try:
+                msg = _within(_LLM_TIMEOUT_SECONDS, lambda: self.chat.invoke([("human", prompt)]))
+            except APIError as e:
+                raise LLMServiceError(f"The LLM service failed: {e}") from e
+            reason = str((msg.response_metadata or {}).get("finish_reason") or "").strip().lower()
             if reason == "length":
                 raise LLMOutputTruncatedError(
                     f"The model stopped at its output limit (max_tokens={max_tokens}); "
@@ -171,7 +207,7 @@ def _build_llm():
                 )
             # Services also report interruptions, such as insufficient_system_resource. Some
             # compatible ones send no reason at all, which says nothing about the text.
-            if reason not in (None, "", "stop"):
+            if reason not in _NORMAL_ENDINGS:
                 raise LLMOutputTruncatedError(
                     f"The service ended the reply early ({reason}); the incomplete text was discarded."
                 )
@@ -428,7 +464,7 @@ def main():
     except EOFError:
         print("Error: Input ended unexpectedly (EOF).", file=sys.stderr)
         sys.exit(1)
-    except (LLMNotConfiguredError, LLMOutputTruncatedError, InitPhaseError, ProjectAlreadyExists, ValueError) as e:
+    except (LLMNotConfiguredError, LLMServiceError, LLMOutputTruncatedError, InitPhaseError, ProjectAlreadyExists, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     except psycopg.Error as e:
