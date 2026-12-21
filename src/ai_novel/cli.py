@@ -97,6 +97,14 @@ def _resolve_project_dir(workspace: Path, project_id: str) -> Path | None:
     return located[0] if located else None
 
 
+def _canonical_cli_project_id(workspace: Path, project_id: str) -> str:
+    """Validate an existing project directory under Option A; keep legacy ids when absent."""
+    from ai_novel.utils import resolve_project_location
+
+    located = resolve_project_location(workspace, project_id)
+    return located[1] if located is not None else project_id
+
+
 def _acquire_scheduler_lock(orch: NovelOrchestrator):
     from filelock import FileLock, Timeout
 
@@ -518,7 +526,7 @@ def _main():
         from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
         import shutil
 
-        from ai_novel.utils import safe_join
+        from ai_novel.utils import safe_join, validate_path_segment
 
         sched = TimeSlottedScheduler(workspace)
         all_novels: list[dict] = []
@@ -601,6 +609,15 @@ def _main():
         else:
             novel = next((n for n in all_novels if n["project_id"] == pid), None)
             if novel is None:
+                try:
+                    validate_path_segment(pid, field_name="project_id")
+                except ValueError as e:
+                    print(f"Error: {e}", file=sys.stderr)
+                    sys.exit(1)
+                raw_candidate = workspace / pid
+                if raw_candidate.is_symlink():
+                    print(f"Error: symlink project directory is not allowed: {pid}", file=sys.stderr)
+                    sys.exit(1)
                 try:
                     fallback_dir = safe_join(workspace, pid)
                 except ValueError as e:
@@ -798,8 +815,9 @@ def _main():
             from ai_novel.user.service import UserService
             svc = UserService(workspace)
             chapter_seq = int(sys.argv[5]) if len(sys.argv) >= 6 else 0
-            svc.update_progress(sys.argv[3], sys.argv[4], chapter_seq, "", 0)
-            prog = svc.get_progress(sys.argv[3], sys.argv[4])
+            project_id = _canonical_cli_project_id(workspace, sys.argv[4])
+            svc.update_progress(sys.argv[3], project_id, chapter_seq, "", 0)
+            prog = svc.get_progress(sys.argv[3], project_id)
             if prog:
                 print(json.dumps(prog.model_dump(mode="json"), indent=2, ensure_ascii=False))
             else:
@@ -818,7 +836,7 @@ def _main():
         elif sub == "subscribe" and len(sys.argv) >= 5:
             from ai_novel.user.service import UserService
             svc = UserService(workspace)
-            project_id = sys.argv[4]
+            project_id = _canonical_cli_project_id(workspace, sys.argv[4])
             current = svc.get_subscription(sys.argv[3], project_id)
             new_enabled = not current.enabled if current else True
             svc.set_subscription(sys.argv[3], project_id, new_enabled)

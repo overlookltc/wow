@@ -1,4 +1,5 @@
 """Regression tests for handoff task package C (vote race, read-only CLI, exits)."""
+import json
 import threading
 import time
 from datetime import datetime, timedelta, timezone
@@ -144,6 +145,11 @@ def test_continue_missing_project_exits_nonzero(tmp_path, monkeypatch):
 def _service_and_choice(tmp_path):
     from tests.conftest import register_users
 
+    project_dir = tmp_path / "p1"
+    project_dir.mkdir(parents=True, exist_ok=True)
+    (project_dir / "manifest.json").write_text(
+        json.dumps({"project_id": "p1"}), encoding="utf-8"
+    )
     register_users(tmp_path, "u1")
     svc = InteractService(tmp_path)
     choice = svc.create_plot_choice("p1", 1, "C1", "Q?", "", [

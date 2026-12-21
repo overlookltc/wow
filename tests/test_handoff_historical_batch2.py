@@ -392,7 +392,10 @@ def test_scheduler_skips_mismatched_and_unsafe_manifest_project_ids(tmp_path, ca
 
     with caplog.at_level("WARNING"):
         result = sched.run_cycle(None)
-    assert result["status"] == "idle"
+    assert result["status"] == "error"
+    assert "invalid manifest" in result["message"]
+    invalid = sched.invalid_manifest_ids()
+    assert {"escape", "folder_a"}.issubset(set(invalid))
     assert not (outside / "novel.db").exists()
     assert not (workspace / "other_name").exists()
 

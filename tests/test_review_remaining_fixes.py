@@ -183,6 +183,7 @@ def test_chapter_routes_require_manifest_and_agree_on_missing_chapters(tmp_path,
             "title": "B",
             "genre": "g",
             "created_at": datetime.now(timezone.utc).isoformat(),
+            "progress": {"current_chapter": 1},
         }),
         encoding="utf-8",
     )

@@ -1,3 +1,4 @@
+import logging
 import os
 import secrets
 from pathlib import Path
@@ -8,7 +9,14 @@ from ai_novel.interact.service import InteractService
 from ai_novel.interact.store import InteractStore
 from ai_novel.user.models import User
 from ai_novel.user.store import UserStore
-from ai_novel.utils import resolve_project_location, safe_join, validate_path_segment
+from ai_novel.utils import (
+    InvalidManifestError,
+    resolve_project_location,
+    safe_join,
+    validate_path_segment,
+)
+
+logger = logging.getLogger(__name__)
 
 
 def get_workspace_root() -> Path:
@@ -28,14 +36,17 @@ def get_project_dir_or_400(project_id: str) -> Path:
 
 
 def resolve_project(project_id: str) -> tuple[Path, str]:
-    """Resolve a project by safe directory name or manifest.project_id.
+    """Resolve a project strictly by directory name (Option A).
 
-    Returns (project_dir, canonical_project_id). Directory names remain the
-    filesystem locator; manifest.project_id is the canonical data/DB id.
-    Raises 400 for unsafe/traversal ids and 404 when no project matches.
+    manifest.project_id must equal the project directory name. Returns
+    (project_dir, project_id). Raises 400 for unsafe/overlong ids, 404 when the
+    project or manifest is missing, and 500 for invalid manifests/symlinks.
     """
     try:
         resolved = resolve_project_location(get_workspace_root(), project_id)
+    except InvalidManifestError as exc:
+        logger.warning("invalid project manifest for %s: %s", project_id, exc)
+        raise HTTPException(status_code=500, detail="Invalid project manifest")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
     if resolved is None:
@@ -71,6 +82,8 @@ def require_user(user_id: str, token: str | None) -> User:
         raise HTTPException(status_code=404, detail="User not found")
     stored = user.api_token or ""
     given = token or ""
-    if not stored or not given or len(stored) != len(given) or not secrets.compare_digest(stored, given):
+    if not stored or not given or not secrets.compare_digest(
+        stored.encode("utf-8"), given.encode("utf-8")
+    ):
         raise HTTPException(status_code=401, detail="Invalid user token")
     return user

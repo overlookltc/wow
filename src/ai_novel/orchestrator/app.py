@@ -17,7 +17,14 @@ from ai_novel.factory.chapter_factory import N9_LOW_SCORE_LIMIT, build_chapter_f
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler, parse_window
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.models import PlotOption, CharacterCandidate
-from ai_novel.utils import atomic_write_json, resolve_project_location, safe_join
+from ai_novel.utils import (
+    atomic_write_json,
+    iter_safe_project_dirs,
+    load_project_manifest,
+    resolve_project_location,
+    safe_join,
+    validate_path_segment,
+)
 
 
 class ProjectAlreadyExists(Exception):
@@ -151,6 +158,10 @@ class NovelOrchestrator:
     def _project_dir(self, project_id: str) -> Path:
         """Resolve a project directory safely, rejecting traversal/absolute/symlink escapes."""
         try:
+            validate_path_segment(project_id, field_name="project_id")
+            raw_path = self.workspace / project_id
+            if raw_path.is_symlink():
+                raise ValueError(f"symlink project directory is not allowed: {project_id}")
             return safe_join(self.workspace, project_id)
         except ValueError as exc:
             raise ValueError(f"invalid project_id {project_id!r}: {exc}") from exc
@@ -166,7 +177,8 @@ class NovelOrchestrator:
             project_id = re.sub(r"[^\w\u4e00-\u9fff-]", "_", direction_str.strip())[:40].strip("_") or "untitled"
         project_id = project_id.replace(" ", "_").lower()
         project_dir = self._project_dir(project_id)
-        if (project_dir / "manifest.json").exists():
+        manifest_path = project_dir / "manifest.json"
+        if manifest_path.exists() or manifest_path.is_symlink():
             raise ProjectAlreadyExists(project_id)
         created_here = not project_dir.exists()
         project_dir.mkdir(parents=True, exist_ok=True)
@@ -240,9 +252,14 @@ class NovelOrchestrator:
             return {"status": "locked", "message": "Another cycle is running"}
         try:
             manifest_path = project_dir / "manifest.json"
+            if manifest_path.is_symlink():
+                return {"status": "error", "message": f"Invalid manifest for project {project_id}"}
             if not manifest_path.exists():
                 return {"status": "error", "message": f"Project {project_id} not found"}
-            manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+            try:
+                manifest = self._load_manifest(project_dir)
+            except ValueError as exc:
+                return {"status": "error", "message": str(exc)}
 
             now = datetime.now(timezone.utc)
 
@@ -319,11 +336,16 @@ class NovelOrchestrator:
                 return {"status": "error", "message": str(e)}
 
         manifest_path = project_dir / "manifest.json"
+        if manifest_path.is_symlink():
+            return {"status": "error", "message": f"Invalid manifest for project {project_id}"}
         if not manifest_path.exists():
             return {"status": "error", "message": f"Project {project_id} not found"}
         # Pre-lock read preserves the original existence/readability check; all
         # schedule defaults and validation are derived again under the lock.
-        self._load_manifest(project_dir)
+        try:
+            self._load_manifest(project_dir)
+        except ValueError as exc:
+            return {"status": "error", "message": str(exc)}
 
         from filelock import FileLock, Timeout
 
@@ -333,7 +355,10 @@ class NovelOrchestrator:
         except Timeout:
             return {"status": "locked", "message": "Another cycle is running"}
         try:
-            manifest = self._load_manifest(project_dir)
+            try:
+                manifest = self._load_manifest(project_dir)
+            except ValueError as exc:
+                return {"status": "error", "message": str(exc)}
 
             if max_chapters_per_day is not None and max_chapters_per_day < 1:
                 return {"status": "error", "message": "max_chapters_per_day must be at least 1"}
@@ -403,9 +428,7 @@ class NovelOrchestrator:
         cp.save(chapter_seq)
         graph = build_chapter_factory(self.llm, l2_store, l1_buffer, l3_builder)
 
-        manifest = ProjectManifest.model_validate_json(
-            (project_dir / "manifest.json").read_text(encoding="utf-8")
-        )
+        manifest = self._load_manifest(project_dir)
         # Standing constraints for this chapter (seed alerts, POV, breathing ...).
         revise_notes: list[str] = []
         result: dict[str, Any] = {}
@@ -573,7 +596,7 @@ class NovelOrchestrator:
 
     @staticmethod
     def _load_manifest(project_dir: Path) -> ProjectManifest:
-        return ProjectManifest.model_validate_json((project_dir / "manifest.json").read_text(encoding="utf-8"))
+        return load_project_manifest(project_dir)
 
     @staticmethod
     def _write_manifest(project_dir: Path, manifest: ProjectManifest) -> None:
@@ -591,7 +614,7 @@ class NovelOrchestrator:
         state_deltas = beat_sheet_dict.get("state_deltas", {}) if beat_sheet_dict else {}
         prose = result.get("n7_prose", "")
         # Compute chapter_id from manifest for consistent CH_NNN format
-        manifest = ProjectManifest.model_validate_json((project_dir / "manifest.json").read_text(encoding="utf-8"))
+        manifest = self._load_manifest(project_dir)
         seq = manifest.progress.get("current_chapter", 0) + 1
         chapter_id = f"CH_{seq:03d}"
         if beat_sheet_dict:
@@ -1113,16 +1136,11 @@ status: published
         platform_db = self.workspace / "platform.db"
         weighted: dict[str, float] = {}
         canonical_id = choice.project_id
-        alias_ids: list[str] = []
         try:
             located = resolve_project_location(self.workspace, choice.project_id)
             if located is None:
                 raise ValueError(f"project {choice.project_id!r} not found")
             project_dir, canonical_id = located
-            if project_dir.name != canonical_id:
-                alias_ids.append(project_dir.name)
-            if choice.project_id != canonical_id and choice.project_id not in alias_ids:
-                alias_ids.append(choice.project_id)
             published = int(self._load_manifest(project_dir).progress.get("current_chapter", 0) or 0)
         except Exception:
             logger.warning(
@@ -1132,7 +1150,6 @@ status: published
             )
             published = 0
             canonical_id = choice.project_id
-            alias_ids = []
         try:
             conn = DBManager.get(platform_db)
             query = """
@@ -1142,23 +1159,7 @@ status: published
                   ON p.user_id = v.user_id AND p.project_id = ?
                 WHERE v.choice_id = ?
                 """
-
-            def has_progress(rows: list[Any]) -> bool:
-                for candidate_row in rows:
-                    try:
-                        if int(candidate_row["chapter_seq"] or 0) > 0:
-                            return True
-                    except (TypeError, ValueError):
-                        continue
-                return False
-
             rows = conn.execute(query, (canonical_id, choice.choice_id)).fetchall()
-            if not has_progress(rows):
-                for alias_id in alias_ids:
-                    alias_rows = conn.execute(query, (alias_id, choice.choice_id)).fetchall()
-                    if has_progress(alias_rows):
-                        rows = alias_rows
-                        break
             for row in rows:
                 try:
                     chapter_seq = int(row["chapter_seq"] or 0)
@@ -1213,20 +1214,28 @@ status: published
             question=question,
             description="",
             options=options,
-            deadline=self._next_generation_time(canonical_id),
+            deadline=self._next_generation_time(canonical_id, project_dir=project_dir),
         )
 
-    def _next_generation_time(self, project_id: str) -> datetime:
+    def _next_generation_time(self, project_id: str, project_dir: Path | None = None) -> datetime:
         """When the next chapter is expected: the plot-choice deadline shown to readers.
 
         Voting actually ends when that chapter starts generating (see
         _close_previous_choice), so a late or early run never strands a choice.
         """
         from ai_novel.orchestrator.scheduler import as_utc, compute_next_scheduled, wall_clock
-        located = resolve_project_location(self.workspace, project_id)
-        if located is None:
-            raise ValueError(f"Project '{project_id}' not found")
-        project_dir, _canonical_id = located
+        if project_dir is None:
+            located = resolve_project_location(self.workspace, project_id)
+            if located is None:
+                raise ValueError(f"Project '{project_id}' not found")
+            project_dir, _canonical_id = located
+        else:
+            project_dir = Path(project_dir)
+            if project_dir.name != project_id:
+                raise ValueError(
+                    f"project_dir {project_dir.name!r} does not match project_id {project_id!r}"
+                )
+            project_dir = self._project_dir(project_id)
         manifest = self._load_manifest(project_dir)
         freq = manifest.schedule.get("frequency_hours", 24)
         window = manifest.schedule.get("preferred_time_window")
@@ -1252,37 +1261,24 @@ status: published
 
     def _daily_maintenance(self, project_id: str | None = None) -> None:
         """每日维护：截止过期抉择、生成周投票、发送通知。"""
+        targets: list[tuple[Path, ProjectManifest]] = []
         if project_id is not None:
-            project_dirs = [self._project_dir(project_id)]
-        else:
-            project_dirs = []
-            if self.workspace.exists():
-                for entry in sorted(self.workspace.iterdir()):
-                    if not entry.is_dir():
-                        continue
-                    try:
-                        if entry.is_symlink():
-                            raise ValueError("symlink project directory is not allowed")
-                        project_dirs.append(safe_join(self.workspace, entry.name))
-                    except ValueError as exc:
-                        logger.warning("skipping unsafe project directory %s during maintenance: %s", entry.name, exc)
-        for project_dir in project_dirs:
-            if not project_dir.is_dir():
-                continue
-            if not (project_dir / "manifest.json").exists():
-                continue
-            try:
-                manifest = self._load_manifest(project_dir)
-            except Exception:
-                logger.warning("skipping maintenance for project with invalid manifest: %s", project_dir.name, exc_info=True)
-                continue
+            project_dir = self._project_dir(project_id)
+            targets.append((project_dir, self._load_manifest(project_dir)))
+        elif self.workspace.exists():
+            for project_dir in iter_safe_project_dirs(self.workspace):
+                try:
+                    manifest = self._load_manifest(project_dir)
+                except Exception:
+                    logger.warning(
+                        "skipping maintenance for project with invalid manifest: %s",
+                        project_dir.name,
+                        exc_info=True,
+                    )
+                    continue
+                targets.append((project_dir, manifest))
+        for project_dir, manifest in targets:
             pid = project_dir.name
-            if manifest.project_id != pid:
-                logger.warning(
-                    "skipping maintenance for %s: manifest.project_id %r does not match directory name",
-                    pid, manifest.project_id,
-                )
-                continue
 
             interact: InteractService | None = None
             # 1. 截止过期抉择（含加权判定）；仅在已有 novel.db 时打开，避免给未确认项目建库

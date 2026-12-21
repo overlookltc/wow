@@ -3,6 +3,7 @@ from fastapi import APIRouter, HTTPException
 
 from ai_novel.api.dependencies import get_workspace_root, resolve_project
 from ai_novel.models import ProjectManifest
+from ai_novel.utils import load_project_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -20,12 +21,18 @@ def list_novels():
         if d.is_symlink() or not d.is_dir():
             continue
         mf = d / "manifest.json"
-        if mf.is_symlink() or not mf.exists():
+        if mf.is_symlink():
+            logger.warning(
+                "skipping project %s with invalid manifest: symlink manifest.json is not allowed",
+                d.name,
+            )
+            continue
+        if not mf.exists():
             continue
         try:
-            manifest = ProjectManifest.model_validate_json(mf.read_text(encoding="utf-8"))
-        except Exception:
-            logger.warning("skipping project with invalid manifest: %s", d.name, exc_info=True)
+            manifest = load_project_manifest(d)
+        except Exception as exc:
+            logger.warning("skipping project %s with invalid manifest: %s", d.name, exc)
             continue
         novels.append({
             "project_id": manifest.project_id,

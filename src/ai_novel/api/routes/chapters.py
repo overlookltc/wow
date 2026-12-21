@@ -1,23 +1,28 @@
+import logging
+import re
 from pathlib import Path
+
 from fastapi import APIRouter, HTTPException
 
 from ai_novel.api.dependencies import require_novel
+from ai_novel.utils import (
+    InvalidManifestError,
+    parse_frontmatter,
+    read_manifest_current_chapter,
+)
+
+logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-
-from ai_novel.utils import parse_frontmatter
+_CHAPTER_STEM_RE = re.compile(r"^CH_(\d+)$")
 
 
 def _seq_from_stem(stem: str) -> int | None:
-    try:
-        return int(stem.split("_")[1])
-    except (IndexError, ValueError):
+    match = _CHAPTER_STEM_RE.fullmatch(stem)
+    if match is None:
         return None
-
-
-def _chapter_dir(project_id: str) -> Path:
-    return require_novel(project_id) / "chapters"
+    return int(match.group(1))
 
 
 def _word_count(meta: dict, body: str) -> int:
@@ -28,46 +33,52 @@ def _word_count(meta: dict, body: str) -> int:
     return counted or len(body)
 
 
-def _build_chapter_response(md_path: Path, seq: int) -> dict:
-    text = md_path.read_text(encoding="utf-8")
-    meta, body = parse_frontmatter(text)
-    return {
-        "chapter_id": meta.get("chapter_id", md_path.stem),
-        "seq": seq,
-        "title": meta.get("title", f"第 {seq} 章"),
-        "word_count": _word_count(meta, body),
-        "published_at": meta.get("published_at", ""),
-        "body": body,
-    }
+def _published_limit(project_id: str) -> tuple[Path, int]:
+    project_dir = require_novel(project_id)
+    try:
+        current = read_manifest_current_chapter(project_dir)
+    except InvalidManifestError as exc:
+        logger.warning("invalid manifest for project %s: %s", project_id, exc)
+        raise HTTPException(status_code=500, detail="Invalid project manifest")
+    return project_dir, current
 
 
-@router.get("/api/novels/{project_id}/chapters")
-def list_chapters(project_id: str):
-    chapters_dir = require_novel(project_id) / "chapters"
-    chapters = []
-    paths = []
-    if chapters_dir.is_dir():
-        paths = sorted(
-            chapters_dir.glob("CH_*.md"),
-            key=lambda path: (_seq_from_stem(path.stem) is None, _seq_from_stem(path.stem) or 0),
-        )
-    next_fallback_seq = max(
-        (seq for path in paths if (seq := _seq_from_stem(path.stem)) is not None),
-        default=0,
-    )
-    for md_path in paths:
-        parsed_seq = _seq_from_stem(md_path.stem)
-        if parsed_seq is None:
-            next_fallback_seq += 1
-            seq = next_fallback_seq
-        else:
-            seq = parsed_seq
-        chapters.append(_build_chapter_summary(md_path, seq))
-    return {"code": 0, "data": {"chapters": chapters}, "message": "success"}
+def _valid_chapter_paths(project_dir: Path, current_chapter: int) -> list[tuple[int, Path]]:
+    chapters_dir = project_dir / "chapters"
+    if chapters_dir.is_symlink() or not chapters_dir.is_dir():
+        return []
+    try:
+        entries = list(chapters_dir.iterdir())
+    except OSError:
+        logger.warning("failed to list chapters directory for %s", project_dir.name, exc_info=True)
+        return []
+    chapters: list[tuple[int, Path]] = []
+    for path in entries:
+        seq = _seq_from_stem(path.stem)
+        if seq is None or seq > current_chapter:
+            continue
+        try:
+            if path.is_symlink() or not path.is_file():
+                continue
+        except OSError:
+            continue
+        chapters.append((seq, path))
+    chapters.sort(key=lambda item: (item[0], item[1].name))
+    return chapters
+
+
+def _read_chapter_text(md_path: Path) -> str:
+    try:
+        return md_path.read_text(encoding="utf-8")
+    except FileNotFoundError:
+        raise HTTPException(status_code=404, detail="Chapter not found")
+    except (OSError, UnicodeDecodeError) as exc:
+        logger.warning("failed to read chapter %s: %s", md_path, exc)
+        raise HTTPException(status_code=500, detail="Failed to read chapter")
 
 
 def _build_chapter_summary(md_path: Path, seq: int) -> dict:
-    text = md_path.read_text(encoding="utf-8")
+    text = _read_chapter_text(md_path)
     meta, body = parse_frontmatter(text)
     return {
         "chapter_id": md_path.stem,
@@ -78,36 +89,44 @@ def _build_chapter_summary(md_path: Path, seq: int) -> dict:
     }
 
 
+def _build_chapter_response(md_path: Path, seq: int) -> dict:
+    text = _read_chapter_text(md_path)
+    meta, body = parse_frontmatter(text)
+    return {
+        "chapter_id": md_path.stem,
+        "seq": seq,
+        "title": meta.get("title", f"第 {seq} 章"),
+        "word_count": _word_count(meta, body),
+        "published_at": meta.get("published_at", ""),
+        "body": body,
+    }
+
+
+@router.get("/api/novels/{project_id}/chapters")
+def list_chapters(project_id: str):
+    project_dir, current_chapter = _published_limit(project_id)
+    chapters = [
+        _build_chapter_summary(path, seq)
+        for seq, path in _valid_chapter_paths(project_dir, current_chapter)
+    ]
+    return {"code": 0, "data": {"chapters": chapters}, "message": "success"}
+
+
 @router.get("/api/novels/{project_id}/chapters/latest")
 def get_latest_chapter(project_id: str):
-    chapters_dir = _chapter_dir(project_id)
-    if not chapters_dir.exists():
+    project_dir, current_chapter = _published_limit(project_id)
+    paths = _valid_chapter_paths(project_dir, current_chapter)
+    if not paths:
         raise HTTPException(status_code=404, detail="No chapters found")
-    md_paths = list(chapters_dir.glob("CH_*.md"))
-    if not md_paths:
-        raise HTTPException(status_code=404, detail="No chapters found")
-    latest_path = None
-    latest_seq = -1
-    for p in md_paths:
-        seq = _seq_from_stem(p.stem)
-        if seq is not None and seq > latest_seq:
-            latest_seq = seq
-            latest_path = p
-    if latest_path is None:
-        raise HTTPException(status_code=404, detail="No chapters found")
-    return {"code": 0, "data": _build_chapter_response(latest_path, latest_seq), "message": "success"}
+    seq, md_path = paths[-1]
+    return {"code": 0, "data": _build_chapter_response(md_path, seq), "message": "success"}
 
 
 @router.get("/api/novels/{project_id}/chapters/{chapter_seq}")
 def get_chapter(project_id: str, chapter_seq: int):
-    chapters_dir = _chapter_dir(project_id)
-    if not chapters_dir.exists():
-        raise HTTPException(status_code=404, detail="Chapter not found")
-    md_path = None
-    for p in chapters_dir.glob("CH_*.md"):
-        if _seq_from_stem(p.stem) == chapter_seq:
-            md_path = p
-            break
+    project_dir, current_chapter = _published_limit(project_id)
+    paths = _valid_chapter_paths(project_dir, current_chapter)
+    md_path = next((path for seq, path in paths if seq == chapter_seq), None)
     if md_path is None:
         raise HTTPException(status_code=404, detail="Chapter not found")
     return {"code": 0, "data": _build_chapter_response(md_path, chapter_seq), "message": "success"}

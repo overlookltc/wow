@@ -19,7 +19,7 @@ from filelock import FileLock, Timeout
 from ai_novel.models import ProjectManifest
 from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.orchestrator.scheduler_config import DEFAULT_TIMEZONE, SchedulerConfig
-from ai_novel.utils import safe_join, validate_path_segment
+from ai_novel.utils import load_project_manifest, safe_join, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -322,6 +322,13 @@ class TimeSlottedScheduler:
 
     def _manifest_matches_project_dir(self, manifest: ProjectManifest, proj_dir: Path) -> bool:
         """Validate manifest.project_id is a safe segment matching the directory name."""
+        proj_dir = Path(proj_dir)
+        if proj_dir.is_symlink():
+            logger.warning(
+                "skipping project directory %s: symlink project directory is not allowed",
+                proj_dir.name,
+            )
+            return False
         try:
             validate_path_segment(manifest.project_id, field_name="project_id")
             resolved = safe_join(self.workspace, manifest.project_id)
@@ -337,6 +344,13 @@ class TimeSlottedScheduler:
                 proj_dir.name, manifest.project_id,
             )
             return False
+        manifest_path = proj_dir / "manifest.json"
+        if manifest_path.is_symlink() or not manifest_path.is_file():
+            logger.warning(
+                "skipping project directory %s: invalid manifest.json",
+                proj_dir.name,
+            )
+            return False
         if resolved != proj_dir.resolve():
             logger.warning(
                 "skipping project directory %s: resolved manifest path escapes project directory",
@@ -346,23 +360,29 @@ class TimeSlottedScheduler:
         return True
 
     def discover_projects(self) -> list[tuple[ProjectManifest, Path]]:
-        """Scan workspace for all projects with manifest.json."""
+        """Scan workspace for all Option A-valid projects with manifest.json."""
         results: list[tuple[ProjectManifest, Path]] = []
         if not self.workspace.exists():
             return results
         for d in sorted(self.workspace.iterdir()):
-            if not d.is_dir():
+            if d.is_symlink() or not d.is_dir():
                 continue
             proj_dir = self._safe_discovered_dir(d)
             if proj_dir is None:
                 continue
             mf = proj_dir / "manifest.json"
-            if not mf.exists():
+            if mf.is_symlink():
+                logger.warning(
+                    "skipping project with invalid manifest: %s (symlink manifest.json is not allowed)",
+                    d.name,
+                )
+                continue
+            if not mf.is_file():
                 continue
             try:
-                manifest = ProjectManifest.model_validate_json(mf.read_text(encoding="utf-8"))
-            except Exception:
-                logger.warning("skipping project with invalid manifest: %s", d.name)
+                manifest = load_project_manifest(proj_dir)
+            except (OSError, ValueError) as exc:
+                logger.warning("skipping project %s with invalid manifest: %s", d.name, exc)
                 continue
             if not self._manifest_matches_project_dir(manifest, proj_dir):
                 continue
@@ -370,27 +390,42 @@ class TimeSlottedScheduler:
         return results
 
     def invalid_manifest_ids(self) -> list[str]:
-        """Project folders whose manifest.json exists but cannot be parsed."""
+        """Project folders on disk that are not valid Option A projects.
+
+        Includes corrupt/unparseable manifests, manifest.project_id mismatch,
+        symlink manifests, and symlink project directories. Directories with
+        no manifest at all are not projects and are ignored.
+        """
         invalid: list[str] = []
         if not self.workspace.exists():
             return invalid
         for d in sorted(self.workspace.iterdir()):
-            if not d.is_dir():
-                continue
             if d.is_symlink():
-                logger.warning("skipping unsafe project directory %s", d.name)
+                try:
+                    has_manifest = (d / "manifest.json").is_file()
+                except OSError:
+                    has_manifest = False
+                if d.is_dir() or has_manifest:
+                    logger.warning("skipping unsafe project directory %s", d.name)
+                    invalid.append(d.name)
+                continue
+            if not d.is_dir():
                 continue
             try:
                 proj_dir = safe_join(self.workspace, d.name)
             except ValueError as exc:
                 logger.warning("skipping unsafe project directory %s: %s", d.name, exc)
+                invalid.append(d.name)
                 continue
             mf = proj_dir / "manifest.json"
+            if mf.is_symlink():
+                invalid.append(d.name)
+                continue
             if not mf.exists():
                 continue
             try:
-                ProjectManifest.model_validate_json(mf.read_text(encoding="utf-8"))
-            except Exception:
+                load_project_manifest(proj_dir)
+            except (OSError, ValueError):
                 invalid.append(d.name)
         return invalid
 
@@ -457,13 +492,11 @@ class TimeSlottedScheduler:
                 proj_dir = safe_join(self.workspace, manifest.project_id)
             except ValueError as exc:
                 raise ValueError(f"invalid project_id {manifest.project_id!r}: {exc}") from exc
-        else:
-            proj_dir = Path(proj_dir)
-            if not self._manifest_matches_project_dir(manifest, proj_dir):
-                raise ValueError(
-                    f"manifest.project_id {manifest.project_id!r} does not match project directory {proj_dir.name!r}"
-                )
-            proj_dir = proj_dir.resolve()
+        if not self._manifest_matches_project_dir(manifest, proj_dir):
+            raise ValueError(
+                f"manifest.project_id {manifest.project_id!r} does not match project directory {Path(proj_dir).name!r}"
+            )
+        proj_dir = Path(proj_dir).resolve()
         novel_db = proj_dir / "novel.db"
         repo = QueueRepository(novel_db)
         cnt = repo.get_chapters_today(proj_dir.name, day=day or self.local_day())
@@ -625,18 +658,13 @@ class TimeSlottedScheduler:
             result = orch.run_chapter_for_project(pid, next_chapter)
 
             # re-read manifest (may have changed to suspended)
-            manifest_path = proj_dir / "manifest.json"
-            manifest = ProjectManifest.model_validate_json(
-                manifest_path.read_text(encoding="utf-8")
-            )
+            manifest = load_project_manifest(proj_dir)
 
             if manifest.status == "serializing":
                 orch.final_commit(pid, result)
 
                 # re-read manifest after final_commit (which updated progress)
-                manifest = ProjectManifest.model_validate_json(
-                    manifest_path.read_text(encoding="utf-8")
-                )
+                manifest = load_project_manifest(proj_dir)
 
                 # compute next scheduled time
                 freq = manifest.schedule.get("frequency_hours", 24)

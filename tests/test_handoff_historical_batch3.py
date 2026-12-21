@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
+import pytest
 from fastapi.testclient import TestClient
 
 from ai_novel.api.server import app
@@ -246,7 +247,7 @@ def test_fake_embedding_single_string_and_batch_shapes():
 # ── 6. Directory name vs canonical manifest.project_id ──────────────────────
 
 
-def test_api_uses_canonical_manifest_project_id_for_mismatched_dir(tmp_path, monkeypatch):
+def test_api_rejects_mismatched_manifest_project_id_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
     folder = tmp_path / "folder_a"
     folder.mkdir()
@@ -258,125 +259,28 @@ def test_api_uses_canonical_manifest_project_id_for_mismatched_dir(tmp_path, mon
         ).model_dump_json(indent=2),
         encoding="utf-8",
     )
-    svc = InteractService(folder)
-    choice = svc.create_plot_choice(
-        "proj_a",
-        4,
-        "CH_004",
-        "Where next?",
-        "",
-        [
-            PlotOption(option_id="opt_a", label="A", title="Option A", description="", hint=""),
-            PlotOption(option_id="opt_b", label="B", title="Option B", description="", hint=""),
-        ],
-    )
-    poll_closed = svc.create_character_poll(
-        "proj_a",
-        "2026-W01",
-        "Who first?",
-        [CharacterCandidate(candidate_id="c1", name="Lin", role="主角", quote="")],
-    )
-    poll_active = svc.create_character_poll(
-        "proj_a",
-        "2026-W02",
-        "Who second?",
-        [CharacterCandidate(candidate_id="c2", name="Su", role="配角", quote="")],
-    )
-
-    from tests.conftest import register_users
-
-    register_users(tmp_path, "u1")
-    token = UserStore(tmp_path).get_user("u1").api_token
-    headers = {"X-User-Token": token}
     client = TestClient(app)
 
-    current_choice = client.get("/api/novels/folder_a/choices/current")
-    assert current_choice.status_code == 200
-    assert current_choice.json()["data"]["choice_id"] == choice.choice_id
-    assert client.get("/api/novels/proj_a/choices/current").json()["data"]["choice_id"] == choice.choice_id
+    listed = client.get("/api/novels")
+    assert listed.status_code == 200
+    assert listed.json()["data"]["novels"] == []
 
-    current_poll = client.get("/api/novels/folder_a/polls/current")
-    assert current_poll.status_code == 200
-    assert current_poll.json()["data"]["poll_id"] == poll_active.poll_id
-
-    recent = client.get("/api/novels/folder_a/polls/recent")
-    assert recent.status_code == 200
-    assert [p["poll_id"] for p in recent.json()["data"]] == [poll_closed.poll_id]
-
-    heat = client.get("/api/novels/folder_a/heat-ranking")
-    assert heat.status_code == 200
-    assert {item["candidate_id"] for item in heat.json()["data"]["ranking"]} == {"c1", "c2"}
-
-    # Voting through the index (choice.project_id == proj_a) resolves folder_a.
-    vote_choice_resp = client.post(
-        f"/api/choices/{choice.choice_id}/vote",
-        json={"user_id": "u1", "option_id": "opt_a"},
-        headers=headers,
-    )
-    assert vote_choice_resp.status_code == 200, vote_choice_resp.text
-    assert vote_choice_resp.json()["data"]["total_votes"] == 1
-    assert svc.get_plot_choice(choice.choice_id).total_votes == 1
-
-    vote_poll_resp = client.post(
-        f"/api/polls/{poll_active.poll_id}/vote",
-        json={"user_id": "u1", "candidate_id": "c2"},
-        headers=headers,
-    )
-    assert vote_poll_resp.status_code == 200, vote_poll_resp.text
-    assert vote_poll_resp.json()["data"]["total_votes"] == 1
-    assert svc.get_character_poll(poll_active.poll_id).total_votes == 1
-
-    # Progress cap comes from folder_a's manifest, while the stored id is proj_a.
-    too_far = client.post(
-        "/api/users/u1/progress",
-        json={"project_id": "folder_a", "chapter_seq": 5, "percent": 50},
-        headers=headers,
-    )
-    assert too_far.status_code == 400
-    too_far_canonical = client.post(
-        "/api/users/u1/progress",
-        json={"project_id": "proj_a", "chapter_seq": 5, "percent": 50},
-        headers=headers,
-    )
-    assert too_far_canonical.status_code == 400
-    progress_ok = client.post(
-        "/api/users/u1/progress",
-        json={"project_id": "folder_a", "chapter_seq": 4, "percent": 50},
-        headers=headers,
-    )
-    assert progress_ok.status_code == 200
-    conn = DBManager.get(tmp_path / "platform.db")
-    stored = conn.execute(
-        "SELECT project_id FROM reading_progress WHERE user_id = 'u1'"
-    ).fetchall()
-    assert [row[0] for row in stored] == ["proj_a"]
-    assert (
-        client.get("/api/users/u1/progress/folder_a", headers=headers).json()["data"][
-            "current_chapter_seq"
-        ]
-        == 4
-    )
-    assert (
-        client.get("/api/users/u1/progress/proj_a", headers=headers).json()["data"][
-            "current_chapter_seq"
-        ]
-        == 4
-    )
-
+    mismatch = client.get("/api/novels/folder_a/profile")
+    assert mismatch.status_code == 500
+    assert mismatch.json()["detail"] == "Invalid project manifest"
+    assert client.get("/api/novels/proj_a/profile").status_code == 404
     stats = client.get("/api/novels/folder_a/stats")
-    assert stats.status_code == 200
-    data = stats.json()["data"]
-    assert data["total_chapters"] == 4
-    assert data["total_words"] == 1234
-    assert data["total_readers"] == 1
-    assert data["total_interactions"] == 3
-    assert data["total_votes"] == 2
+    assert stats.status_code == 500
+    assert stats.json()["detail"] == "Invalid project manifest"
+
+    # No ghost project/DB is created for the mismatched directory or alias id.
+    assert not (folder / "novel.db").exists()
+    assert not (tmp_path / "proj_a").exists()
+    assert not (tmp_path / "platform.db").exists()
 
 
 
-def test_cli_interact_uses_canonical_project_id_for_queries_and_poll_create(
-    tmp_path, monkeypatch, capsys
-):
+def test_cli_interact_rejects_mismatched_manifest_project_id(tmp_path, monkeypatch, capsys):
     workspace = tmp_path / "workspace"
     folder = workspace / "folder_a"
     folder.mkdir(parents=True)
@@ -388,55 +292,27 @@ def test_cli_interact_uses_canonical_project_id_for_queries_and_poll_create(
         ).model_dump_json(indent=2),
         encoding="utf-8",
     )
-    l2_dir = folder / "l2_nusg"
-    l2_dir.mkdir()
-    (l2_dir / "Psycho_Matrix.json").write_text(
-        json.dumps({"payload": {"protagonist": {"name": "Lin", "role": "主角"}, "supporting": []}}),
-        encoding="utf-8",
-    )
-    svc = InteractService(folder)
-    choice = svc.create_plot_choice(
-        "proj_a",
-        1,
-        "CH_001",
-        "Q?",
-        "",
-        [PlotOption(option_id="a", label="A", title="A", description="", hint="")],
-    )
-    poll = svc.create_character_poll(
-        "proj_a",
-        "2026-W01",
-        "Q?",
-        [CharacterCandidate(candidate_id="c1", name="Lin", role="主角", quote="")],
-    )
-
     monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(workspace))
     monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
 
-    def run(argv):
+    for argv in (
+        ["ai-novel", "interact", "choices", "folder_a"],
+        ["ai-novel", "interact", "choices", "proj_a"],
+        ["ai-novel", "interact", "polls", "folder_a"],
+        ["ai-novel", "interact", "heat", "folder_a"],
+        ["ai-novel", "interact", "poll", "create", "folder_a"],
+    ):
         monkeypatch.setattr(sys, "argv", argv)
-        cli_main()
-        return capsys.readouterr().out
-
-    choices_out = run(["ai-novel", "interact", "choices", "folder_a"])
-    assert [c["choice_id"] for c in json.loads(choices_out)] == [choice.choice_id]
-    choices_out_canonical = run(["ai-novel", "interact", "choices", "proj_a"])
-    assert [c["choice_id"] for c in json.loads(choices_out_canonical)] == [choice.choice_id]
-
-    polls_out = run(["ai-novel", "interact", "polls", "folder_a"])
-    assert [p["poll_id"] for p in json.loads(polls_out)] == [poll.poll_id]
-
-    heat_out = run(["ai-novel", "interact", "heat", "folder_a"])
-    assert {"candidate_id": "c1", "heat": 0} in json.loads(heat_out)["ranking"]
-
-    create_out = run(["ai-novel", "interact", "poll", "create", "folder_a"])
-    assert "Character poll created for: proj_a" in create_out
-    polls = svc.list_character_polls("proj_a")
-    assert len(polls) == 2
-    assert all(p.project_id == "proj_a" for p in polls)
+        with pytest.raises(SystemExit) as exited:
+            cli_main()
+        assert exited.value.code == 1
+        captured = capsys.readouterr()
+        assert "Error" in (captured.out + captured.err)
+        assert not (folder / "novel.db").exists()
+        assert not (workspace / "platform.db").exists()
 
 
-def test_resolve_plot_choice_reads_mismatched_dir_manifest_progress(tmp_path):
+def test_resolve_plot_choice_fails_closed_for_mismatched_dir(tmp_path):
     workspace = tmp_path / "workspace"
     workspace.mkdir()
     folder = workspace / "folder_a"
@@ -475,7 +351,7 @@ def test_resolve_plot_choice_reads_mismatched_dir_manifest_progress(tmp_path):
         effective, winner = orch._resolve_plot_choice(
             SimpleNamespace(choice_id="choice_a", project_id=project_ref)
         )
-        assert (effective, winner) == (True, "opt_a")
+        assert (effective, winner) == (False, None)
 
     effective, winner = orch._resolve_plot_choice(
         SimpleNamespace(choice_id="choice_a", project_id="missing_proj")
@@ -486,12 +362,13 @@ def test_resolve_plot_choice_reads_mismatched_dir_manifest_progress(tmp_path):
 # ── 7. Chapter fallback numbering does not collide with numeric chapters ────
 
 
-def test_chapter_fallback_numbering_is_unique_and_after_max_numeric_seq(tmp_path, monkeypatch):
+def test_chapter_list_ignores_non_numeric_files(tmp_path, monkeypatch):
     monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path))
     project = tmp_path / "novel"
     project.mkdir()
     (project / "manifest.json").write_text(
-        json.dumps({"project_id": "novel"}), encoding="utf-8"
+        json.dumps({"project_id": "novel", "progress": {"current_chapter": 3}}),
+        encoding="utf-8",
     )
     chapters = project / "chapters"
     chapters.mkdir()
@@ -500,13 +377,10 @@ def test_chapter_fallback_numbering_is_unique_and_after_max_numeric_seq(tmp_path
             f"---\ntitle: {stem}\n---\n{stem}\n", encoding="utf-8"
         )
 
-    response = TestClient(app).get("/api/novels/novel/chapters")
+    client = TestClient(app)
+    response = client.get("/api/novels/novel/chapters")
     assert response.status_code == 200
     listed = response.json()["data"]["chapters"]
-    by_id = {c["chapter_id"]: c["seq"] for c in listed}
-    assert by_id["CH_001"] == 1
-    assert by_id["CH_003"] == 3
-    assert by_id["CH_extra_a"] == 4
-    assert by_id["CH_extra_b"] == 5
-    assert len({c["seq"] for c in listed}) == len(listed)
-    assert [c["chapter_id"] for c in listed][:2] == ["CH_001", "CH_003"]
+    assert [(c["chapter_id"], c["seq"]) for c in listed] == [("CH_001", 1), ("CH_003", 3)]
+    assert client.get("/api/novels/novel/chapters/2").status_code == 404
+    assert client.get("/api/novels/novel/chapters/3").status_code == 200

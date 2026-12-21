@@ -14,8 +14,16 @@ def _now_iso() -> str:
 class InteractRepository:
     def __init__(self, db_path: Path | str, platform_db_path: Path | str | None = None):
         self.db_path = Path(db_path)
-        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        if self.db_path.is_symlink():
+            raise ValueError("symlink database path is not allowed")
+        if not self.db_path.parent.is_dir():
+            raise ValueError(f"database directory does not exist: {self.db_path.parent}")
         self.platform_db_path = Path(platform_db_path) if platform_db_path else self.db_path
+        if self.platform_db_path != self.db_path:
+            if self.platform_db_path.is_symlink():
+                raise ValueError("symlink platform database path is not allowed")
+            if not self.platform_db_path.parent.is_dir():
+                raise ValueError(f"database directory does not exist: {self.platform_db_path.parent}")
         from ai_novel.db.schema import init_project_db, init_platform_db
         init_project_db(self.db_path)
         if self.platform_db_path != self.db_path:

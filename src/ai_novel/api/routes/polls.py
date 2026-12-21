@@ -1,11 +1,12 @@
 import logging
+import sqlite3
 from fastapi import APIRouter, Header, HTTPException
 from pydantic import BaseModel
 
 from ai_novel.api.dependencies import get_workspace_root, require_user, resolve_project
 from ai_novel.interact.index import get_poll_project
 from ai_novel.interact.service import InteractService
-from ai_novel.models import ProjectManifest
+from ai_novel.utils import load_project_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -172,14 +173,16 @@ def get_battle_ranking():
     all_chars: list[dict] = []
 
     for d in sorted(workspace.iterdir()):
-        if d.is_symlink() or not d.is_dir() or not (d / "manifest.json").exists():
+        if d.is_symlink() or not d.is_dir():
             continue
-        if (d / "manifest.json").is_symlink():
+        manifest_path = d / "manifest.json"
+        if manifest_path.is_symlink() or not manifest_path.is_file():
             continue
-        if not (d / "novel.db").exists():
+        novel_db = d / "novel.db"
+        if novel_db.is_symlink() or not novel_db.is_file():
             continue
         try:
-            manifest = ProjectManifest.model_validate_json((d / "manifest.json").read_text(encoding="utf-8"))
+            manifest = load_project_manifest(d)
         except Exception:
             logger.warning("skipping project with invalid manifest: %s", d.name, exc_info=True)
             continue
@@ -187,8 +190,12 @@ def get_battle_ranking():
         novel_title = manifest.title or pid
 
         # get active poll directly from the project directory
-        interact = InteractService(d)
-        polls = interact.list_character_polls(pid)
+        try:
+            interact = InteractService(d)
+            polls = interact.list_character_polls(pid)
+        except sqlite3.DatabaseError:
+            logger.warning("skipping project with corrupt novel.db: %s", d.name, exc_info=True)
+            continue
         active = [p for p in polls if p.status == "active"]
         if not active:
             continue

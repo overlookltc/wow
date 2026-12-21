@@ -54,7 +54,7 @@ def test_extract_json_prefers_objects_over_scalar_array_prefixes():
 # ── 2. Duplicate manifest.project_id ambiguity ──────────────────────────────
 
 
-def test_duplicate_manifest_project_id_raises_and_direct_dirs_remain_usable(
+def test_mismatched_manifest_project_id_is_rejected_without_alias_lookup(
     tmp_path, monkeypatch, capsys
 ):
     workspace = tmp_path / "workspace"
@@ -63,37 +63,36 @@ def test_duplicate_manifest_project_id_raises_and_direct_dirs_remain_usable(
     _write_manifest(dir_a, _manifest("dup", title="A"))
     _write_manifest(dir_b, _manifest("dup", title="B"))
 
-    with pytest.raises(ValueError) as exc_info:
-        resolve_project_location(workspace, "dup")
-    message = str(exc_info.value)
-    assert "ambiguous project_id" in message
-    assert "dir_a" in message and "dir_b" in message
-
-    resolved_a = resolve_project_location(workspace, "dir_a")
-    resolved_b = resolve_project_location(workspace, "dir_b")
-    assert resolved_a is not None and resolved_a[0].name == "dir_a" and resolved_a[1] == "dup"
-    assert resolved_b is not None and resolved_b[0].name == "dir_b" and resolved_b[1] == "dup"
+    # Option A: no directory named "dup" means not found; mismatched dirs fail closed.
+    assert resolve_project_location(workspace, "dup") is None
+    for ref in ("dir_a", "dir_b"):
+        with pytest.raises(ValueError, match="does not match"):
+            resolve_project_location(workspace, ref)
 
     monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(workspace))
     client = TestClient(app)
-    response = client.get("/api/novels/dup/stats")
-    assert response.status_code == 400
+    assert client.get("/api/novels/dup/stats").status_code == 404
+    mismatch = client.get("/api/novels/dir_a/stats")
+    assert mismatch.status_code == 500
+    assert mismatch.json()["detail"] == "Invalid project manifest"
 
     monkeypatch.setenv("AI_NOVEL_FAKE_LLM", "1")
-    monkeypatch.setattr(sys, "argv", ["ai-novel", "interact", "choices", "dup"])
-    with pytest.raises(SystemExit) as exited:
-        cli_main()
-    assert exited.value.code == 1
-    captured = capsys.readouterr()
-    assert "Error" in captured.err and "ambiguous project_id" in captured.err
+    for ref, expected in (("dup", "not found"), ("dir_a", "Error")):
+        monkeypatch.setattr(sys, "argv", ["ai-novel", "interact", "choices", ref])
+        with pytest.raises(SystemExit) as exited:
+            cli_main()
+        assert exited.value.code == 1
+        captured = capsys.readouterr()
+        assert expected in (captured.out + captured.err)
     assert not (dir_a / "novel.db").exists()
     assert not (dir_b / "novel.db").exists()
+    assert not (workspace / "dup").exists()
 
 
 # ── 3. Orchestrator reader interactions use canonical project IDs ───────────
 
 
-def test_auto_create_interactions_uses_canonical_id_and_project_dir(tmp_path):
+def test_auto_create_interactions_rejects_mismatch_and_works_for_matching_project(tmp_path):
     workspace = tmp_path / "workspace"
     folder = workspace / "folder_a"
     _write_manifest(folder, _manifest("proj_a", title="Book A", progress={"current_chapter": 5}))
@@ -106,16 +105,21 @@ def test_auto_create_interactions_uses_canonical_id_and_project_dir(tmp_path):
     )
     state = ChapterState(project_id="proj_a", chapter_seq=1, n5_beat_sheet=beat)
 
-    orch._auto_create_interactions("folder_a", 1, state)
-    svc = InteractService(folder)
+    with pytest.raises(ValueError, match="does not match"):
+        orch._auto_create_interactions("folder_a", 1, state)
+    assert not (folder / "novel.db").exists()
+
+    matched = workspace / "proj_a"
+    _write_manifest(matched, _manifest("proj_a", title="Book A", progress={"current_chapter": 5}))
+    orch._auto_create_interactions("proj_a", 1, state)
+    svc = InteractService(matched)
     choices = svc.list_plot_choices("proj_a")
     assert len(choices) == 1
     assert choices[0].project_id == "proj_a"
     assert choices[0].question == "关键抉择"
-    assert svc.list_plot_choices("folder_a") == []
 
-    # Idempotent on retry, and canonical id input resolves back to folder_a.
-    orch._auto_create_interactions("folder_a", 1, state)
+    # Idempotent on retry.
+    orch._auto_create_interactions("proj_a", 1, state)
     assert len(svc.list_plot_choices("proj_a")) == 1
 
     state2 = ChapterState(project_id="proj_a", chapter_seq=2, n5_beat_sheet=beat)
@@ -125,15 +129,15 @@ def test_auto_create_interactions_uses_canonical_id_and_project_dir(tmp_path):
     assert all(c.project_id == "proj_a" for c in choices)
 
 
-def test_apply_reader_decisions_reads_canonical_choices_and_polls(tmp_path):
+def test_apply_reader_decisions_reads_current_project_choices_and_polls(tmp_path):
     from tests.conftest import register_users
 
     workspace = tmp_path / "workspace"
     folder = workspace / "folder_a"
-    _write_manifest(folder, _manifest("proj_a", title="Book A", progress={"current_chapter": 5}))
+    _write_manifest(folder, _manifest("folder_a", title="Book A", progress={"current_chapter": 5}))
     svc = InteractService(folder)
     choice = svc.create_plot_choice(
-        "proj_a",
+        "folder_a",
         1,
         "CH_001",
         "Q?",
@@ -144,7 +148,7 @@ def test_apply_reader_decisions_reads_canonical_choices_and_polls(tmp_path):
         ],
     )
     poll = svc.create_character_poll(
-        "proj_a",
+        "folder_a",
         "2026-W01",
         "Who?",
         [
@@ -157,7 +161,7 @@ def test_apply_reader_decisions_reads_canonical_choices_and_polls(tmp_path):
     svc.vote_character_poll("u2", poll.poll_id, "c1")
 
     orch = NovelOrchestrator(workspace, llm=None)
-    state = ChapterState(project_id="proj_a", chapter_seq=2)
+    state = ChapterState(project_id="folder_a", chapter_seq=2)
     orch._apply_reader_decisions("folder_a", 2, state)
 
     closed = svc.get_plot_choice(choice.choice_id)

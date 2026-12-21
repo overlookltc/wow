@@ -5,16 +5,25 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
+MAX_PATH_SEGMENT_BYTES = 128
+
+
+class InvalidManifestError(ValueError):
+    """Project directory/manifest violates the workspace boundary contract."""
+
 
 def validate_path_segment(value: str, *, field_name: str) -> str:
-    if not value or value in {".", ".."}:
+    if not isinstance(value, str) or not value or value in {".", ".."}:
         raise ValueError(f"invalid path segment for {field_name}")
-    if "/" in value or "\\" in value:
+    if "/" in value or "\\" in value or "\x00" in value:
         raise ValueError(f"invalid path segment for {field_name}")
+    if len(value.encode("utf-8")) > MAX_PATH_SEGMENT_BYTES:
+        raise ValueError(f"path segment too long for {field_name}")
     return value
 
 
 def safe_join(root: Path, *segments: str) -> Path:
+    root = Path(root)
     path = root
     for index, segment in enumerate(segments):
         validated = validate_path_segment(segment, field_name=f"segment_{index}")
@@ -26,33 +35,115 @@ def safe_join(root: Path, *segments: str) -> Path:
     return resolved_path
 
 
-def read_manifest_project_id(project_dir: Path) -> str | None:
-    """Read a safe manifest.project_id without ever following symlinks.
-
-    Returns None when the manifest is missing, a symlink, unparseable, not a
-    JSON object, or carries an unsafe project_id.
-    """
-    manifest_path = Path(project_dir) / "manifest.json"
-    if manifest_path.is_symlink() or not manifest_path.is_file():
-        return None
+def load_manifest_json(project_dir: Path) -> dict[str, Any]:
+    """Read a project manifest's raw JSON object without following symlinks."""
+    project_dir = Path(project_dir)
+    if project_dir.is_symlink():
+        raise InvalidManifestError(
+            f"symlink project directory is not allowed: {project_dir.name}"
+        )
+    manifest_path = project_dir / "manifest.json"
+    if manifest_path.is_symlink():
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: symlink manifest.json is not allowed"
+        )
+    if not manifest_path.is_file():
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: manifest.json is missing or not a regular file"
+        )
     try:
         data = json.loads(manifest_path.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
-        return None
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: {exc}"
+        ) from exc
     if not isinstance(data, dict):
-        return None
-    project_id = data.get("project_id")
-    if not isinstance(project_id, str):
-        return None
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: manifest JSON must be an object"
+        )
+    return data
+
+
+def validate_manifest_identity(project_dir: Path, manifest_data: dict[str, Any]) -> str:
+    """Enforce Option A: manifest.project_id is a safe segment equal to dir.name."""
+    project_dir = Path(project_dir)
+    project_id = manifest_data.get("project_id")
+    if not isinstance(project_id, str) or not project_id:
+        raise InvalidManifestError(
+            f"invalid manifest.project_id for {project_dir.name}: missing or not a string"
+        )
     try:
         validate_path_segment(project_id, field_name="project_id")
-    except ValueError:
-        return None
+    except ValueError as exc:
+        raise InvalidManifestError(
+            f"invalid manifest.project_id {project_id!r}: {exc}"
+        ) from exc
+    if project_id != project_dir.name:
+        raise InvalidManifestError(
+            f"invalid manifest.project_id {project_id!r}: does not match project directory {project_dir.name!r}"
+        )
     return project_id
 
 
+def load_manifest_data(project_dir: Path) -> dict[str, Any]:
+    """Load raw manifest JSON and validate Option A identity."""
+    data = load_manifest_json(project_dir)
+    validate_manifest_identity(project_dir, data)
+    return data
+
+
+def load_project_manifest(project_dir: Path):
+    """Parse and validate a full ProjectManifest under Option A."""
+    from ai_novel.models import ProjectManifest
+
+    project_dir = Path(project_dir)
+    data = load_manifest_data(project_dir)
+    try:
+        return ProjectManifest.model_validate(data)
+    except Exception as exc:
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: {exc}"
+        ) from exc
+
+
+def read_manifest_current_chapter(project_dir: Path) -> int:
+    """Read manifest.progress.current_chapter safely, defaulting to 0."""
+    data = load_manifest_data(project_dir)
+    progress = data.get("progress", {})
+    if not isinstance(progress, dict):
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: progress must be an object"
+        )
+    raw = progress.get("current_chapter", 0)
+    if raw is None:
+        raw = 0
+    if isinstance(raw, bool):
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: current_chapter must be an integer"
+        )
+    try:
+        current = int(raw)
+    except (TypeError, ValueError) as exc:
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: current_chapter must be an integer"
+        ) from exc
+    if current < 0:
+        raise InvalidManifestError(
+            f"invalid manifest for {project_dir.name}: current_chapter must be non-negative"
+        )
+    return current
+
+
+def read_manifest_project_id(project_dir: Path) -> str | None:
+    """Return a validated manifest.project_id, or None if the manifest is invalid."""
+    try:
+        return validate_manifest_identity(project_dir, load_manifest_json(project_dir))
+    except (OSError, ValueError):
+        return None
+
+
 def iter_safe_project_dirs(workspace: Path) -> list[Path]:
-    """Return valid project directories under workspace without following symlinks."""
+    """Return Option A-valid project directories under workspace, never following symlinks."""
     workspace = Path(workspace)
     if workspace.is_symlink() or not workspace.is_dir():
         return []
@@ -65,10 +156,9 @@ def iter_safe_project_dirs(workspace: Path) -> list[Path]:
         try:
             if entry.is_symlink() or not entry.is_dir():
                 continue
+            validate_path_segment(entry.name, field_name="project_id")
             project_dir = safe_join(workspace, entry.name)
-            manifest_path = project_dir / "manifest.json"
-            if manifest_path.is_symlink() or not manifest_path.is_file():
-                continue
+            load_manifest_data(project_dir)
         except (OSError, ValueError):
             continue
         project_dirs.append(project_dir)
@@ -76,39 +166,33 @@ def iter_safe_project_dirs(workspace: Path) -> list[Path]:
 
 
 def resolve_project_location(workspace: Path, project_id: str) -> tuple[Path, str] | None:
-    """Locate a project directory by directory name or canonical manifest id.
+    """Resolve a project strictly by direct directory name under Option A.
 
-    Directory names are preferred for filesystem lookup. If no such directory
-    exists, safely scan workspace project directories (no symlinks) and match
-    the parseable manifest's project_id. Returns (project_dir, canonical_id),
-    where canonical_id is manifest.project_id when valid, otherwise the
-    requested directory name. Raises ValueError for unsafe/traversal ids.
+    Returns (project_dir, project_id) when the directory exists and its manifest
+    is valid; None when the directory or manifest is missing. Raises ValueError
+    for unsafe/overlong ids and InvalidManifestError for symlink project dirs,
+    symlink manifests, corrupt JSON, or manifest.project_id != directory name.
     """
     workspace = Path(workspace)
     validate_path_segment(project_id, field_name="project_id")
 
     direct_raw = workspace / project_id
     if direct_raw.is_symlink():
-        raise ValueError(f"symlink project directory is not allowed: {project_id}")
-    direct = safe_join(workspace, project_id)
-    manifest_path = direct / "manifest.json"
-    if direct.is_dir() and manifest_path.is_file() and not manifest_path.is_symlink():
-        canonical = read_manifest_project_id(direct) or project_id
-        return direct, canonical
-
-    matches: list[tuple[Path, str]] = []
-    for project_dir in iter_safe_project_dirs(workspace):
-        manifest_id = read_manifest_project_id(project_dir)
-        if manifest_id == project_id:
-            matches.append((project_dir, manifest_id))
-    if len(matches) == 1:
-        return matches[0]
-    if len(matches) > 1:
-        names = ", ".join(sorted(project_dir.name for project_dir, _ in matches))
-        raise ValueError(
-            f"ambiguous project_id {project_id!r}: matched project directories: {names}"
+        raise InvalidManifestError(
+            f"symlink project directory is not allowed: {project_id}"
         )
-    return None
+    direct = safe_join(workspace, project_id)
+    if not direct.exists() or not direct.is_dir():
+        return None
+    manifest_path = direct / "manifest.json"
+    if manifest_path.is_symlink():
+        raise InvalidManifestError(
+            f"invalid manifest for {project_id}: symlink manifest.json is not allowed"
+        )
+    if not manifest_path.exists():
+        return None
+    load_manifest_data(direct)
+    return direct, project_id
 
 
 def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:

@@ -71,11 +71,11 @@ def test_api_corrupt_manifest_ch000_zero_vote_poll_and_battle_ranking(tmp_path, 
         encoding="utf-8",
     )
 
-    # Dir name differs from manifest.project_id
-    mismatched = tmp_path / "folder_a"
-    (mismatched / "chapters").mkdir(parents=True)
-    (mismatched / "chapters" / "CH_000.md").write_text("---\ntitle: 序章\n---\nprologue", encoding="utf-8")
-    (mismatched / "manifest.json").write_text(
+    # Matching project directory under Option A.
+    proj_a_dir = tmp_path / "proj_a"
+    (proj_a_dir / "chapters").mkdir(parents=True)
+    (proj_a_dir / "chapters" / "CH_000.md").write_text("---\ntitle: 序章\n---\nprologue", encoding="utf-8")
+    (proj_a_dir / "manifest.json").write_text(
         ProjectManifest(
             project_id="proj_a",
             status="serializing",
@@ -86,7 +86,7 @@ def test_api_corrupt_manifest_ch000_zero_vote_poll_and_battle_ranking(tmp_path, 
         ).model_dump_json(),
         encoding="utf-8",
     )
-    svc = InteractService(mismatched)
+    svc = InteractService(proj_a_dir)
     closed_poll = svc.create_character_poll(
         "proj_a", "2026-W01", "Who?",
         [CharacterCandidate(candidate_id="c1", name="Lin", role="主角", quote="")],
@@ -98,7 +98,7 @@ def test_api_corrupt_manifest_ch000_zero_vote_poll_and_battle_ranking(tmp_path, 
     )
     assert closed_poll.poll_id
 
-    listed_ch = client.get("/api/novels/folder_a/chapters").json()["data"]["chapters"]
+    listed_ch = client.get("/api/novels/proj_a/chapters").json()["data"]["chapters"]
     assert listed_ch[0]["seq"] == 0
 
     # Heat ranking and recent polls use manifest.project_id matching dir

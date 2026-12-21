@@ -13,6 +13,7 @@ from datetime import datetime, timezone
 
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.models import PlotOption, CharacterCandidate
+from ai_novel.utils import resolve_project_location
 
 
 def _get_workspace() -> Path:
@@ -60,9 +61,18 @@ def main():
         print("Usage: python create_mock_interactions.py <project_id>")
         sys.exit(1)
     project_id = sys.argv[1]
-    project_dir = _get_workspace() / project_id
-    create_mock_plot_choice(project_dir, project_id)
-    create_mock_character_poll(project_dir, project_id)
+    workspace = _get_workspace()
+    try:
+        located = resolve_project_location(workspace, project_id)
+    except ValueError as exc:
+        print(f"Error: {exc}", file=sys.stderr)
+        sys.exit(1)
+    if located is None:
+        print(f"Error: Project '{project_id}' not found.", file=sys.stderr)
+        sys.exit(1)
+    project_dir, canonical_id = located
+    create_mock_plot_choice(project_dir, canonical_id)
+    create_mock_character_poll(project_dir, canonical_id)
 
 
 if __name__ == "__main__":

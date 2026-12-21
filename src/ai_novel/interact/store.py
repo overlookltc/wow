@@ -5,6 +5,11 @@ from pathlib import Path
 from ai_novel.interact.models import PlotChoice, CharacterPoll, VoteRecord
 from ai_novel.interact import index
 from ai_novel.db.interact_repo import InteractRepository
+from ai_novel.utils import (
+    load_manifest_data,
+    resolve_project_location,
+    validate_path_segment,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -13,7 +18,8 @@ class InteractStore:
     def __init__(self, project_dir: Path | str):
         self.root = Path(project_dir)
         # 检测传入的是 project root 还是 workspace root
-        self._is_project = (self.root / "manifest.json").exists()
+        manifest_path = self.root / "manifest.json"
+        self._is_project = manifest_path.exists() or manifest_path.is_symlink()
 
         if self._is_project:
             # project root: platform.db 在父目录（workspace）
@@ -30,22 +36,38 @@ class InteractStore:
     def _repo(self, project_id: str | None = None) -> InteractRepository:
         """获取对应 project 的 InteractRepository。"""
         if self._is_project:
+            if project_id is not None:
+                validate_path_segment(project_id, field_name="project_id")
+                if project_id != self.root.name:
+                    raise ValueError(
+                        f"project_id {project_id!r} does not match project directory {self.root.name!r}"
+                    )
+            load_manifest_data(self.root)
             if self._db is None:
-                self._db = InteractRepository(self.root / "novel.db", self._platform_db)
+                db_path = self.root / "novel.db"
+                if db_path.is_symlink():
+                    raise ValueError("symlink novel.db is not allowed")
+                self._db = InteractRepository(db_path, self._platform_db)
             return self._db
         if project_id is None:
             raise ValueError("workspace root 访问需要 project_id")
-        key = str((self.root / project_id / "novel.db").resolve())
+        located = resolve_project_location(self.root, project_id)
+        if located is None:
+            raise ValueError(f"Project '{project_id}' not found")
+        project_dir, _canonical_id = located
+        db_path = project_dir / "novel.db"
+        if db_path.is_symlink():
+            raise ValueError("symlink novel.db is not allowed")
+        key = str(db_path.resolve())
         if key not in self._project_repos:
-            self._project_repos[key] = InteractRepository(
-                self.root / project_id / "novel.db", self._platform_db
-            )
+            self._project_repos[key] = InteractRepository(db_path, self._platform_db)
         return self._project_repos[key]
 
     # PlotChoice CRUD
     def save_plot_choice(self, choice: PlotChoice) -> None:
+        repo = self._repo(choice.project_id)
         index.register_choice(choice.choice_id, choice.project_id, workspace=self._workspace)
-        self._repo(choice.project_id).save_plot_choice(choice)
+        repo.save_plot_choice(choice)
 
     def get_plot_choice(self, choice_id: str) -> PlotChoice | None:
         project_id = index.get_choice_project(choice_id, workspace=self._workspace)
@@ -60,8 +82,9 @@ class InteractStore:
 
     # CharacterPoll CRUD
     def save_character_poll(self, poll: CharacterPoll) -> None:
+        repo = self._repo(poll.project_id)
         index.register_poll(poll.poll_id, poll.project_id, workspace=self._workspace)
-        self._repo(poll.project_id).save_character_poll(poll)
+        repo.save_character_poll(poll)
 
     def get_character_poll(self, poll_id: str) -> CharacterPoll | None:
         project_id = index.get_poll_project(poll_id, workspace=self._workspace)

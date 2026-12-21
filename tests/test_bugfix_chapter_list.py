@@ -12,17 +12,20 @@ def _workspace() -> Path:
     return Path(os.environ["AI_NOVEL_WORKSPACE"])
 
 
-def _write_manifest(project_id: str) -> None:
+def _write_manifest(project_id: str, current_chapter: int = 0) -> None:
     project = _workspace() / project_id
     project.mkdir(parents=True)
     (project / "manifest.json").write_text(
-        json.dumps({"project_id": project_id}),
+        json.dumps({
+            "project_id": project_id,
+            "progress": {"current_chapter": current_chapter},
+        }),
         encoding="utf-8",
     )
 
 
 def test_chapters_past_999_sort_by_chapter_number():
-    _write_manifest("long_novel")
+    _write_manifest("long_novel", current_chapter=1000)
     chapters = _workspace() / "long_novel" / "chapters"
     chapters.mkdir()
     for stem in ("CH_101", "CH_1000", "CH_099"):
