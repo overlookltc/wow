@@ -147,10 +147,10 @@ def test_queue_repository_normalizes_scheduled_at_and_pops_by_instant(tmp_path):
     repo = QueueRepository(tmp_path / "q.db")
     now = datetime.now(timezone.utc)
     la = ZoneInfo("America/Los_Angeles")
-    sh = ZoneInfo("Asia/Shanghai")
+    lon = ZoneInfo("Europe/London")
 
     future = (now + timedelta(hours=6)).astimezone(la)
-    overdue = (now - timedelta(hours=2)).astimezone(sh)
+    overdue = (now - timedelta(hours=2)).astimezone(lon)
     older = (now - timedelta(hours=4)).astimezone(la)
     naive_future = datetime(2099, 1, 1, 0, 0)
 
@@ -202,7 +202,7 @@ def test_queue_repository_default_day_uses_scheduler_config_timezone(tmp_path, m
     assert repo.get_chapters_today("novel_a", day="2026-12-20") == 1
     assert repo.get_chapters_today("novel_a", day="2026-12-21") == 0
 
-    SchedulerConfig.load(ws).save({"timezone": "Asia/Shanghai"})
+    SchedulerConfig.load(ws).save({"timezone": "Europe/London"})
     assert repo.get_chapters_today("novel_a") == 0
     repo.record_run("novel_a", 2, next_at)
     assert repo.get("novel_a")["today_date"] == "2026-12-21"

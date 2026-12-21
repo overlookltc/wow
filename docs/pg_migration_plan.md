@@ -56,8 +56,8 @@ $$ LANGUAGE plpgsql;
 -- ============================================================
 CREATE TABLE scheduler_config (
     id SMALLINT PRIMARY KEY DEFAULT 1 CHECK (id = 1),
-    timezone TEXT NOT NULL DEFAULT 'Asia/Shanghai',
-    cooldown_minutes DOUBLE PRECISION NOT NULL DEFAULT 10.0 CHECK (cooldown_minutes >= 0),
+    timezone TEXT NOT NULL DEFAULT 'America/Los_Angeles',
+    cooldown_minutes DOUBLE PRECISION NOT NULL DEFAULT 5.0 CHECK (cooldown_minutes >= 0),
     lock_timeout_minutes DOUBLE PRECISION NOT NULL DEFAULT 30.0 CHECK (lock_timeout_minutes > 0),
     default_window_hours DOUBLE PRECISION NOT NULL DEFAULT 4.0 CHECK (default_window_hours > 0),
     extra JSONB NOT NULL DEFAULT '{}'::jsonb,

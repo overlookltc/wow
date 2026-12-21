@@ -10,7 +10,7 @@ from ai_novel.models import ProjectManifest
 from ai_novel.orchestrator.app import NovelOrchestrator
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
 
-SHANGHAI = ZoneInfo("Asia/Shanghai")
+LONDON = ZoneInfo("Europe/London")
 
 
 def _manifest(project_id: str, window: str) -> ProjectManifest:
@@ -28,7 +28,7 @@ def _manifest(project_id: str, window: str) -> ProjectManifest:
     )
 
 
-def test_shanghai_window_closed_at_0230_utc_open_at_1830_utc(tmp_path):
+def test_london_window_closed_at_1030_utc_open_at_0230_utc(tmp_path):
     project = tmp_path / "novel_a"
     project.mkdir()
     (project / "manifest.json").write_text(
@@ -36,11 +36,11 @@ def test_shanghai_window_closed_at_0230_utc_open_at_1830_utc(tmp_path):
         encoding="utf-8",
     )
     (tmp_path / "scheduler_config.json").write_text(
-        json.dumps({"timezone": "Asia/Shanghai"}), encoding="utf-8",
+        json.dumps({"timezone": "Europe/London"}), encoding="utf-8",
     )
     sched = TimeSlottedScheduler(tmp_path)
-    closed = datetime(2026, 12, 9, 2, 30, tzinfo=timezone.utc)
-    opened = datetime(2026, 12, 9, 18, 30, tzinfo=timezone.utc)
+    closed = datetime(2026, 12, 9, 10, 30, tzinfo=timezone.utc)
+    opened = datetime(2026, 12, 9, 2, 30, tzinfo=timezone.utc)
 
     assert sched.find_active_project(closed) is None
     found = sched.find_active_project(opened)
@@ -93,10 +93,10 @@ def test_monday_poll_uses_configured_timezone(tmp_path):
     )
 
     (tmp_path / "scheduler_config.json").write_text(json.dumps({
-        "timezone": "Asia/Shanghai",
+        "timezone": "Europe/London",
     }), encoding="utf-8")
-    # Sunday 16:30 UTC is Monday 00:30 in Asia/Shanghai.
-    instant = datetime(2026, 12, 6, 16, 30, tzinfo=timezone.utc)
+    # Monday 00:30 UTC is Monday 00:30 in Europe/London (still Sunday 16:30 in America/Los_Angeles).
+    instant = datetime(2026, 12, 7, 0, 30, tzinfo=timezone.utc)
 
     class Fixed(datetime):
         @classmethod
@@ -110,4 +110,4 @@ def test_monday_poll_uses_configured_timezone(tmp_path):
         orch._daily_maintenance()
 
     labels = {poll.week_label for poll in InteractService(project).list_character_polls("novel_a")}
-    assert instant.astimezone(SHANGHAI).strftime("%Y-W%W") in labels
+    assert instant.astimezone(LONDON).strftime("%Y-W%W") in labels
