@@ -1,8 +1,9 @@
 import logging
+import re
 import uuid
 
 from fastapi import APIRouter, Header, HTTPException
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from ai_novel.api.dependencies import require_pg_project, require_user
 from ai_novel.user.models import ReadingProgress, User
@@ -70,6 +71,12 @@ class ProgressRequest(BaseModel):
     # PostgreSQL text cannot store NUL.
     chapter_title: str = Field(default="", pattern=r"^[^\x00]*$")
     percent: int = Field(default=0, ge=0, le=100)
+
+    @field_validator("chapter_title", mode="before")
+    @classmethod
+    def _drop_half_characters(cls, value: object) -> object:
+        """A client that cuts an emoji in half sends a lone surrogate, which not even an error reply can contain."""
+        return re.sub(r"[\ud800-\udfff]", "", value) if isinstance(value, str) else value
 
 
 @router.post("/api/users/{user_id}/progress")
