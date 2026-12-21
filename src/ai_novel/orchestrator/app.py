@@ -721,11 +721,13 @@ class NovelOrchestrator:
                         parts = delta.location_change.split("→")
                         node.location = {"current": parts[-1].strip() if len(parts) > 1 else delta.location_change, "previous": parts[0].strip() if len(parts) > 1 else ""}
                     if delta.relationship_change:
-                        parts = delta.relationship_change.split(": ")
-                        if len(parts) >= 2:
+                        parts = re.split(
+                            r"\s*[:：]\s*", delta.relationship_change.strip(), maxsplit=1
+                        )
+                        if len(parts) == 2:
                             target_name = parts[0].strip()
                             new_rel = parts[1].strip()
-                            if target_name:
+                            if target_name and new_rel:
                                 target_node, target_created = _ensure_character(target_name)
                                 if target_created:
                                     already_logged = any(
@@ -1404,31 +1406,40 @@ status: published
 
     def _create_character_poll(self, project_dir: Path, project_id: str, week_label: str, interact: InteractService) -> CharacterPoll | None:
         """从 Psycho_Matrix (L2) 读取角色，创建本周角色人气投票。"""
-        import json
-        psycho_path = project_dir / "l2_nusg" / "Psycho_Matrix.json"
-        if not psycho_path.exists():
-            return None
         try:
-            psycho = json.loads(psycho_path.read_text(encoding="utf-8"))
-            payload = psycho.get("payload", {})
+            payload = L2Store(project_dir).read_payload("Psycho_Matrix")
             candidates: list[CharacterCandidate] = []
 
-            protagonist = payload.get("protagonist", {})
-            if protagonist.get("name"):
-                candidates.append(CharacterCandidate(
-                    candidate_id=f"c_{project_id}_p",
-                    name=protagonist["name"],
-                    role=protagonist.get("role", "主角"),
-                    quote="",
-                    avatar_gradient=["#4a4540", "#2c2a26"],
-                ))
+            protagonist = payload.get("protagonist")
+            if isinstance(protagonist, dict):
+                name = protagonist.get("name")
+                if isinstance(name, str) and name.strip():
+                    role = protagonist.get("role", "主角")
+                    if not isinstance(role, str):
+                        role = "主角"
+                    candidates.append(CharacterCandidate(
+                        candidate_id=f"c_{project_id}_p",
+                        name=name,
+                        role=role,
+                        quote="",
+                        avatar_gradient=["#4a4540", "#2c2a26"],
+                    ))
 
-            for i, char in enumerate(payload.get("supporting", [])[:4]):
-                if char.get("name"):
+            supporting = payload.get("supporting")
+            if isinstance(supporting, list):
+                for i, char in enumerate(supporting[:4]):
+                    if not isinstance(char, dict):
+                        continue
+                    name = char.get("name")
+                    if not isinstance(name, str) or not name.strip():
+                        continue
+                    role = char.get("role", "")
+                    if not isinstance(role, str):
+                        role = ""
                     candidates.append(CharacterCandidate(
                         candidate_id=f"c_{project_id}_{i}",
-                        name=char["name"],
-                        role=char.get("role", ""),
+                        name=name,
+                        role=role,
                         quote="",
                         avatar_gradient=["#6b7b6b", "#4a554a"],
                     ))

@@ -17,7 +17,9 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 from filelock import FileLock, Timeout
 
 from ai_novel.models import ProjectManifest
+from ai_novel.db.connection import DBManager
 from ai_novel.db.queue_repo import QueueRepository
+from ai_novel.memory.l2_store import L2Store
 from ai_novel.orchestrator.scheduler_config import DEFAULT_TIMEZONE, SchedulerConfig
 from ai_novel.utils import load_project_manifest, safe_join, validate_path_segment
 
@@ -101,6 +103,26 @@ def _hours_to_hm(h: float) -> tuple[int, int]:
     total_minutes = round((h % 24) * 60)
     hour, minute = divmod(total_minutes, 60)
     return hour % 24, minute
+
+
+def _count_votes_in_batches(
+    conn: Any,
+    table: str,
+    id_column: str,
+    ids: list[Any],
+    batch_size: int = 500,
+) -> int:
+    total = 0
+    for start in range(0, len(ids), batch_size):
+        chunk = ids[start:start + batch_size]
+        placeholders = ",".join("?" for _ in chunk)
+        row = conn.execute(
+            f"SELECT COUNT(*) FROM {table} WHERE {id_column} IN ({placeholders})",
+            chunk,
+        ).fetchone()
+        if row is not None:
+            total += int(row[0])
+    return total
 
 
 def _format_span(start: float, end: float) -> str:
@@ -772,7 +794,7 @@ class TimeSlottedScheduler:
             max_ch = manifest.schedule.get("max_chapters_per_day", 1)
 
             novel_db = proj_dir / "novel.db"
-            has_novel_db = novel_db.exists()
+            has_novel_db = not novel_db.is_symlink() and novel_db.exists()
             if has_novel_db:
                 repo = QueueRepository(novel_db)
                 chapters_today = repo.get_chapters_today(pid, day=self.local_day())
@@ -791,35 +813,27 @@ class TimeSlottedScheduler:
             # interactions count (actual votes from platform.db)
             interactions = ""
             try:
-                import sqlite3
                 platform_db = self.workspace / "platform.db"
-                if platform_db.exists() and has_novel_db:
-                    pdb = sqlite3.connect(str(platform_db))
-                    try:
-                        novel_conn = sqlite3.connect(str(novel_db))
-                        try:
-                            choice_ids = [r[0] for r in novel_conn.execute(
-                                "SELECT choice_id FROM plot_choices WHERE project_id = ?", (pid,)
-                            ).fetchall()]
-                            poll_ids = [r[0] for r in novel_conn.execute(
-                                "SELECT poll_id FROM character_polls WHERE project_id = ?", (pid,)
-                            ).fetchall()]
-                            total = 0
-                            if choice_ids:
-                                placeholders = ",".join("?" * len(choice_ids))
-                                total += pdb.execute(
-                                    f"SELECT count(*) FROM plot_votes WHERE choice_id IN ({placeholders})", choice_ids
-                                ).fetchone()[0]
-                            if poll_ids:
-                                placeholders = ",".join("?" * len(poll_ids))
-                                total += pdb.execute(
-                                    f"SELECT count(*) FROM character_votes WHERE poll_id IN ({placeholders})", poll_ids
-                                ).fetchone()[0]
-                            interactions = f"{total}票" if total > 0 else "-"
-                        finally:
-                            novel_conn.close()
-                    finally:
-                        pdb.close()
+                if (
+                    platform_db.exists()
+                    and not platform_db.is_symlink()
+                    and has_novel_db
+                ):
+                    pdb = DBManager.get(platform_db)
+                    novel_conn = DBManager.get(novel_db)
+                    choice_ids = [r[0] for r in novel_conn.execute(
+                        "SELECT choice_id FROM plot_choices WHERE project_id = ?", (pid,)
+                    ).fetchall()]
+                    poll_ids = [r[0] for r in novel_conn.execute(
+                        "SELECT poll_id FROM character_polls WHERE project_id = ?", (pid,)
+                    ).fetchall()]
+                    total = _count_votes_in_batches(
+                        pdb, "plot_votes", "choice_id", choice_ids
+                    )
+                    total += _count_votes_in_batches(
+                        pdb, "character_votes", "poll_id", poll_ids
+                    )
+                    interactions = f"{total}票" if total > 0 else "-"
                 else:
                     interactions = "-"
             except Exception:
@@ -828,12 +842,8 @@ class TimeSlottedScheduler:
             # L2 memory size
             memory_str = ""
             try:
-                l2_dir = proj_dir / "l2_nusg"
-                if l2_dir.exists():
-                    total = sum(f.stat().st_size for f in l2_dir.rglob("*") if f.is_file())
-                    memory_str = f"{total // 1024}KB"
-                else:
-                    memory_str = "-"
+                size = L2Store.directory_size_bytes(proj_dir)
+                memory_str = f"{size // 1024}KB" if size is not None else "-"
             except Exception:
                 memory_str = "-"
 

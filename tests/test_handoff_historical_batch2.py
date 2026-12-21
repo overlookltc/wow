@@ -240,7 +240,14 @@ def test_maintain_and_poll_create_respect_scheduler_lock(tmp_path, monkeypatch, 
     l2_dir = project / "l2_nusg"
     l2_dir.mkdir()
     (l2_dir / "Psycho_Matrix.json").write_text(
-        json.dumps({"payload": {"protagonist": {"name": "Lin", "role": "主角"}, "supporting": []}}),
+        json.dumps({
+            "ams_version": "1.0",
+            "agent_id": "character-psychologist",
+            "module_name": "Psycho_Matrix",
+            "module_type": "L2_GLOBAL_STATE",
+            "updated_by": "init",
+            "payload": {"protagonist": {"name": "Lin", "role": "主角"}, "supporting": []},
+        }, ensure_ascii=False),
         encoding="utf-8",
     )
     interact = InteractService(project)

@@ -188,6 +188,170 @@ def _check_db_datetime_now(root: Path) -> list[Violation]:
     return violations
 
 
+def _iter_source_files(source_root: Path) -> list[Path]:
+    if not source_root.exists():
+        return []
+    excluded = {".venv", ".git", "__pycache__", ".pytest_cache", ".audit"}
+    return [
+        path
+        for path in sorted(source_root.rglob("*.py"))
+        if not any(part in excluded for part in path.parts)
+    ]
+
+
+def _sqlite3_connect_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:
+    module_names = {"sqlite3"}
+    connect_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "sqlite3":
+                    module_names.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom) and node.module == "sqlite3":
+            for alias in node.names:
+                if alias.name == "connect":
+                    connect_names.add(alias.asname or alias.name)
+    return module_names, connect_names
+
+
+def _check_direct_sqlite3_connect(repo: Path, source_root: Path) -> list[Violation]:
+    allowed = (source_root / "db" / "connection.py").resolve()
+    violations: list[Violation] = []
+    for path in _iter_source_files(source_root):
+        if path.resolve() == allowed:
+            continue
+        tree = _parse(path)
+        if tree is None:
+            continue
+        module_names, connect_names = _sqlite3_connect_aliases(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            is_direct = (
+                isinstance(func, ast.Attribute)
+                and func.attr == "connect"
+                and isinstance(func.value, ast.Name)
+                and func.value.id in module_names
+            ) or (isinstance(func, ast.Name) and func.id in connect_names)
+            if is_direct:
+                violations.append(
+                    Violation(
+                        rule="no-direct-sqlite3-connect",
+                        path=_rel(repo, path),
+                        line=node.lineno,
+                        message="sqlite3.connect() called outside src/ai_novel/db/connection.py",
+                        fix=(
+                            "use DBManager.get(db_path) from ai_novel.db.connection "
+                            "(WAL, busy_timeout, inode cache, symlink boundary); "
+                            "do not call sqlite3.connect directly"
+                        ),
+                    )
+                )
+    return violations
+
+
+def _project_manifest_aliases(tree: ast.AST) -> set[str]:
+    names = {"ProjectManifest"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.ImportFrom):
+            for alias in node.names:
+                if alias.name == "ProjectManifest":
+                    names.add(alias.asname or alias.name)
+    return names
+
+
+def _check_direct_manifest_validate_json(repo: Path, source_root: Path) -> list[Violation]:
+    allowed = (source_root / "utils.py").resolve()
+    violations: list[Violation] = []
+    for path in _iter_source_files(source_root):
+        if path.resolve() == allowed:
+            continue
+        tree = _parse(path)
+        if tree is None:
+            continue
+        manifest_names = _project_manifest_aliases(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            if not (isinstance(func, ast.Attribute) and func.attr == "model_validate_json"):
+                continue
+            owner = func.value
+            is_manifest_owner = (
+                isinstance(owner, ast.Name) and owner.id in manifest_names
+            ) or (isinstance(owner, ast.Attribute) and owner.attr == "ProjectManifest")
+            if is_manifest_owner:
+                violations.append(
+                    Violation(
+                        rule="no-direct-manifest-validate-json",
+                        path=_rel(repo, path),
+                        line=node.lineno,
+                        message=(
+                            "ProjectManifest.model_validate_json() called outside "
+                            "src/ai_novel/utils.py"
+                        ),
+                        fix=(
+                            "call load_project_manifest(project_dir) from ai_novel.utils "
+                            "(Option A identity + symlink checks); do not bypass it"
+                        ),
+                    )
+                )
+    return violations
+
+
+def _docstring_constant_ids(tree: ast.AST) -> set[int]:
+    docstring_ids: set[int] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, (ast.Module, ast.ClassDef, ast.FunctionDef, ast.AsyncFunctionDef)):
+            body = getattr(node, "body", None) or []
+            if (
+                body
+                and isinstance(body[0], ast.Expr)
+                and isinstance(body[0].value, ast.Constant)
+                and isinstance(body[0].value.value, str)
+            ):
+                docstring_ids.add(id(body[0].value))
+    return docstring_ids
+
+
+def _check_direct_l2_nusg_bypass(repo: Path, source_root: Path) -> list[Violation]:
+    allowed_dir = (source_root / "memory").resolve()
+    violations: list[Violation] = []
+    for path in _iter_source_files(source_root):
+        resolved = path.resolve()
+        if resolved == allowed_dir or allowed_dir in resolved.parents:
+            continue
+        tree = _parse(path)
+        if tree is None:
+            continue
+        docstring_ids = _docstring_constant_ids(tree)
+        for node in ast.walk(tree):
+            if (
+                isinstance(node, ast.Constant)
+                and isinstance(node.value, str)
+                and "l2_nusg" in node.value
+                and id(node) not in docstring_ids
+            ):
+                violations.append(
+                    Violation(
+                        rule="no-direct-l2-nusg-bypass",
+                        path=_rel(repo, path),
+                        line=node.lineno,
+                        message=(
+                            f"direct l2_nusg path literal {node.value!r} outside "
+                            "src/ai_novel/memory/"
+                        ),
+                        fix=(
+                            "use L2Store from ai_novel.memory.l2_store "
+                            "(read_payload/write or directory_size_bytes); "
+                            "do not build l2_nusg paths outside the memory package"
+                        ),
+                    )
+                )
+    return violations
+
+
 def check_invariants(root: Path | str | None = None) -> list[Violation]:
     """Return all invariant violations under ``root`` (defaults to this repo)."""
     repo = Path(root).resolve() if root is not None else REPO_ROOT
@@ -216,6 +380,9 @@ def check_invariants(root: Path | str | None = None) -> list[Violation]:
     violations.extend(_check_l2_store(repo))
     violations.extend(_check_commit_chapter(repo))
     violations.extend(_check_db_datetime_now(repo))
+    violations.extend(_check_direct_sqlite3_connect(repo, source_root))
+    violations.extend(_check_direct_manifest_validate_json(repo, source_root))
+    violations.extend(_check_direct_l2_nusg_bypass(repo, source_root))
     return sorted(violations, key=lambda v: (v.path, v.line, v.rule))
 
 

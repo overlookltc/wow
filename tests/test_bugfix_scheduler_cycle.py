@@ -80,6 +80,6 @@ def test_status_table_closes_sqlite_connections(tmp_path):
     live = still_open(opened)
     novel_open = [path for path, _conn in live if path.endswith("novel.db")]
     platform_open = [path for path, _conn in live if path.endswith("platform.db")]
-    # The queue keeps one pooled novel.db connection. The status query must not leave more.
+    # DBManager pools one connection per thread/path; status must not open extras.
     assert len(novel_open) <= 1
-    assert platform_open == []
+    assert len(platform_open) <= 1

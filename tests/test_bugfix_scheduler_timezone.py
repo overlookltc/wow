@@ -78,8 +78,13 @@ def test_monday_poll_uses_configured_timezone(tmp_path):
         encoding="utf-8",
     )
     (project / "l2_nusg" / "Psycho_Matrix.json").write_text(json.dumps({
+        "ams_version": "1.0",
+        "agent_id": "character-psychologist",
+        "module_name": "Psycho_Matrix",
+        "module_type": "L2_GLOBAL_STATE",
+        "updated_by": "init",
         "payload": {"protagonist": {"name": "叶凡", "role": "主角"}, "supporting": []},
-    }), encoding="utf-8")
+    }, ensure_ascii=False), encoding="utf-8")
     InteractService(project).create_character_poll(
         "novel_a",
         "old-week",

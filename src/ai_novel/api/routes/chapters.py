@@ -52,7 +52,7 @@ def _valid_chapter_paths(project_dir: Path, current_chapter: int) -> list[tuple[
     except OSError:
         logger.warning("failed to list chapters directory for %s", project_dir.name, exc_info=True)
         return []
-    chapters: list[tuple[int, Path]] = []
+    chapters_by_seq: dict[int, Path] = {}
     for path in entries:
         if path.suffix != ".md":
             continue
@@ -64,9 +64,19 @@ def _valid_chapter_paths(project_dir: Path, current_chapter: int) -> list[tuple[
                 continue
         except OSError:
             continue
-        chapters.append((seq, path))
-    chapters.sort(key=lambda item: (item[0], item[1].name))
-    return chapters
+        standard_name = f"CH_{seq:03d}.md"
+        current = chapters_by_seq.get(seq)
+        if current is None:
+            chapters_by_seq[seq] = path
+        elif path.name == standard_name and current.name != standard_name:
+            chapters_by_seq[seq] = path
+        elif (
+            current.name != standard_name
+            and path.name != standard_name
+            and path.name < current.name
+        ):
+            chapters_by_seq[seq] = path
+    return sorted(chapters_by_seq.items(), key=lambda item: item[0])
 
 
 def _read_chapter_text(md_path: Path) -> str:

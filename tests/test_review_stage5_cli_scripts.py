@@ -90,7 +90,15 @@ def _write_psycho(project_dir: Path, protagonist_name: str | None = "林舟") ->
     l2.mkdir(parents=True, exist_ok=True)
     payload = {"protagonist": {"name": protagonist_name, "role": "主角"} if protagonist_name else {}, "supporting": []}
     (l2 / "Psycho_Matrix.json").write_text(
-        json.dumps({"payload": payload}, ensure_ascii=False), encoding="utf-8"
+        json.dumps({
+            "ams_version": "1.0",
+            "agent_id": "character-psychologist",
+            "module_name": "Psycho_Matrix",
+            "module_type": "L2_GLOBAL_STATE",
+            "updated_by": "init",
+            "payload": payload,
+        }, ensure_ascii=False),
+        encoding="utf-8",
     )
 
 

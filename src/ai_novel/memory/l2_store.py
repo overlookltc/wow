@@ -1,4 +1,5 @@
 import json
+import os
 from pathlib import Path
 from typing import Any
 
@@ -87,6 +88,30 @@ class L2Store:
     def read_payload(self, module_name: str) -> dict[str, Any]:
         doc = self.read(module_name)
         return doc.payload if doc else {}
+
+    @staticmethod
+    def directory_size_bytes(project_root: Path | str) -> int | None:
+        """Return total size of regular files under l2_nusg, skipping symlinks.
+
+        Returns None when the directory is missing, is a symlink, or is not a
+        directory, so callers can render an explicit read-only placeholder.
+        """
+        l2_dir = Path(project_root) / "l2_nusg"
+        if l2_dir.is_symlink() or not l2_dir.is_dir():
+            return None
+        total = 0
+        for root, dirs, files in os.walk(l2_dir, followlinks=False):
+            root_path = Path(root)
+            dirs[:] = [d for d in dirs if not (root_path / d).is_symlink()]
+            for name in files:
+                path = root_path / name
+                try:
+                    if path.is_symlink() or not path.is_file():
+                        continue
+                    total += path.stat().st_size
+                except OSError:
+                    continue
+        return total
 
     def list_modules(self) -> list[str]:
         return [p.stem for p in self.l2_dir.glob("*.json")]

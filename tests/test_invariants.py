@@ -118,6 +118,104 @@ def test_db_forbids_naive_datetime_now_but_allows_timezone_aware(tmp_path):
     assert _rules_for(clean) == []
 
 
+def test_direct_sqlite3_connect_rejected_outside_connection_module(tmp_path):
+    _write(
+        tmp_path,
+        "src/ai_novel/orchestrator/scheduler.py",
+        "import sqlite3\n"
+        "def status(platform_db):\n"
+        "    return sqlite3.connect(str(platform_db))\n",
+    )
+    violations = _rules_for(tmp_path)
+    matched = [v for v in violations if v.rule == "no-direct-sqlite3-connect"]
+    assert len(matched) == 1
+    assert "scheduler.py" in matched[0].path
+    assert "DBManager.get" in matched[0].fix
+    assert "DBManager.get" in str(matched[0])
+
+    clean = tmp_path / "clean"
+    _write(
+        clean,
+        "src/ai_novel/db/connection.py",
+        "import sqlite3\ndef open_db(path):\n    return sqlite3.connect(path)\n",
+    )
+    _write(
+        clean,
+        "src/ai_novel/orchestrator/scheduler.py",
+        "from ai_novel.db.connection import DBManager\n"
+        "def status(platform_db):\n"
+        "    return DBManager.get(platform_db)\n",
+    )
+    assert _rules_for(clean) == []
+
+
+def test_direct_manifest_validate_json_rejected_outside_utils(tmp_path):
+    _write(
+        tmp_path,
+        "src/ai_novel/api/routes/novels.py",
+        "from ai_novel.models import ProjectManifest\n"
+        "def profile(manifest_path):\n"
+        "    return ProjectManifest.model_validate_json(manifest_path.read_text(encoding='utf-8'))\n",
+    )
+    violations = _rules_for(tmp_path)
+    matched = [v for v in violations if v.rule == "no-direct-manifest-validate-json"]
+    assert len(matched) == 1
+    assert "novels.py" in matched[0].path
+    assert "load_project_manifest" in matched[0].fix
+    assert "load_project_manifest" in str(matched[0])
+
+    clean = tmp_path / "clean"
+    _write(
+        clean,
+        "src/ai_novel/utils.py",
+        "from ai_novel.models import ProjectManifest\n"
+        "def load_project_manifest(text):\n"
+        "    return ProjectManifest.model_validate_json(text)\n",
+    )
+    _write(
+        clean,
+        "src/ai_novel/api/routes/novels.py",
+        "from ai_novel.utils import load_project_manifest\n"
+        "def profile(project_dir):\n"
+        "    return load_project_manifest(project_dir)\n",
+    )
+    assert _rules_for(clean) == []
+
+
+def test_direct_l2_nusg_literal_rejected_outside_memory_package(tmp_path):
+    _write(
+        tmp_path,
+        "src/ai_novel/orchestrator/app.py",
+        "from pathlib import Path\n"
+        "def poll(project_dir):\n"
+        "    return (Path(project_dir) / 'l2_nusg' / 'Psycho_Matrix.json').read_text()\n",
+    )
+    violations = _rules_for(tmp_path)
+    matched = [v for v in violations if v.rule == "no-direct-l2-nusg-bypass"]
+    assert len(matched) == 1
+    assert "app.py" in matched[0].path
+    assert "L2Store" in matched[0].fix
+    assert "L2Store" in str(matched[0])
+
+    clean = tmp_path / "clean"
+    _write(
+        clean,
+        "src/ai_novel/memory/l2_store.py",
+        "from pathlib import Path\n"
+        "def l2_dir(root):\n"
+        "    return Path(root) / 'l2_nusg'\n",
+    )
+    _write(
+        clean,
+        "src/ai_novel/orchestrator/app.py",
+        '"""Docs may mention l2_nusg without bypassing L2Store."""\n'
+        "from ai_novel.memory.l2_store import L2Store\n"
+        "def poll(project_dir):\n"
+        "    return L2Store(project_dir).read_payload('Psycho_Matrix')\n",
+    )
+    assert _rules_for(clean) == []
+
+
 def test_script_cli_reports_violation_and_exits_nonzero(tmp_path):
     _write(
         tmp_path,

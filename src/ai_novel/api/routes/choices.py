@@ -31,7 +31,7 @@ def get_current_choice(project_id: str):
         deadline = c.deadline
         if deadline.tzinfo is None:
             deadline = deadline.replace(tzinfo=timezone.utc)
-        if deadline >= now:
+        if deadline > now:
             active.append(c)
     if not active:
         return {"code": 0, "data": None, "message": "success"}

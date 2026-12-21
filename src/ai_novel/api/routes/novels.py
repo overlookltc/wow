@@ -2,8 +2,7 @@ import logging
 from fastapi import APIRouter, HTTPException
 
 from ai_novel.api.dependencies import get_workspace_root, resolve_project
-from ai_novel.models import ProjectManifest
-from ai_novel.utils import load_project_manifest
+from ai_novel.utils import InvalidManifestError, load_project_manifest
 
 logger = logging.getLogger(__name__)
 
@@ -52,12 +51,9 @@ def list_novels():
 @router.get("/api/novels/{project_id}/profile")
 def get_novel_profile(project_id: str):
     project_dir, _canonical_id = resolve_project(project_id)
-    manifest_path = project_dir / "manifest.json"
-    if not manifest_path.exists():
-        raise HTTPException(status_code=404, detail="Novel not found")
     try:
-        manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
-    except Exception:
+        manifest = load_project_manifest(project_dir)
+    except InvalidManifestError:
         logger.warning("invalid manifest for project %s", project_id, exc_info=True)
         raise HTTPException(status_code=500, detail="Invalid project manifest")
     return {
