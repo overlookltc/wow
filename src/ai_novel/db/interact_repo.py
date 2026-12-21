@@ -10,6 +10,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from ai_novel.db.pg_pool import PGPool
+from ai_novel.db.project_repo import PROJECT_DELETE_LOCK_PREFIX
 from ai_novel.db.user_repo import _require_user
 from ai_novel.utils import validate_path_segment
 
@@ -50,6 +51,25 @@ def _write_conn(conn: psycopg.Connection[Any] | None) -> Iterator[psycopg.Connec
         return
     with PGPool.transaction() as pooled:
         yield pooled
+
+
+def _share_project_delete_lock(
+    conn: psycopg.Connection[Any], table: str, id_column: str, row_id: str
+) -> None:
+    """Hold off a project delete before locking one of its choice/poll rows.
+
+    A delete locks ``projects`` and cascades to these rows; a vote locks the row and
+    then needs ``projects`` for its foreign key, so the two would deadlock. A row lock
+    on ``projects`` would fix the order but lets a stream of votes starve the delete,
+    whereas advisory locks queue fairly. See ``ProjectRepository.delete``.
+    """
+    conn.execute(
+        f"""
+        SELECT pg_advisory_xact_lock_shared(hashtextextended(%s || project_id, 0))
+        FROM {table} WHERE {id_column} = %s
+        """,
+        (PROJECT_DELETE_LOCK_PREFIX, row_id),
+    )
 
 
 def _row_to_plot_choice(row: dict[str, Any]):
@@ -160,6 +180,8 @@ class InteractRepository:
         lock_sql = " FOR UPDATE" if for_update else ""
         ctx = _write_conn(conn) if for_update else _read_conn(conn)
         with ctx as c:
+            if for_update:
+                _share_project_delete_lock(c, "plot_choices", "choice_id", choice_id)
             row = c.execute(
                 f"SELECT * FROM plot_choices WHERE choice_id = %s{lock_sql}",
                 (choice_id,),
@@ -263,6 +285,8 @@ class InteractRepository:
         lock_sql = " FOR UPDATE" if for_update else ""
         ctx = _write_conn(conn) if for_update else _read_conn(conn)
         with ctx as c:
+            if for_update:
+                _share_project_delete_lock(c, "character_polls", "poll_id", poll_id)
             row = c.execute(
                 f"SELECT * FROM character_polls WHERE poll_id = %s{lock_sql}",
                 (poll_id,),
@@ -398,6 +422,7 @@ class InteractRepository:
         safe_project_id = validate_path_segment(project_id, field_name="project_id")
         with _write_conn(conn) as c:
             _require_user(c, user_id)
+            _share_project_delete_lock(c, "plot_choices", "choice_id", choice_id)
             locked = c.execute(
                 "SELECT choice_id FROM plot_choices WHERE choice_id = %s FOR UPDATE",
                 (choice_id,),
@@ -431,6 +456,7 @@ class InteractRepository:
         safe_project_id = validate_path_segment(project_id, field_name="project_id")
         with _write_conn(conn) as c:
             _require_user(c, user_id)
+            _share_project_delete_lock(c, "character_polls", "poll_id", poll_id)
             locked = c.execute(
                 "SELECT poll_id FROM character_polls WHERE poll_id = %s FOR UPDATE",
                 (poll_id,),

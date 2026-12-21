@@ -29,7 +29,7 @@ def _serialize_chapter_detail(chapter: ChapterRecord) -> dict:
 def list_chapters(
     project_id: str,
     limit: int | None = Query(default=None, ge=1, le=500),
-    offset: int = Query(default=0, ge=0),
+    offset: int = Query(default=0, ge=0, le=1_000_000),
 ):
     project = require_pg_project(project_id)
     chapters = ChapterRepository().list_chapters(

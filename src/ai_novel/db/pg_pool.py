@@ -10,6 +10,7 @@ import logging
 import os
 import re
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 from typing import Any, Iterator
@@ -214,13 +215,37 @@ class PGPool:
                 return cls.configure()
             return cls._pool
 
+    @staticmethod
+    def _checkout(pool: ConnectionPool) -> psycopg.Connection[Any]:
+        """Take a live connection, discarding any the server dropped (restart, failover).
+
+        ``ConnectionPool(check=...)`` is not used because it backs off 1s, 2s, 4s, ...
+        after each dead connection, so a handful of them exhausts the pool timeout.
+        """
+        deadline = time.monotonic() + pool.timeout
+        while True:
+            conn = pool.getconn(timeout=max(deadline - time.monotonic(), 0.0))
+            try:
+                ConnectionPool.check_connection(conn)
+            except psycopg.Error:
+                pool.putconn(conn)  # broken: the pool drops it and opens a replacement
+            except BaseException:
+                pool.putconn(conn)
+                raise
+            else:
+                return conn
+
     @classmethod
     @contextmanager
     def connection(cls) -> Iterator[psycopg.Connection[Any]]:
         """Yield a pooled connection configured with ``dict_row`` and pgvector."""
         pool = cls._get_pool()
-        with pool.connection() as conn:
-            yield conn
+        conn = cls._checkout(pool)
+        try:
+            with conn:  # commit or roll back, as ``ConnectionPool.connection()`` does
+                yield conn
+        finally:
+            pool.putconn(conn)
 
     @classmethod
     @contextmanager
@@ -245,7 +270,7 @@ class PGPool:
         if not isinstance(lock_key, str) or not lock_key.strip():
             raise ValueError(f"lock_key must be a non-empty string, got {lock_key!r}.")
         pool = cls._get_pool()
-        conn = pool.getconn()
+        conn = cls._checkout(pool)
         orig_autocommit = conn.autocommit
         acquired = False
         poisoned = False

@@ -67,7 +67,8 @@ def get_user(user_id: str):
 class ProgressRequest(BaseModel):
     project_id: str
     chapter_seq: int = Field(ge=0, le=1_000_000)
-    chapter_title: str = ""
+    # PostgreSQL text cannot store NUL.
+    chapter_title: str = Field(default="", pattern=r"^[^\x00]*$")
     percent: int = Field(default=0, ge=0, le=100)
 
 

@@ -184,6 +184,7 @@ CORS 默认只允许 `http` 或 `https` 的 `localhost` 与 `127.0.0.1`（可带
 ```
 
 - `chapter_seq` 范围为 `0` 到 `1_000_000`，`percent` 范围为 `0` 到 `100`，越界返回 `422`。
+- `chapter_title` 含 NUL 字符（`\u0000`）时返回 `422`。
 - 若项目存在于 `projects` 表且 `chapter_seq > progress.current_chapter`，返回 `400`（`exceeds published chapters`）。
 - 成功时 `data` 为 `null`。
 

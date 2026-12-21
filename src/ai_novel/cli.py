@@ -619,7 +619,11 @@ def _main():
                     print("  已取消。")
                     return
 
-            deleted = proj_repo.delete(project.project_id)
+            with PGPool.advisory_lock(f"project:{project.project_id}") as acquired:
+                if not acquired:
+                    print("Another cycle is running (locked).")
+                    sys.exit(1)
+                deleted = proj_repo.delete(project.project_id)
             if not deleted:
                 print(f"Error: Project '{project.project_id}' not found.", file=sys.stderr)
                 sys.exit(1)
@@ -824,7 +828,9 @@ def _main():
                     week_label = wall_clock(
                         datetime.now(timezone.utc), orch._scheduler.config.timezone
                     ).strftime("%Y-W%W")
-                    poll = orch._create_character_poll(project.project_id, week_label, interact)
+                    poll = orch._create_character_poll(
+                        project.project_id, week_label, interact, replace_existing=True
+                    )
                     if poll is None:
                         print(
                             f"Error: failed to create character poll for '{project.project_id}' "

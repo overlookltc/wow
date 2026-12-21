@@ -80,6 +80,10 @@ class InteractService:
         choice_id: str,
         conn: psycopg.Connection[Any] | None = None,
     ) -> PlotChoice | None:
+        try:
+            validate_path_segment(choice_id, field_name="choice_id")
+        except ValueError:
+            return None
         return self.store.get_plot_choice(choice_id, conn=conn)
 
     def list_plot_choices(
@@ -173,7 +177,14 @@ class InteractService:
         question: str,
         candidates: list[CharacterCandidate],
         conn: psycopg.Connection[Any] | None = None,
-    ) -> CharacterPoll:
+        *,
+        once_per_week: bool = False,
+    ) -> CharacterPoll | None:
+        """Close the project's active poll and open a new one.
+
+        With ``once_per_week`` (scheduled maintenance) nothing changes and ``None``
+        is returned if the project already has a poll for ``week_label``.
+        """
         validate_path_segment(project_id, field_name="project_id")
         poll = CharacterPoll(
             poll_id=f"cp_{uuid.uuid4().hex[:8]}",
@@ -194,6 +205,12 @@ class InteractService:
             ).fetchone()
             if proj is None:
                 raise ValueError(f"Project not found: {project_id}")
+            # Check under the row lock: another worker may have just created it.
+            if once_per_week and any(
+                p.week_label == week_label
+                for p in self.store.list_character_polls(project_id, conn=c)
+            ):
+                return None
             self.store.close_active_character_polls(
                 project_id, datetime.now(timezone.utc), conn=c
             )
@@ -205,6 +222,10 @@ class InteractService:
         poll_id: str,
         conn: psycopg.Connection[Any] | None = None,
     ) -> CharacterPoll | None:
+        try:
+            validate_path_segment(poll_id, field_name="poll_id")
+        except ValueError:
+            return None
         return self.store.get_character_poll(poll_id, conn=conn)
 
     def list_character_polls(

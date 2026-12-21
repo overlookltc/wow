@@ -106,7 +106,14 @@ CLI 和 HTTP 服务均无本地业务文件状态，统一连接 `DATABASE_URL` 
 调度器通过两级 PG 并发原语取代旧版文件锁：
 
 1. `QueueRepository.claim_next_due()` 使用 `FOR UPDATE OF q SKIP LOCKED` 原子抢占单个到期的 `serializing` 项目。
-2. 生成章节、修改项目配置与人工续写均持有会话级 `PGPool.advisory_lock("project:<project_id>")`；全局维护持有 `PGPool.advisory_lock("maintenance:all")`。进程异常退出断开连接时，PostgreSQL 自动释放锁。
+2. 生成章节、修改项目配置、人工续写与删除项目均持有会话级 `PGPool.advisory_lock("project:<project_id>")`；`maintain --all` 持有 `PGPool.advisory_lock("maintenance:all")`。进程异常退出断开连接时，PostgreSQL 自动释放锁。
+
+会话级锁可能在 LLM 生成期间随连接断开而丢失，因此失败回滚（恢复检查点）与熔断挂起前必须在同一事务内锁定项目行，并确认该章仍未发布。
+
+另有两把事务级 advisory lock：
+
+- `schedule:windows`：`confirm` / `config` 检查时间窗冲突到写入期间持有，避免两个项目同时占用重叠窗口。
+- `project-delete:<project_id>`：投票持共享锁，删除项目持独占锁，避免两者死锁，也避免持续投票使删除一直等待。
 
 `NovelOrchestrator.config_project()` 仅更新 `schedule` 与 `title` 字段，避免覆盖并发提交的 `progress` 与 `quality_gate`。
 

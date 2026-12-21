@@ -236,6 +236,37 @@ class NovelOrchestrator:
         self._scheduler = TimeSlottedScheduler()
         self.last_proposal: str | None = None
 
+    @staticmethod
+    def _lock_schedule_windows(conn: psycopg.Connection[Any]) -> None:
+        """Serialize window checks: they span all projects, the project lock only one.
+
+        Held until the transaction ends, so the next check sees the committed window.
+        """
+        conn.execute("SELECT pg_advisory_xact_lock(hashtextextended('schedule:windows', 0))")
+
+    def _lock_unpublished_chapter(
+        self, conn: psycopg.Connection[Any], project_id: str, chapter_seq: int
+    ) -> ProjectManifest:
+        """Lock the project row and require ``chapter_seq`` to still be the next chapter.
+
+        The advisory lock lives on its own connection and can be lost while the LLM
+        is writing. Another worker may then publish this chapter, and restoring the
+        checkpoint or suspending the project would damage that published state.
+        """
+        conn.execute(
+            "SELECT 1 FROM projects WHERE project_id = %s FOR NO KEY UPDATE", (project_id,)
+        )
+        manifest = self._projects.get(project_id, conn=conn)
+        if manifest is None:
+            raise ValueError(f"Project '{project_id}' not found.")
+        expected = int(manifest.progress.get("current_chapter", 0) or 0) + 1
+        if chapter_seq != expected:
+            raise ValueError(
+                f"chapter_seq {chapter_seq} is not the next chapter ({expected}); "
+                "another worker published it during generation"
+            )
+        return manifest
+
     def init_project_with_proposal(self, direction: str | EnhancedDirection) -> tuple[str, str]:
         """Run 4 LLM steps in memory, then atomically persist project + 13 L2 + L1 rows."""
         direction_str, project_id = _derive_project_id(direction)
@@ -289,6 +320,7 @@ class NovelOrchestrator:
                     return {"status": "error", "message": f"Project {safe_id} not found"}
 
                 if preferred_time_window and not force:
+                    self._lock_schedule_windows(conn)
                     try:
                         conflicts = self._scheduler.detect_conflicts(
                             safe_id, preferred_time_window, conn=conn
@@ -372,6 +404,7 @@ class NovelOrchestrator:
                         return {"status": "error", "message": str(exc)}
 
                 if new_window and not force:
+                    self._lock_schedule_windows(conn)
                     try:
                         conflicts = self._scheduler.detect_conflicts(
                             safe_id, new_window, conn=conn
@@ -511,9 +544,10 @@ class NovelOrchestrator:
             thresholds = l2_store.read_payload("QA_Thresholds")
             outcome = evaluate_attempt(result, thresholds=thresholds or None)
             if outcome["passed"]:
-                current = self._projects.get(safe_id)
-                if current is not None and current.status == "suspended":
-                    self._projects.update_status(safe_id, "serializing")
+                with PGPool.transaction() as conn:
+                    current = self._lock_unpublished_chapter(conn, safe_id, chapter_seq)
+                    if current.status == "suspended":
+                        self._projects.update_status(safe_id, "serializing", conn=conn)
                 return result
             failures.append(
                 {"attempt": attempt + 1, **{k: v for k, v in outcome.items() if k != "passed"}}
@@ -523,12 +557,14 @@ class NovelOrchestrator:
                 chapter_seq, attempt + 1, MAX_CHAPTER_ATTEMPTS,
                 outcome["kind"], outcome["reviewer"], outcome["reasons"],
             )
-            cp.restore(chapter_seq)
+            with PGPool.transaction() as conn:
+                self._lock_unpublished_chapter(conn, safe_id, chapter_seq)
+                cp.restore(chapter_seq, conn=conn)
 
         # Circuit breaker: every attempt failed — suspend and record why.
         kinds = {f["kind"] for f in failures}
-        current = self._projects.get(safe_id)
-        if current is not None:
+        with PGPool.transaction() as conn:
+            current = self._lock_unpublished_chapter(conn, safe_id, chapter_seq)
             quality_gate = dict(current.quality_gate)
             quality_gate["circuit_breaker_triggered_at_chapter"] = chapter_seq
             quality_gate["last_reject_count"] = len(failures)
@@ -537,7 +573,7 @@ class NovelOrchestrator:
             suspended = current.model_copy(
                 update={"status": "suspended", "quality_gate": quality_gate}
             )
-            self._projects.upsert(suspended)
+            self._projects.upsert(suspended, conn=conn)
         return result
 
     def build_queue_update(
@@ -1487,8 +1523,13 @@ class NovelOrchestrator:
         project_id: str,
         week_label: str,
         interact: InteractService,
+        *,
+        replace_existing: bool = False,
     ) -> CharacterPoll | None:
-        """Read ``Psycho_Matrix`` from PG ``L2Store`` and create this week's character poll."""
+        """Read ``Psycho_Matrix`` from PG ``L2Store`` and create this week's character poll.
+
+        Keeps a poll that already exists for ``week_label`` unless ``replace_existing``.
+        """
         try:
             safe_id = validate_path_segment(project_id, field_name="project_id")
             payload = L2Store(safe_id).read_payload("Psycho_Matrix")
@@ -1538,6 +1579,7 @@ class NovelOrchestrator:
                     week_label=week_label,
                     question="本周你最关心的角色是？",
                     candidates=candidates,
+                    once_per_week=not replace_existing,
                 )
             return None
         except Exception:

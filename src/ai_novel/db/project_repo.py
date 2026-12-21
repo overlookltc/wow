@@ -16,6 +16,9 @@ from ai_novel.utils import validate_path_segment
 _VALID_STATUSES = frozenset({"init", "serializing", "suspended", "completed"})
 _UNSET: Any = object()
 
+# Transaction-level advisory lock key prefix: votes share it, a project delete owns it.
+PROJECT_DELETE_LOCK_PREFIX = "project-delete:"
+
 _SELECT_COLUMNS = """
     project_id, status, title, genre, synopsis, tags, season, update_schedule,
     schedule, progress, quality_gate, created_at, confirmed_at
@@ -346,6 +349,11 @@ class ProjectRepository:
     ) -> bool:
         safe_id = validate_path_segment(project_id, field_name="project_id")
         with _write_conn(conn) as c:
+            # Wait for votes in progress and hold back new ones (see InteractRepository).
+            c.execute(
+                "SELECT pg_advisory_xact_lock(hashtextextended(%s, 0))",
+                (PROJECT_DELETE_LOCK_PREFIX + safe_id,),
+            )
             row = c.execute(
                 "DELETE FROM projects WHERE project_id = %s RETURNING project_id",
                 (safe_id,),

@@ -6,7 +6,7 @@ from ai_novel.agents.prompts import get_prompt
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.models import BeatSheet, ChapterState
-from ai_novel.utils import extract_json
+from ai_novel.utils import extract_json, strip_unstorable_chars
 
 logger = logging.getLogger(__name__)
 
@@ -302,7 +302,7 @@ def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
             },
             system_instruction=get_prompt("editor"),
         )
-        prose = llm(ctx)
+        prose = strip_unstorable_chars(llm(ctx))
         result: dict[str, Any] = {"n7_prose": prose, "chapter_summary": None}
 
         marker = "[SUMMARY_JSON]"

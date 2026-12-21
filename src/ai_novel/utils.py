@@ -1,9 +1,18 @@
 import json
+import math
 import re
 from pathlib import Path
 from typing import Any
 
 MAX_PATH_SEGMENT_BYTES = 128
+
+# PostgreSQL text/jsonb rejects NUL, and a lone surrogate cannot be encoded as UTF-8.
+_UNSTORABLE_CHARS = re.compile("[\x00\ud800-\udfff]")
+
+
+def strip_unstorable_chars(text: str) -> str:
+    """Drop characters from LLM text that PostgreSQL cannot store."""
+    return _UNSTORABLE_CHARS.sub("", text)
 
 
 def validate_path_segment(value: str, *, field_name: str) -> str:
@@ -73,9 +82,27 @@ def _reject_json_constant(constant: str) -> None:
     raise ValueError(f"invalid JSON constant: {constant}")
 
 
+def _parse_finite_float(literal: str) -> float:
+    value = float(literal)
+    if not math.isfinite(value):  # e.g. 1e999
+        raise ValueError(f"non-finite JSON number: {literal}")
+    return value
+
+
+def _strip_unstorable_json(value: Any) -> Any:
+    """Clean parsed strings too: a ``\\u0000`` escape only becomes NUL after decoding."""
+    if isinstance(value, str):
+        return strip_unstorable_chars(value)
+    if isinstance(value, list):
+        return [_strip_unstorable_json(item) for item in value]
+    if isinstance(value, dict):
+        return {strip_unstorable_chars(k): _strip_unstorable_json(v) for k, v in value.items()}
+    return value
+
+
 def extract_json(raw: str) -> dict | list | None:
     """Resiliently extract a JSON object/array from LLM output."""
-    text = raw if isinstance(raw, str) else ""
+    text = strip_unstorable_chars(raw) if isinstance(raw, str) else ""
     if not text:
         return None
 
@@ -86,7 +113,9 @@ def extract_json(raw: str) -> dict | list | None:
             candidates.append(block)
     candidates.append(text)
 
-    decoder = json.JSONDecoder(parse_constant=_reject_json_constant)
+    decoder = json.JSONDecoder(
+        parse_constant=_reject_json_constant, parse_float=_parse_finite_float
+    )
     best: dict | list | None = None
     best_priority = -1
     for candidate in candidates:
@@ -114,6 +143,6 @@ def extract_json(raw: str) -> dict | list | None:
                     best = data
                     best_priority = priority
                     if priority == 2:
-                        return best
+                        return _strip_unstorable_json(best)
             pos = end if end > start else start + 1
-    return best
+    return _strip_unstorable_json(best)
