@@ -494,3 +494,149 @@ def test_daily_maintenance_isolates_per_project_errors(pg_pool, monkeypatch):
     good_polls = InteractService().list_character_polls(good_pid)
     assert len(good_polls) == 1
     assert any(c.name == "林渊" for c in good_polls[0].candidates)
+
+
+# ── Stage P5-2b review regressions ────────────────────────────────────
+
+def test_scheduler_allows_multiple_chapters_same_day_up_to_daily_cap(pg_pool, monkeypatch):
+    pid = _seed_serializing_project(pg_pool, "multi_cap_book")
+    # _seed_serializing_project configures max_chapters_per_day=3; tighten to 2 with frequency_hours=24.
+    ProjectRepository().update_schedule(
+        pid,
+        {
+            "frequency_hours": 24,
+            "preferred_time_window": None,
+            "max_chapters_per_day": 2,
+        },
+    )
+    monkeypatch.setattr(
+        NovelOrchestrator,
+        "run_chapter_for_project",
+        lambda self, project_id, chapter_seq: _make_sample_result(chapter_seq),
+    )
+
+    first = NovelOrchestrator(None).run_single_cycle()
+    second = NovelOrchestrator(None).run_single_cycle()
+    third = NovelOrchestrator(None).run_single_cycle()
+
+    assert first["status"] == "generated" and first["chapter_seq"] == 1
+    assert second["status"] == "generated" and second["chapter_seq"] == 2
+    assert third["status"] == "idle"
+    assert len(ChapterRepository().list_chapters(pid, published_only=False)) == 2
+
+
+def test_scheduler_double_worker_claims_distinct_projects_in_parallel(pg_pool, monkeypatch):
+    pid_a = _seed_serializing_project(pg_pool, "parallel_book_a")
+    pid_b = _seed_serializing_project(pg_pool, "parallel_book_b")
+    barrier = threading.Barrier(2, timeout=5)
+
+    def _parallel_run_chapter(self, project_id, chapter_seq):
+        # Proves both workers are running concurrently on distinct rows without false idle.
+        barrier.wait()
+        return _make_sample_result(chapter_seq)
+
+    monkeypatch.setattr(NovelOrchestrator, "run_chapter_for_project", _parallel_run_chapter)
+
+    def _worker(_):
+        return NovelOrchestrator(None).run_single_cycle()
+
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        outcomes = list(pool.map(_worker, range(2)))
+
+    assert all(o["status"] == "generated" for o in outcomes), outcomes
+    assert {o["project_id"] for o in outcomes} == {pid_a, pid_b}
+    assert len(ChapterRepository().list_chapters(pid_a, published_only=False)) == 1
+    assert len(ChapterRepository().list_chapters(pid_b, published_only=False)) == 1
+
+
+def test_cli_confirm_runs_immediately_and_cli_continue_rolls_back_atomically(
+    pg_pool, monkeypatch, capsys
+):
+    import sys
+
+    from ai_novel import cli
+
+    pid = "cli_tx_book"
+    runner = InitPhaseRunner(pid, _ScriptedLLM(_valid_init_responses()))
+    runner.run("CLI 事务测试")
+    runner.persist(
+        ProjectManifest(
+            project_id=pid,
+            status="init",
+            title="CLI事务书",
+            genre="悬疑",
+            created_at=datetime.now(timezone.utc),
+        )
+    )
+    SchedulerConfig().save(
+        {
+            "timezone": "UTC",
+            "cooldown_minutes": 0.0,
+            "lock_timeout_minutes": 5.0,
+            "default_window_hours": 4.0,
+        }
+    )
+
+    monkeypatch.setattr(sys, "argv", ["ai-novel", "confirm", pid, "--max-chapters", "2"])
+    cli.main()
+    assert "confirmed" in capsys.readouterr().out
+
+    # Confirmed project must be immediately eligible without waiting 24h.
+    monkeypatch.setattr(
+        NovelOrchestrator,
+        "run_chapter_for_project",
+        lambda self, project_id, chapter_seq: _make_sample_result(chapter_seq),
+    )
+    first = NovelOrchestrator(None).run_single_cycle()
+    assert first["status"] == "generated" and first["chapter_seq"] == 1
+    assert len(ChapterRepository().list_chapters(pid, published_only=False)) == 1
+
+    # Simulate queue accounting failure during CLI continue: chapter 2 must roll back completely.
+    before_l2 = {k: v.payload for k, v in L2Store(pid).read_all().items()}
+    before_q = QueueRepository().get(pid)
+    before_l3 = L3Builder(pid).count()
+
+    def _boom_record_run(self, project_id, chapter_seq, next_scheduled_at, day=None, conn=None):
+        raise RuntimeError("injected CLI queue failure")
+
+    monkeypatch.setattr(QueueRepository, "record_run", _boom_record_run)
+    monkeypatch.setattr(sys, "argv", ["ai-novel", "continue", pid])
+    with pytest.raises(RuntimeError, match="injected CLI queue failure"):
+        cli.main()
+
+    assert len(ChapterRepository().list_chapters(pid, published_only=False)) == 1
+    proj = ProjectRepository().get(pid)
+    assert proj is not None and proj.progress["current_chapter"] == 1
+    assert len(L1Buffer(pid).get_chapter_summaries()) == 1
+    assert L3Builder(pid).count() == before_l3
+    assert {k: v.payload for k, v in L2Store(pid).read_all().items()} == before_l2
+    after_q = QueueRepository().get(pid)
+    assert after_q is not None
+    assert after_q["last_chapter_seq"] == before_q["last_chapter_seq"]
+    assert after_q["chapters_today"] == before_q["chapters_today"]
+
+
+def test_cli_status_resets_yesterday_daily_count(pg_pool, monkeypatch, capsys):
+    import sys
+
+    from ai_novel import cli
+    from ai_novel.orchestrator.scheduler import wall_clock
+
+    pid = _seed_serializing_project(pg_pool, "yesterday_book")
+    cfg = SchedulerConfig.load()
+    yesterday = wall_clock(datetime.now(timezone.utc), cfg.timezone).date() - timedelta(days=1)
+    with pg_pool.transaction() as conn:
+        conn.execute(
+            """
+            UPDATE publishing_queue
+            SET chapters_today = 2, today_date = %s
+            WHERE project_id = %s
+            """,
+            (yesterday, pid),
+        )
+
+    monkeypatch.setattr(sys, "argv", ["ai-novel", "status"])
+    cli.main()
+    out = capsys.readouterr().out
+    assert pid in out
+    assert "today=0/3" in out

@@ -177,52 +177,6 @@ def _interactive_select_pg_novel(
     return projects[int(choice) - 1].project_id
 
 
-def _check_pg_window_conflicts(
-    target_project_id: str,
-    window_spec: str,
-    projects: list[ProjectManifest],
-    default_window_hours: float,
-) -> dict | None:
-    from ai_novel.orchestrator.scheduler import (
-        compute_overlap,
-        find_free_slots,
-        format_window_hours,
-        parse_window,
-    )
-
-    candidate = parse_window(window_spec)
-    conflicts: list[dict] = []
-    occupied: list[tuple[float, float]] = []
-    for proj in projects:
-        if proj.project_id == target_project_id:
-            continue
-        if proj.status not in ("serializing", "suspended"):
-            continue
-        existing_spec = proj.schedule.get("preferred_time_window")
-        if not existing_spec:
-            continue
-        try:
-            existing = parse_window(existing_spec)
-        except ValueError:
-            continue
-        occupied.append(existing)
-        overlap = compute_overlap(candidate, existing)
-        if overlap:
-            conflicts.append(
-                {
-                    "project_id": proj.project_id,
-                    "title": proj.title,
-                    "existing_window": existing_spec,
-                    "overlap": overlap,
-                }
-            )
-    if not conflicts:
-        return None
-    free_slots = find_free_slots(occupied, window_hours=default_window_hours)
-    suggestions = [format_window_hours(s) + "-" + format_window_hours(e) for s, e in free_slots]
-    return {"status": "conflict", "conflicts": conflicts, "suggestions": suggestions}
-
-
 def _format_pg_status_table(
     projects: list[ProjectManifest],
     queue_entries: list[dict],
@@ -237,6 +191,7 @@ def _format_pg_status_table(
 
     q_by_pid = {row["project_id"]: row for row in queue_entries}
     tz_name = cfg.timezone
+    today = wall_clock(datetime.now(timezone.utc), tz_name).date()
     lines = [f"Projects ({len(projects)}) — timezone: {tz_name}"]
     for proj in projects:
         ch = proj.progress.get("current_chapter", 0)
@@ -244,7 +199,7 @@ def _format_pg_status_table(
         window = proj.schedule.get("preferred_time_window") or "none"
         max_day = proj.schedule.get("max_chapters_per_day", 1)
         q = q_by_pid.get(proj.project_id)
-        today_cnt = int(q["chapters_today"] or 0) if q else 0
+        today_cnt = int(q["chapters_today"] or 0) if q and q.get("today_date") == today else 0
         next_at = "-"
         if q and q.get("scheduled_at"):
             next_at = wall_clock(q["scheduled_at"], tz_name).strftime("%Y-%m-%d %H:%M")
@@ -433,20 +388,12 @@ def _main():
 
     # ── confirm (PG) ────────────────────────────────────────────────
     elif cmd == "confirm":
-        from ai_novel.orchestrator.scheduler import compute_next_scheduled, parse_window, wall_clock
-
-        if isinstance(args.max_chapters, bool) or args.max_chapters < 1:
-            raise ValueError("max_chapters must be a positive integer.")
         window = args.window
         if window is not None and window.lower() == "none":
             window = None
-        if window is not None:
-            parse_window(window)
 
         with _pg_session():
-            proj_repo = ProjectRepository()
-            queue_repo = QueueRepository()
-            projects = proj_repo.list_all()
+            projects = ProjectRepository().list_all()
             if args.pid is not None:
                 pid = _resolve_pg_project_selector(args.pid, projects)
             else:
@@ -456,37 +403,22 @@ def _main():
                 pid = selected
 
             project = _require_pg_project_or_exit(pid)
-            cfg = SchedulerConfig.load()
-            if window is not None and not args.force:
-                conflict = _check_pg_window_conflicts(
-                    project.project_id,
-                    window,
-                    projects,
-                    cfg.default_window_hours,
-                )
-                if conflict is not None:
-                    _print_conflict_result(conflict)
-                    sys.exit(1)
-
-            now_utc = datetime.now(timezone.utc)
-            local_now = wall_clock(now_utc, cfg.timezone)
-            freq_hours = int(project.schedule.get("frequency_hours", 24) or 24)
-            next_at = compute_next_scheduled(local_now, freq_hours, window).astimezone(timezone.utc)
-            new_schedule = {
-                **project.schedule,
-                "frequency_hours": freq_hours,
-                "preferred_time_window": window,
-                "max_chapters_per_day": args.max_chapters,
-            }
-            with PGPool.transaction() as conn:
-                proj_repo.update_status(
-                    project.project_id,
-                    "serializing",
-                    confirmed_at=now_utc,
-                    conn=conn,
-                )
-                proj_repo.update_schedule(project.project_id, new_schedule, conn=conn)
-                queue_repo.upsert(project.project_id, next_at, conn=conn)
+            res = NovelOrchestrator(None).confirm_project(
+                project.project_id,
+                preferred_time_window=window,
+                max_chapters_per_day=args.max_chapters,
+                force=args.force,
+            )
+            status = res.get("status")
+            if status == "conflict":
+                _print_conflict_result(res)
+                sys.exit(1)
+            if status == "locked":
+                print("Another cycle is running (locked).")
+                sys.exit(1)
+            if status != "confirmed":
+                print(f"Error: {res.get('message', 'Unknown error')}", file=sys.stderr)
+                sys.exit(1)
 
             w = window or "None (no window)"
             print(
@@ -496,12 +428,8 @@ def _main():
 
     # ── config (PG) ─────────────────────────────────────────────────
     elif cmd == "config":
-        from ai_novel.orchestrator.scheduler import compute_next_scheduled, parse_window, wall_clock
-
         with _pg_session():
-            proj_repo = ProjectRepository()
-            queue_repo = QueueRepository()
-            projects = proj_repo.list_all()
+            projects = ProjectRepository().list_all()
             if args.pid is not None:
                 pid = _resolve_pg_project_selector(args.pid, projects)
             else:
@@ -538,47 +466,23 @@ def _main():
                     title = t
                 print()
 
-            if max_ch is not None and (isinstance(max_ch, bool) or max_ch < 1):
-                raise ValueError("max_chapters must be a positive integer.")
-            if window:
-                parse_window(window)
-
-            cfg = SchedulerConfig.load()
-            if window and not args.force:
-                conflict = _check_pg_window_conflicts(
-                    project.project_id,
-                    window,
-                    projects,
-                    cfg.default_window_hours,
-                )
-                if conflict is not None:
-                    _print_conflict_result(conflict)
-                    sys.exit(1)
-
-            new_schedule = dict(project.schedule)
-            if window is not None:
-                new_schedule["preferred_time_window"] = window if window else None
-            if max_ch is not None:
-                new_schedule["max_chapters_per_day"] = max_ch
-
-            updated = project.model_copy(
-                update={
-                    "title": title if title is not None else project.title,
-                    "schedule": new_schedule,
-                }
+            res = NovelOrchestrator(None).config_project(
+                project.project_id,
+                preferred_time_window=window,
+                max_chapters_per_day=max_ch,
+                title=title,
+                force=args.force,
             )
-            with PGPool.transaction() as conn:
-                proj_repo.upsert(updated, conn=conn)
-                if window is not None and updated.status in ("serializing", "suspended"):
-                    now_utc = datetime.now(timezone.utc)
-                    local_now = wall_clock(now_utc, cfg.timezone)
-                    freq_hours = int(new_schedule.get("frequency_hours", 24) or 24)
-                    next_at = compute_next_scheduled(
-                        local_now,
-                        freq_hours,
-                        new_schedule.get("preferred_time_window"),
-                    ).astimezone(timezone.utc)
-                    queue_repo.upsert(updated.project_id, next_at, conn=conn)
+            status = res.get("status")
+            if status == "conflict":
+                _print_conflict_result(res)
+                sys.exit(1)
+            if status == "locked":
+                print("Another cycle is running (locked).")
+                sys.exit(1)
+            if status != "configured":
+                print(f"Error: {res.get('message', 'Unknown error')}", file=sys.stderr)
+                sys.exit(1)
 
             print(f"Project '{project.project_id}' reconfigured.")
             if title is not None:
@@ -675,8 +579,8 @@ def _main():
                     result = orch.run_chapter_for_project(project.project_id, seq)
                     manifest = proj_repo.get(project.project_id)
                     if manifest is not None and manifest.status == "serializing":
-                        orch.final_commit(project.project_id, result)
-                        orch.record_manual_chapter(project.project_id)
+                        queue_update = orch.build_queue_update(manifest, seq)
+                        orch.final_commit(project.project_id, result, queue_update=queue_update)
                         print(f"Chapter {seq} generated and committed.")
                     else:
                         print(f"Chapter {seq} suspended; not committed.")
@@ -807,8 +711,8 @@ def _main():
                     result = orch.run_chapter_for_project(project.project_id, seq)
                     manifest = ProjectRepository().get(project.project_id)
                     if manifest is not None and manifest.status == "serializing":
-                        orch.final_commit(project.project_id, result)
-                        orch.record_manual_chapter(project.project_id)
+                        queue_update = orch.build_queue_update(manifest, seq)
+                        orch.final_commit(project.project_id, result, queue_update=queue_update)
                         print(f"Chapter {seq} generated and committed.")
                     else:
                         print(f"Chapter {seq} suspended; not committed.")

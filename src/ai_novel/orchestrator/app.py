@@ -543,30 +543,51 @@ class NovelOrchestrator:
             self._projects.upsert(suspended)
         return result
 
+    def build_queue_update(
+        self,
+        manifest: ProjectManifest,
+        chapter_seq: int,
+        *,
+        now: datetime | None = None,
+    ) -> dict[str, Any]:
+        """Compute the ``queue_update`` payload for single-transaction ``final_commit``."""
+        moment = as_utc(now) if now is not None else datetime.now(timezone.utc)
+        local = wall_clock(moment, self._scheduler.config.timezone)
+        freq = manifest.schedule.get("frequency_hours", 24)
+        window = manifest.schedule.get("preferred_time_window")
+        try:
+            next_at = as_utc(compute_next_scheduled(local, freq, window))
+        except (ValueError, TypeError):
+            logger.warning(
+                "invalid preferred_time_window %r for %s; scheduling without window",
+                window, manifest.project_id,
+            )
+            next_at = as_utc(compute_next_scheduled(local, freq, None))
+        return {
+            "chapter_seq": chapter_seq,
+            "next_scheduled_at": next_at,
+            "day": local.date(),
+        }
+
     def record_manual_chapter(self, project_id: str) -> None:
         """Keep the scheduler queue aligned after a CLI continue/run commit."""
         safe_id = validate_path_segment(project_id, field_name="project_id")
         now = datetime.now(timezone.utc)
-        local = wall_clock(now, self._scheduler.config.timezone)
         with PGPool.transaction() as conn:
             manifest = self._projects.get(safe_id, conn=conn)
             if manifest is None:
                 raise ValueError(f"Project '{safe_id}' not found.")
             current = int(manifest.progress.get("current_chapter", 0) or 0)
-            freq = manifest.schedule.get("frequency_hours", 24)
-            window = manifest.schedule.get("preferred_time_window")
-            try:
-                next_at = as_utc(compute_next_scheduled(local, freq, window))
-            except (ValueError, TypeError):
-                logger.warning(
-                    "invalid preferred_time_window %r for %s; scheduling without window",
-                    window, safe_id,
-                )
-                next_at = as_utc(compute_next_scheduled(local, freq, None))
+            queue_update = self.build_queue_update(manifest, current, now=now)
+            next_at = queue_update["next_scheduled_at"]
             if self._queue.get(safe_id, conn=conn) is None:
                 self._queue.upsert(safe_id, now, conn=conn)
             self._queue.record_run(
-                safe_id, current, next_at, day=local.date(), conn=conn
+                safe_id,
+                current,
+                next_at,
+                day=queue_update["day"],
+                conn=conn,
             )
             new_schedule = {**manifest.schedule, "next_scheduled_at": next_at.isoformat()}
             self._projects.update_schedule(safe_id, new_schedule, conn=conn)

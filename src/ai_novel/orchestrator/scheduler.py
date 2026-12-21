@@ -364,13 +364,19 @@ class TimeSlottedScheduler:
         today: date,
         cooldown: timedelta,
     ) -> tuple[str | None, bool]:
-        """Atomically claim one due pending serializing project in a short transaction.
+        """Atomically claim one eligible pending serializing project using per-row SKIP LOCKED.
 
-        Returns ``(project_id, skipped_cooldown)``.
+        Eligibility matches TimeSlottedScheduler semantics: ``serializing`` status,
+        inside ``preferred_time_window``, ``chapters_today < max_chapters_per_day``,
+        and past ``cooldown_minutes``. ``scheduled_at`` is informational (next
+        expected window time) and does not block intra-day multi-chapter runs.
+
+        Locking one candidate row at a time avoids locking out unrelated pending
+        projects when two workers run concurrently.
         """
         skipped_cooldown = False
+        # 1. Ensure every serializing project has a queue row before discovery.
         with PGPool.transaction() as conn:
-            # Ensure every serializing project has a queue row before locking.
             conn.execute(
                 """
                 INSERT INTO publishing_queue (project_id, scheduled_at, status, updated_at)
@@ -384,48 +390,88 @@ class TimeSlottedScheduler:
                 """,
                 (now, now),
             )
+
+        # 2. Read-only scan (no row locks) to order candidates by window priority.
+        with PGPool.connection() as conn:
             rows = conn.execute(
                 """
                 SELECT q.project_id, q.scheduled_at, q.last_run_at,
                        q.chapters_today, q.today_date,
-                       p.schedule, p.progress
+                       p.schedule
                 FROM publishing_queue q
                 JOIN projects p ON p.project_id = q.project_id
                 WHERE p.status = 'serializing'
                   AND q.status = 'pending'
-                  AND q.scheduled_at <= %s
-                ORDER BY q.scheduled_at ASC, q.project_id ASC
-                FOR UPDATE OF q SKIP LOCKED
-                """,
-                (now,),
+                """
             ).fetchall()
 
-            rows.sort(
-                key=lambda r: (
-                    _window_sort_key(r["schedule"] or {}),
-                    as_utc(r["scheduled_at"]),
-                    r["project_id"],
-                )
+        rows.sort(
+            key=lambda r: (
+                _window_sort_key(r["schedule"] or {}),
+                as_utc(r["scheduled_at"]),
+                r["project_id"],
             )
+        )
 
-            for row in rows:
-                pid = row["project_id"]
-                schedule = dict(row["schedule"] or {})
+        candidates: list[str] = []
+        for row in rows:
+            pid = row["project_id"]
+            schedule = dict(row["schedule"] or {})
+            window = schedule.get("preferred_time_window")
+            try:
+                in_win = is_in_window(local, window)
+            except ValueError:
+                logger.warning("skipping project %s with invalid window %r", pid, window)
+                continue
+            if not in_win:
+                continue
+
+            max_ch = int(schedule.get("max_chapters_per_day", 1) or 1)
+            chapters_today = int(row["chapters_today"] or 0) if row["today_date"] == today else 0
+            if chapters_today >= max_ch:
+                continue
+
+            last_run_at = row["last_run_at"]
+            if last_run_at is not None and now - as_utc(last_run_at) < cooldown:
+                skipped_cooldown = True
+                continue
+
+            candidates.append(pid)
+
+        # 3. Claim exactly one candidate row at a time with FOR UPDATE OF q SKIP LOCKED.
+        for pid in candidates:
+            with PGPool.transaction() as conn:
+                locked = conn.execute(
+                    """
+                    SELECT q.project_id, q.last_run_at, q.chapters_today, q.today_date, p.schedule
+                    FROM publishing_queue q
+                    JOIN projects p ON p.project_id = q.project_id
+                    WHERE q.project_id = %s
+                      AND p.status = 'serializing'
+                      AND q.status = 'pending'
+                    FOR UPDATE OF q SKIP LOCKED
+                    """,
+                    (pid,),
+                ).fetchone()
+                if locked is None:
+                    continue
+
+                schedule = dict(locked["schedule"] or {})
                 window = schedule.get("preferred_time_window")
                 try:
-                    in_win = is_in_window(local, window)
+                    if not is_in_window(local, window):
+                        continue
                 except ValueError:
-                    logger.warning("skipping project %s with invalid window %r", pid, window)
-                    continue
-                if not in_win:
                     continue
 
                 max_ch = int(schedule.get("max_chapters_per_day", 1) or 1)
-                chapters_today = int(row["chapters_today"] or 0) if row["today_date"] == today else 0
+                chapters_today = (
+                    int(locked["chapters_today"] or 0) if locked["today_date"] == today else 0
+                )
                 if chapters_today >= max_ch:
                     continue
 
-                last_run_at = row["last_run_at"]
+                last_run_at = locked["last_run_at"]
                 if last_run_at is not None and now - as_utc(last_run_at) < cooldown:
                     skipped_cooldown = True
                     continue
