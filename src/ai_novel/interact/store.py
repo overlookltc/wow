@@ -63,6 +63,20 @@ class InteractStore:
             self._project_repos[key] = InteractRepository(db_path, self._platform_db)
         return self._project_repos[key]
 
+    def _read_repo(self, project_id: str) -> InteractRepository | None:
+        if self._is_project:
+            return self._repo(project_id)
+        try:
+            return self._repo(project_id)
+        except ValueError as exc:
+            logger.warning(
+                "Skipping stale interact index entry for project %r: %s",
+                project_id,
+                exc,
+                exc_info=True,
+            )
+            return None
+
     # PlotChoice CRUD
     def save_plot_choice(self, choice: PlotChoice) -> None:
         repo = self._repo(choice.project_id)
@@ -72,7 +86,10 @@ class InteractStore:
     def get_plot_choice(self, choice_id: str) -> PlotChoice | None:
         project_id = index.get_choice_project(choice_id, workspace=self._workspace)
         if project_id:
-            choice = self._repo(project_id).get_plot_choice(choice_id)
+            repo = self._read_repo(project_id)
+            if repo is None:
+                return None
+            choice = repo.get_plot_choice(choice_id)
             if choice:
                 return choice
         return None
@@ -92,7 +109,10 @@ class InteractStore:
     def get_character_poll(self, poll_id: str) -> CharacterPoll | None:
         project_id = index.get_poll_project(poll_id, workspace=self._workspace)
         if project_id:
-            poll = self._repo(project_id).get_character_poll(poll_id)
+            repo = self._read_repo(project_id)
+            if repo is None:
+                return None
+            poll = repo.get_character_poll(poll_id)
             if poll:
                 return poll
         return None
@@ -136,10 +156,13 @@ class InteractStore:
             or index.get_poll_project(poll_id, workspace=self._workspace)
         )
         if project_id:
-            vote = self._repo(project_id).get_plot_vote(user_id, poll_id)
+            repo = self._read_repo(project_id)
+            if repo is None:
+                return None
+            vote = repo.get_plot_vote(user_id, poll_id)
             if vote:
                 return vote
-            return self._repo(project_id).get_character_vote(user_id, poll_id)
+            return repo.get_character_vote(user_id, poll_id)
         return None
 
     def list_votes(self, poll_id: str) -> list[VoteRecord]:
@@ -148,8 +171,11 @@ class InteractStore:
             or index.get_poll_project(poll_id, workspace=self._workspace)
         )
         if project_id:
-            plot_votes = self._repo(project_id).list_plot_votes(poll_id)
+            repo = self._read_repo(project_id)
+            if repo is None:
+                return []
+            plot_votes = repo.list_plot_votes(poll_id)
             if plot_votes:
                 return plot_votes
-            return self._repo(project_id).list_character_votes(poll_id)
+            return repo.list_character_votes(poll_id)
         return []

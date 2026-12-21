@@ -1,5 +1,6 @@
 import logging
 import os
+import re
 import shutil
 import tempfile
 logger = logging.getLogger(__name__)
@@ -131,11 +132,14 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
 def _resolve_chapter_title(beat: Any, summary: Any, prose: str, seq: int) -> str:
     """Beat-sheet title, else N7's summary title, else the prose's first heading."""
     for candidate in (getattr(beat, "chapter_title", ""), getattr(summary, "title", "")):
-        if candidate and candidate.strip():
-            return candidate.strip()
+        if not isinstance(candidate, str):
+            continue
+        cleaned = re.sub(r"[\r\n]+", " ", candidate).strip()
+        if cleaned:
+            return cleaned
     for line in prose.splitlines()[:5]:
         if line.startswith("#"):
-            heading = line.lstrip("#").strip()
+            heading = re.sub(r"[\r\n]+", " ", line.lstrip("#")).strip()
             if heading:
                 return heading
     return f"第 {seq} 章"
@@ -165,8 +169,6 @@ class NovelOrchestrator:
             raise ValueError(f"invalid project_id {project_id!r}: {exc}") from exc
 
     def init_project(self, direction: str | EnhancedDirection) -> str:
-        import re
-
         if isinstance(direction, EnhancedDirection):
             direction_str = direction.to_direction_string()
             project_id = direction.to_project_id()
@@ -1368,31 +1370,37 @@ status: published
                 targets.append((project_dir, manifest))
         for project_dir, manifest in targets:
             pid = project_dir.name
-
-            interact: InteractService | None = None
-            # 1. 截止过期抉择（含加权判定）；仅在已有 novel.db 时打开，避免给未确认项目建库
-            if (project_dir / "novel.db").exists():
-                interact = InteractService(project_dir)
-                for choice in interact.store.list_plot_choices(pid):
-                    if choice.status != "active" or choice.deadline is None:
-                        continue
-                    deadline = choice.deadline
-                    if deadline.tzinfo is None:
-                        deadline = deadline.replace(tzinfo=timezone.utc)
-                    if deadline < datetime.now(timezone.utc):
-                        self._close_choice(interact, choice)
-
-            # 2. 仅为连载中项目创建本周角色投票（若本周尚未创建，无需卡死在周一）
-            if manifest.status == "serializing":
-                from ai_novel.orchestrator.scheduler import wall_clock
-                today = wall_clock(datetime.now(timezone.utc), self._scheduler.config.timezone)
-                week_label = today.strftime("%Y-W%W")
-                if interact is None:
+            try:
+                interact: InteractService | None = None
+                # 1. 截止过期抉择（含加权判定）；仅在已有 novel.db 时打开，避免给未确认项目建库
+                if (project_dir / "novel.db").exists():
                     interact = InteractService(project_dir)
-                all_polls = interact.store.list_character_polls(pid)
-                existing = [p for p in all_polls if p.week_label == week_label]
-                if not existing:
-                    self._create_character_poll(project_dir, pid, week_label, interact)
+                    for choice in interact.store.list_plot_choices(pid):
+                        if choice.status != "active" or choice.deadline is None:
+                            continue
+                        deadline = choice.deadline
+                        if deadline.tzinfo is None:
+                            deadline = deadline.replace(tzinfo=timezone.utc)
+                        if deadline < datetime.now(timezone.utc):
+                            self._close_choice(interact, choice)
+
+                # 2. 仅为连载中项目创建本周角色投票（若本周尚未创建，无需卡死在周一）
+                if manifest.status == "serializing":
+                    from ai_novel.orchestrator.scheduler import wall_clock
+                    today = wall_clock(datetime.now(timezone.utc), self._scheduler.config.timezone)
+                    week_label = today.strftime("%Y-W%W")
+                    if interact is None:
+                        interact = InteractService(project_dir)
+                    all_polls = interact.store.list_character_polls(pid)
+                    existing = [p for p in all_polls if p.week_label == week_label]
+                    if not existing:
+                        self._create_character_poll(project_dir, pid, week_label, interact)
+            except Exception:
+                if project_id is not None:
+                    raise
+                logger.warning(
+                    "daily maintenance failed for project %s", pid, exc_info=True
+                )
 
     def _create_character_poll(self, project_dir: Path, project_id: str, week_label: str, interact: InteractService) -> CharacterPoll | None:
         """从 Psycho_Matrix (L2) 读取角色，创建本周角色人气投票。"""

@@ -314,13 +314,7 @@ class InitPhaseRunner:
         self._init_pov_registry()
         self._init_seed_pool(story)
         self._init_qa_thresholds()
-
-        # Init Tension_Architecture (Phase 6)
-        try:
-            from ai_novel.memory.tension_tracker import TensionTracker
-            TensionTracker(self.project_dir)
-        except Exception:
-            logger.warning("Tension_Architecture init failed", exc_info=True)
+        self._init_tension_architecture()
 
         if preferences is not None:
             return self.generate_proposal(direction_str, preferences=preferences)
@@ -390,6 +384,12 @@ class InitPhaseRunner:
             "balance_rules": {"protagonist_min_ratio": 0.25, "max_consecutive_non_protag": 8, "max_active_povs": 12, "per_char_max_consecutive": 4, "new_pov_cooldown": 5},
             "cross_pov_consistency": [],
         })
+
+    def _init_tension_architecture(self) -> None:
+        from ai_novel.memory.tension_tracker import TensionTracker
+
+        tracker = TensionTracker(self.project_dir)
+        tracker.save(tracker.load())
 
     def _init_seed_pool(self, story: dict[str, Any]) -> None:
         sg_doc = self.l2.read("Story_Graph")

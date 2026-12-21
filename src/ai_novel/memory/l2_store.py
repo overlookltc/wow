@@ -133,6 +133,7 @@ class L2Store:
             AMSDocument(agent_id="character-psychologist", module_name="Character_Graph", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
             AMSDocument(agent_id="timeline-engine", module_name="Timeline_Engine", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
             AMSDocument(agent_id="pov-registry", module_name="POV_Registry", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
+            AMSDocument(agent_id="tension-tracker", module_name="Tension_Architecture", module_type="L2_GLOBAL_STATE", updated_by="system", payload={}),
         ]
         for doc in defaults:
             self.write(doc)

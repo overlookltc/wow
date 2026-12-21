@@ -1,10 +1,13 @@
 import json
+import logging
 import os
 from pathlib import Path
 
 from filelock import FileLock
 
 from ai_novel.utils import atomic_write_json
+
+logger = logging.getLogger(__name__)
 
 
 def _get_index_path(workspace: Path | str | None = None) -> Path:
@@ -20,7 +23,29 @@ def _load_index(workspace: Path | str | None = None) -> dict:
     index_path = _get_index_path(workspace)
     if not index_path.exists():
         return {}
-    return json.loads(index_path.read_text(encoding="utf-8"))
+    try:
+        data = json.loads(index_path.read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
+        logger.warning(
+            "Failed to read interact index %s; using empty index",
+            index_path,
+            exc_info=True,
+        )
+        return {}
+    if not isinstance(data, dict):
+        logger.warning(
+            "Interact index %s root is not an object; using empty index", index_path
+        )
+        return {}
+    for key in ("choices", "polls"):
+        if key in data and not isinstance(data[key], dict):
+            logger.warning(
+                "Interact index %s bucket %r is not an object; dropping it",
+                index_path,
+                key,
+            )
+            data[key] = {}
+    return data
 
 
 def _save_index(index: dict, workspace: Path | str | None = None) -> None:

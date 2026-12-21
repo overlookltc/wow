@@ -3,6 +3,8 @@ import logging
 from pathlib import Path
 from typing import Any
 
+from ai_novel.memory.l2_store import coerce_ams_business, read_ams_envelope
+from ai_novel.models import AMSDocument
 from ai_novel.utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
@@ -18,19 +20,39 @@ class TensionTracker:
     def __init__(self, project_root: Path | str):
         self.root = Path(project_root)
         self._path = self.root / "l2_nusg" / "Tension_Architecture.json"
+        self._ams_envelope: dict[str, Any] | None = None
 
     def load(self) -> dict[str, Any]:
         default = {"volume_curves": [], "current_curve": {"volume": 1, "chapter_in_volume": 0, "recent_tension": [], "rolling_average": 0, "next_chapter_target": 3, "on_track": True, "breathing_time": False, "alerts": []}}
         if not self._path.exists():
+            self._ams_envelope = None
             return default
         data = json.loads(self._path.read_text(encoding="utf-8"))
-        for key in default:
-            data.setdefault(key, default[key])
-        return data
+        if not isinstance(data, dict):
+            raise ValueError(f"Tension file is not a JSON object: {self._path}")
+        envelope, business = coerce_ams_business(data, default)
+        if not isinstance(business.get("current_curve"), dict):
+            raise ValueError(f"Tension current_curve is not an object: {self._path}")
+        if not isinstance(business.get("volume_curves"), list):
+            raise ValueError(f"Tension volume_curves is not a list: {self._path}")
+        self._ams_envelope = envelope
+        return business
 
     def save(self, data: dict[str, Any]) -> None:
         self._path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(self._path, data, ensure_ascii=False)
+        envelope = self._ams_envelope if self._ams_envelope is not None else read_ams_envelope(self._path)
+        base = AMSDocument(
+            agent_id="tension-tracker",
+            module_name="Tension_Architecture",
+            module_type="L2_GLOBAL_STATE",
+            updated_by="tension-tracker",
+            payload=data,
+        ).model_dump(mode="json")
+        if envelope is not None:
+            base.update(envelope)
+        base["payload"] = data
+        self._ams_envelope = base
+        atomic_write_json(self._path, base, ensure_ascii=False)
 
     def update(self, chapter_tension_avg: float, chapter_in_volume: int, volume: int | None = None) -> dict[str, Any]:
         data = self.load()

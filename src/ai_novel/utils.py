@@ -235,6 +235,10 @@ def _json_priority(data: dict | list) -> int:
     return 1
 
 
+def _reject_json_constant(constant: str) -> None:
+    raise ValueError(f"invalid JSON constant: {constant}")
+
+
 def extract_json(raw: str) -> dict | list | None:
     """Resiliently extract a JSON object/array from LLM output."""
     text = raw if isinstance(raw, str) else ""
@@ -248,7 +252,7 @@ def extract_json(raw: str) -> dict | list | None:
             candidates.append(block)
     candidates.append(text)
 
-    decoder = json.JSONDecoder()
+    decoder = json.JSONDecoder(parse_constant=_reject_json_constant)
     best: dict | list | None = None
     best_priority = -1
     for candidate in candidates:
@@ -267,7 +271,7 @@ def extract_json(raw: str) -> dict | list | None:
                 break
             try:
                 data, end = decoder.raw_decode(candidate, start)
-            except json.JSONDecodeError:
+            except (json.JSONDecodeError, ValueError):
                 pos = start + 1
                 continue
             if isinstance(data, (dict, list)):

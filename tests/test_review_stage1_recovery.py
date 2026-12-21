@@ -120,7 +120,7 @@ def test_run_chapter_recovers_checkpoint_before_constructing_l2(tmp_path):
             _orch(tmp_path).run_chapter_for_project("p_c01", 1)
 
     assert live.is_dir()
-    assert len(list(live.glob("*.json"))) == 12
+    assert len(list(live.glob("*.json"))) == 13
     assert not bak.exists()
     assert not tmp.exists()
 
@@ -163,7 +163,7 @@ def test_recover_interrupted_restores_backup_when_live_is_empty(tmp_path):
 
     CheckpointManager(project_dir).recover_interrupted()
 
-    assert len(list(live.glob("*.json"))) == 12
+    assert len(list(live.glob("*.json"))) == 13
     assert not bak.exists()
 
 
@@ -180,7 +180,7 @@ def test_recover_interrupted_discards_partial_tmp_and_restores_backup(tmp_path):
 
     CheckpointManager(project_dir).recover_interrupted()
 
-    assert len(list(live.glob("*.json"))) == 12
+    assert len(list(live.glob("*.json"))) == 13
     assert not (live / "PARTIAL_CORRUPT.json").exists()
     assert not tmp.exists()
     assert not bak.exists()

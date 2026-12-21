@@ -1,25 +1,34 @@
 """Single source of truth for chapter quality-gate score evaluation."""
 
+import math
 from typing import Any
 
 N9_LOW_SCORE_LIMIT = 3
 
 
 def _is_number(value: Any) -> bool:
-    return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    try:
+        return math.isfinite(value)
+    except OverflowError:
+        return False
 
 
 def _scores_mapping(report: Any) -> dict[str, Any] | None:
     if not isinstance(report, dict):
         return None
-    scores = report.get("scores")
-    if scores is None:
+    if "scores" not in report:
         return {}
+    scores = report["scores"]
     return scores if isinstance(scores, dict) else None
 
 
 def has_invalid_scores(report: Any) -> bool:
-    return _scores_mapping(report) is None
+    scores = _scores_mapping(report)
+    if scores is None:
+        return True
+    return any(not _is_number(value) for value in scores.values())
 
 
 def review_unavailable(report: Any) -> bool:
@@ -61,11 +70,13 @@ def low_scores(report: dict[str, Any]) -> list[str]:
     scores = _scores_mapping(report)
     if scores is None:
         return ["scores 非对象"]
-    return [
-        f"{key}={value}"
-        for key, value in scores.items()
-        if _is_number(value) and value < 6
-    ]
+    bad: list[str] = []
+    for key, value in scores.items():
+        if not _is_number(value):
+            bad.append(f"{key}={value}(非法分值)")
+        elif value < 6:
+            bad.append(f"{key}={value}")
+    return bad
 
 
 def low_score_count(report: dict[str, Any]) -> int:
@@ -74,5 +85,5 @@ def low_score_count(report: dict[str, Any]) -> int:
         return 0
     return sum(
         1 for value in scores.values()
-        if _is_number(value) and value < 6
+        if not _is_number(value) or value < 6
     )
