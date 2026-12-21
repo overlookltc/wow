@@ -83,7 +83,8 @@ def _pg_session() -> Iterator[None]:
 
 _DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
 _DEFAULT_LLM_MODEL = "deepseek-flash"
-_LLM_MAX_TOKENS = 16000
+# Reasoning models count their thinking against this limit; one call used 24,700 tokens.
+_LLM_MAX_TOKENS = 64000
 
 
 def _llm_endpoint() -> tuple[str, str]:
