@@ -1,18 +1,17 @@
-"""A cooling project does not block the next in-window project, and status closes SQL."""
-import sqlite3
+"""A cooling project does not block the next in-window project, and status releases PG connections."""
+from contextlib import contextmanager
 from datetime import datetime, timezone
 from unittest.mock import patch
 
+from ai_novel.db.pg_pool import PGPool
 from ai_novel.db.queue_repo import QueueRepository
-from ai_novel.models import ProjectManifest
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+from tests._pg_helpers import create_project
 
 
-def _project(root, project_id: str) -> None:
-    folder = root / project_id
-    folder.mkdir()
-    manifest = ProjectManifest(
-        project_id=project_id,
+def _project(project_id: str) -> None:
+    create_project(
+        project_id,
         status="serializing",
         title=project_id,
         genre="奇幻",
@@ -20,66 +19,49 @@ def _project(root, project_id: str) -> None:
         schedule={"frequency_hours": 24, "preferred_time_window": None, "max_chapters_per_day": 1},
         progress={"current_chapter": 0},
     )
-    (folder / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
 
 
-def test_run_cycle_skips_project_in_cooldown(tmp_path):
-    _project(tmp_path, "novel_a")
-    _project(tmp_path, "novel_b")
-    repo = QueueRepository(tmp_path / "novel_a" / "novel.db")
-    repo.upsert("novel_a", datetime.now(timezone.utc))
-    conn = sqlite3.connect(tmp_path / "novel_a" / "novel.db")
-    conn.execute(
-        "UPDATE publishing_queue SET last_run_at = ? WHERE project_id = ?",
-        (datetime.now(timezone.utc).isoformat(), "novel_a"),
-    )
-    conn.commit()
-    conn.close()
+def test_run_cycle_skips_project_in_cooldown(pg_pool):
+    _project("novel_a")
+    _project("novel_b")
+    QueueRepository().upsert("novel_a", datetime.now(timezone.utc))
+    with pg_pool.transaction() as conn:
+        conn.execute(
+            "UPDATE publishing_queue SET last_run_at = %s WHERE project_id = %s",
+            (datetime.now(timezone.utc), "novel_a"),
+        )
 
     with patch(
         "ai_novel.orchestrator.app.NovelOrchestrator.run_chapter_for_project",
         side_effect=RuntimeError("stop"),
     ):
-        result = TimeSlottedScheduler(tmp_path).run_cycle(None)
+        result = TimeSlottedScheduler().run_cycle(None)
 
     assert result["status"] != "cooldown"
     assert result["project_id"] == "novel_b"
 
 
-def test_status_table_closes_sqlite_connections(tmp_path):
-    _project(tmp_path, "novel_a")
-    QueueRepository(tmp_path / "novel_a" / "novel.db")
-    platform = tmp_path / "platform.db"
-    setup = sqlite3.connect(platform)
-    setup.execute("CREATE TABLE plot_votes (choice_id TEXT)")
-    setup.execute("CREATE TABLE character_votes (poll_id TEXT)")
-    setup.commit()
-    setup.close()
+def test_status_table_returns_pg_connections_without_leak(pg_pool, monkeypatch):
+    _project("novel_a")
+    QueueRepository().upsert("novel_a", datetime.now(timezone.utc))
 
-    opened: list[tuple[str, sqlite3.Connection]] = []
-    real_connect = sqlite3.connect
+    entered = 0
+    exited = 0
+    real_conn = PGPool.connection.__func__
 
-    def track(path, *args, **kwargs):
-        conn = real_connect(path, *args, **kwargs)
-        opened.append((str(path), conn))
-        return conn
-
-    with patch("sqlite3.connect", track):
-        TimeSlottedScheduler(tmp_path).get_status_table()
-
-    def still_open(rows: list[tuple[str, sqlite3.Connection]]) -> list[tuple[str, sqlite3.Connection]]:
-        live = []
-        for path, conn in rows:
+    @contextmanager
+    def tracked(cls):
+        nonlocal entered, exited
+        entered += 1
+        with real_conn(cls) as conn:
             try:
-                conn.execute("SELECT 1")
-            except sqlite3.ProgrammingError:
-                continue
-            live.append((path, conn))
-        return live
+                yield conn
+            finally:
+                exited += 1
 
-    live = still_open(opened)
-    novel_open = [path for path, _conn in live if path.endswith("novel.db")]
-    platform_open = [path for path, _conn in live if path.endswith("platform.db")]
-    # DBManager pools one connection per thread/path; status must not open extras.
-    assert len(novel_open) <= 1
-    assert len(platform_open) <= 1
+    monkeypatch.setattr(PGPool, "connection", classmethod(tracked))
+    table = TimeSlottedScheduler().get_status_table()
+
+    assert "novel_a" in table
+    assert entered >= 1
+    assert exited == entered

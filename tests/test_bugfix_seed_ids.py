@@ -24,11 +24,11 @@ INIT = [
 ]
 
 
-def test_legacy_seeds_to_plant_continue_past_highest_id(tmp_path):
-    orch = NovelOrchestrator(tmp_path, ScriptedLLM(INIT))
+def test_legacy_seeds_to_plant_continue_past_highest_id(pg_pool):
+    orch = NovelOrchestrator(ScriptedLLM(INIT))
     pid = orch.init_project("seed ids")
     orch.confirm_project(pid)
-    store = L2Store(tmp_path / pid)
+    store = L2Store(pid)
     doc = store.read("Story_Graph")
     doc.payload["seed_pool"]["seeds"] = [
         Seed(seed_id="SED_010", title="high").model_dump(),

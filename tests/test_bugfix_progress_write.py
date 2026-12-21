@@ -2,6 +2,7 @@
 from fastapi.testclient import TestClient
 
 from ai_novel.api.server import app
+from tests._pg_helpers import create_project
 
 
 def _user(client: TestClient) -> tuple[str, dict[str, str]]:
@@ -11,7 +12,8 @@ def _user(client: TestClient) -> tuple[str, dict[str, str]]:
     return data["user_id"], {"X-User-Token": data["api_token"]}
 
 
-def test_progress_write_rejects_chapter_and_percent_out_of_range():
+def test_progress_write_rejects_chapter_and_percent_out_of_range(pg_pool):
+    create_project("novel_a", progress={"current_chapter": 10})
     client = TestClient(app)
     user_id, headers = _user(client)
     url = f"/api/users/{user_id}/progress"
@@ -31,7 +33,7 @@ def test_progress_write_rejects_chapter_and_percent_out_of_range():
     assert upper_edge.status_code == 200
 
 
-def test_unknown_user_progress_write_returns_404():
+def test_unknown_user_progress_write_returns_404(pg_pool):
     response = TestClient(app).post(
         "/api/users/ghost/progress",
         json={"project_id": "novel_a", "chapter_seq": 1, "percent": 10},
@@ -39,7 +41,7 @@ def test_unknown_user_progress_write_returns_404():
     assert response.status_code == 404
 
 
-def test_progress_write_rejects_illegal_project_id():
+def test_progress_write_rejects_illegal_project_id(pg_pool):
     client = TestClient(app)
     user_id, headers = _user(client)
     response = client.post(

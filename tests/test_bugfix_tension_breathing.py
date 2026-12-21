@@ -1,9 +1,11 @@
 """Breathing time ends once a rest chapter lands."""
 from ai_novel.memory.tension_tracker import TensionTracker
+from tests._pg_helpers import create_project
 
 
-def test_breathing_time_clears_when_rest_chapter_arrives(tmp_path):
-    tracker = TensionTracker(tmp_path)
+def test_breathing_time_clears_when_rest_chapter_arrives(pg_pool):
+    create_project("p_tension")
+    tracker = TensionTracker("p_tension")
     peaked = None
     for chapter in (1, 2, 3):
         peaked = tracker.update(9, chapter)

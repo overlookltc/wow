@@ -390,13 +390,10 @@ class NovelOrchestrator:
                 new_schedule = dict(manifest.schedule)
                 new_schedule["preferred_time_window"] = new_window
                 new_schedule["max_chapters_per_day"] = new_max
-                updated = manifest.model_copy(
-                    update={
-                        "title": title if title is not None else manifest.title,
-                        "schedule": new_schedule,
-                    }
-                )
-                self._projects.upsert(updated, conn=conn)
+                updated = self._projects.update_schedule(safe_id, new_schedule, conn=conn)
+                if title is not None:
+                    updated = self._projects.update_title(safe_id, title, conn=conn)
+                assert updated is not None
 
                 if preferred_time_window is not None and updated.status in (
                     "serializing",

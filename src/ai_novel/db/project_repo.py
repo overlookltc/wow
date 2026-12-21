@@ -318,6 +318,27 @@ class ProjectRepository:
                 ).fetchone()
         return _row_to_manifest(row) if row is not None else None
 
+    def update_title(
+        self,
+        project_id: str,
+        title: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> ProjectManifest | None:
+        safe_id = validate_path_segment(project_id, field_name="project_id")
+        if not isinstance(title, str):
+            raise ValueError(f"title must be a string, got {type(title).__name__}.")
+        with _write_conn(conn) as c:
+            row = c.execute(
+                f"""
+                UPDATE projects
+                SET title = %s
+                WHERE project_id = %s
+                RETURNING {_SELECT_COLUMNS}
+                """,
+                (title, safe_id),
+            ).fetchone()
+        return _row_to_manifest(row) if row is not None else None
+
     def delete(
         self,
         project_id: str,
@@ -329,4 +350,9 @@ class ProjectRepository:
                 "DELETE FROM projects WHERE project_id = %s RETURNING project_id",
                 (safe_id,),
             ).fetchone()
+            if row is not None:
+                c.execute(
+                    "DELETE FROM user_interactions WHERE data->>'project_id' = %s",
+                    (safe_id,),
+                )
         return row is not None

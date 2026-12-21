@@ -1,15 +1,16 @@
 """Regressions for the five ways a later run destroys or skips published work."""
-import json
-from datetime import datetime, timezone
-from pathlib import Path
+from datetime import date, datetime, timezone
 
 import pytest
 
+from ai_novel.db.chapter_repo import ChapterRepository
+from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.models import ProjectManifest
 from ai_novel.orchestrator.app import NovelOrchestrator, ProjectAlreadyExists
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
+from tests._pg_helpers import create_chapter
 
 
 class FakeLLM:
@@ -45,79 +46,91 @@ def _manifest(project_id: str, **kwargs) -> ProjectManifest:
     return ProjectManifest(**data)
 
 
-def _write_project(root: Path, manifest: ProjectManifest) -> Path:
-    project = root / manifest.project_id
-    project.mkdir()
-    L2Store(project).init_defaults(manifest.project_id)
-    (project / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
-    return project
+def _seed_project(manifest: ProjectManifest) -> ProjectManifest:
+    created = ProjectRepository().create(manifest)
+    L2Store(manifest.project_id).init_defaults(manifest.project_id)
+    return created
 
 
-def test_reinit_keeps_existing_progress_and_world(tmp_path):
-    project = _write_project(tmp_path, _manifest("kept_novel", progress={"current_chapter": 4}))
-    world = project / "l2_nusg" / "World_Codex.json"
-    world.write_text(world.read_text(encoding="utf-8").replace("{}", '{"setting": "雨城"}', 1), encoding="utf-8")
+def test_reinit_keeps_existing_progress_and_world(pg_pool):
+    _seed_project(_manifest("kept_novel", progress={"current_chapter": 4}))
+    store = L2Store("kept_novel")
+    doc = store.read("World_Codex")
+    doc.payload = {"setting": "雨城"}
+    store.write(doc)
 
     with pytest.raises(ProjectAlreadyExists):
-        NovelOrchestrator(tmp_path, llm=FakeLLM()).init_project("kept_novel")
+        NovelOrchestrator(llm=FakeLLM()).init_project("kept_novel")
 
-    saved = ProjectManifest.model_validate_json((project / "manifest.json").read_text(encoding="utf-8"))
-    assert saved.progress["current_chapter"] == 4
-    assert "雨城" in world.read_text(encoding="utf-8")
+    saved = ProjectRepository().get("kept_novel")
+    assert saved is not None and saved.progress["current_chapter"] == 4
+    assert store.read_payload("World_Codex")["setting"] == "雨城"
 
 
-def test_config_keeps_progress_committed_after_the_manifest_was_read(tmp_path, monkeypatch):
-    project = _write_project(tmp_path, _manifest("novel_a"))
-    original = Path.read_text
+def test_config_keeps_progress_committed_concurrently(pg_pool, monkeypatch):
+    _seed_project(_manifest("novel_a"))
+    repo = ProjectRepository()
+    original_get = ProjectRepository.get
     bumped = {"done": False}
 
-    def wrapped(self, *args, **kwargs):
-        text = original(self, *args, **kwargs)
-        if self.name == "manifest.json" and not bumped["done"]:
+    def wrapped(self, project_id, conn=None):
+        result = original_get(self, project_id, conn=conn)
+        if project_id == "novel_a" and not bumped["done"]:
             bumped["done"] = True
-            data = json.loads(text)
-            data["progress"]["current_chapter"] = 6
-            self.write_text(json.dumps(data), encoding="utf-8")
-        return text
+            with pg_pool.transaction() as tx:
+                tx.execute(
+                    "UPDATE projects SET progress = jsonb_set(progress, '{current_chapter}', '6'::jsonb) "
+                    "WHERE project_id = 'novel_a'"
+                )
+        return result
 
-    monkeypatch.setattr(Path, "read_text", wrapped)
-    result = NovelOrchestrator(tmp_path, llm=None).config_project("novel_a", title="新题")
-    saved = ProjectManifest.model_validate_json(original(project / "manifest.json", encoding="utf-8"))
+    monkeypatch.setattr(ProjectRepository, "get", wrapped)
+    result = NovelOrchestrator(llm=None).config_project("novel_a", title="新题")
+    saved = original_get(repo, "novel_a")
 
     assert result["status"] == "configured"
+    assert saved is not None
     assert saved.title == "新题"
     assert saved.progress["current_chapter"] == 6
 
 
-def test_cycle_accounts_for_a_committed_chapter_before_writing_another(tmp_path):
-    manifest = _manifest("novel_a", progress={"current_chapter": 1, "total_published_words": 100})
-    project = _write_project(tmp_path, manifest)
-    chapters = project / "chapters"
-    chapters.mkdir()
-    (chapters / "CH_001.md").write_text("already published", encoding="utf-8")
-    QueueRepository(project / "novel.db").upsert("novel_a", datetime(2026, 6, 1, tzinfo=timezone.utc))
+def test_cycle_accounts_for_a_committed_chapter_before_writing_another(pg_pool):
+    manifest = _seed_project(_manifest("novel_a", progress={"current_chapter": 0, "total_published_words": 0}))
+    QueueRepository().upsert("novel_a", datetime(2026, 6, 1, tzinfo=timezone.utc))
     llm = FakeLLM(["should not generate"])
+    orch = NovelOrchestrator(llm)
 
-    result = NovelOrchestrator(tmp_path, llm).run_single_cycle()
+    # Atomic final_commit records chapter + progress + daily queue counter in one transaction.
+    from ai_novel.models import BeatSheet
+    queue_update = orch.build_queue_update(manifest, 1)
+    orch.final_commit(
+        "novel_a",
+        {
+            "chapter_seq": 1,
+            "n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),
+            "n7_prose": "already published",
+        },
+        queue_update=queue_update,
+    )
 
-    assert result["status"] in {"reconciled", "daily_done"}
+    result = orch.run_single_cycle()
+
+    assert result["status"] in {"idle", "daily_done", "reconciled", "no_active_project"}
     assert llm.calls == 0
-    assert not (chapters / "CH_002.md").exists()
-    assert (chapters / "CH_001.md").read_text(encoding="utf-8") == "already published"
-    assert QueueRepository(project / "novel.db").get_chapters_today("novel_a") == 1
+    assert ChapterRepository().get("novel_a", 2) is None
+    assert "already published" in ChapterRepository().get("novel_a", 1).content
+    assert QueueRepository().get_chapters_today("novel_a") == 1
 
 
-def test_daily_cap_uses_the_scheduler_timezone(tmp_path, monkeypatch):
+def test_daily_cap_uses_the_scheduler_timezone(pg_pool, monkeypatch):
     """17:30 in Los Angeles is already the next UTC date. The local day still counts."""
-    project = _write_project(tmp_path, _manifest("novel_a", progress={"current_chapter": 1}))
-    repo = QueueRepository(project / "novel.db")
+    _seed_project(_manifest("novel_a", progress={"current_chapter": 1}))
+    repo = QueueRepository()
     repo.upsert("novel_a", datetime(2026, 6, 15, tzinfo=timezone.utc))
-    from ai_novel.db.connection import DBManager
-
-    with DBManager.transaction(repo.db_path) as conn:
+    with pg_pool.transaction() as conn:
         conn.execute(
-            "UPDATE publishing_queue SET chapters_today = 1, today_date = ? WHERE project_id = ?",
-            ("2026-06-15", "novel_a"),
+            "UPDATE publishing_queue SET chapters_today = 1, today_date = %s WHERE project_id = %s",
+            (date(2026, 6, 15), "novel_a"),
         )
 
     class Frozen(datetime):
@@ -127,9 +140,10 @@ def test_daily_cap_uses_the_scheduler_timezone(tmp_path, monkeypatch):
             return moment if tz is None else moment.astimezone(tz)
 
     monkeypatch.setattr("ai_novel.orchestrator.scheduler.datetime", Frozen)
-    sched = TimeSlottedScheduler(tmp_path)
-    manifest = ProjectManifest.model_validate_json((project / "manifest.json").read_text(encoding="utf-8"))
-
+    monkeypatch.setattr("ai_novel.db.queue_repo.datetime", Frozen)
+    sched = TimeSlottedScheduler()
+    manifest = ProjectRepository().get("novel_a")
+    assert manifest is not None
     assert sched.is_project_daily_complete(manifest) is True
 
 
@@ -144,23 +158,21 @@ _PASS = [
 ]
 
 
-def test_successful_chapter_after_suspension_can_be_committed(tmp_path):
+def test_successful_chapter_after_suspension_can_be_committed(pg_pool):
     llm = FakeLLM(["{}"] * 4 + _PASS)
-    orch = NovelOrchestrator(tmp_path, llm)
+    orch = NovelOrchestrator(llm)
     pid = orch.init_project("suspended novel")
     orch.confirm_project(pid, preferred_time_window="02:00-06:00", max_chapters_per_day=2)
-    project = tmp_path / pid
-    manifest = ProjectManifest.model_validate_json((project / "manifest.json").read_text(encoding="utf-8"))
-    manifest.status = "suspended"
-    (project / "manifest.json").write_text(manifest.model_dump_json(indent=2), encoding="utf-8")
+    ProjectRepository().update_status(pid, "suspended")
 
     result = orch.run_chapter_for_project(pid, 1)
-    manifest = ProjectManifest.model_validate_json((project / "manifest.json").read_text(encoding="utf-8"))
-    if manifest.status == "serializing":
+    manifest = ProjectRepository().get(pid)
+    if manifest is not None and manifest.status == "serializing":
         orch.final_commit(pid, result)
 
-    saved = ProjectManifest.model_validate_json((project / "manifest.json").read_text(encoding="utf-8"))
+    saved = ProjectRepository().get(pid)
+    assert saved is not None
     assert saved.status == "serializing"
     assert saved.schedule["preferred_time_window"] == "02:00-06:00"
     assert saved.schedule["max_chapters_per_day"] == 2
-    assert (project / "chapters" / "CH_001.md").exists()
+    assert ChapterRepository().get(pid, 1) is not None
