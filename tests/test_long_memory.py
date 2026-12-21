@@ -8,7 +8,7 @@ import pytest
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l1_buffer import L1Buffer
-from ai_novel.memory.l1_compressor import AGGREGATE_CHARS, L1Compressor, _shorten
+from ai_novel.memory.l1_compressor import AGGREGATE_CHARS, MIN_CHAPTER_CHARS, L1Compressor, _shorten
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.models import ChapterSummary
 from tests._pg_helpers import create_project
@@ -62,15 +62,17 @@ def _history(chapters: int, length: int) -> dict:
     return L1Compressor("p1").get_leveled_history()
 
 
-@pytest.mark.parametrize(("chapters", "length"), [(30, 60), (40, 1500)], ids=["short", "long"])
+@pytest.mark.parametrize(("chapters", "length"), [(30, 60), (40, 1500), (130, 300)], ids=["short", "long", "many"])
 def test_every_old_chapter_keeps_a_part_of_its_summary(pg_pool, chapters, length):
     history = _history(chapters, length)
     seen = json.dumps(history)
-    assert history["level2_volume_agg"]
+    assert history["level2_volume_agg"] and bool(history["level3_era_agg"]) == (chapters > 50)
     assert all(f"Clue {seq} is found." in seen for seq in range(1, chapters + 1))
     for level in ("level2_volume_agg", "level3_era_agg"):
         for entry in history[level]:
-            assert len(entry["aggregate_summary"]) <= AGGREGATE_CHARS + entry["chapter_count"]
+            limit = max(AGGREGATE_CHARS, MIN_CHAPTER_CHARS * entry["chapter_count"])
+            assert len(entry["aggregate_summary"]) <= limit + 2 * entry["chapter_count"]
+            assert len(entry["aggregate_summary"]) >= entry["chapter_count"] * MIN_CHAPTER_CHARS // 2
 
 
 @pytest.mark.parametrize(

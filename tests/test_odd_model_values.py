@@ -62,12 +62,16 @@ def test_copied_placeholders_are_not_planted(pg_pool):
     assert "<name>" not in json.dumps(L2Store(pid).read_payload("Character_Graph"))
 
 
-@pytest.mark.parametrize("named_by", ["id", "title"])
-def test_seed_is_resolved_by_id_or_title(pg_pool, named_by):
+@pytest.mark.parametrize("named_by", ["seed_id", "title", "content"])
+def test_seed_is_resolved_by_id_title_or_content(pg_pool, named_by):
     orch, pid = new_project()
     _write(orch, pid, n4={"seeds_to_plant": ["a torn map"]})
-    [seed] = _seeds(pid)
-    _write(orch, pid, 2, n4={"seeds_to_resolve": [seed["seed_id"] if named_by == "id" else "a torn map"]})
+    store = L2Store(pid)
+    doc = store.read("Story_Graph")
+    [seed] = doc.payload["seed_pool"]["seeds"]
+    seed["content"] = "Half of it is missing."
+    store.write(doc)
+    _write(orch, pid, 2, n4={"seeds_to_resolve": [seed[named_by]]})
     assert _seeds(pid)[0]["status"] == "resolved"
 
 
