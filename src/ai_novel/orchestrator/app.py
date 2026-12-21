@@ -13,7 +13,13 @@ from ai_novel.memory.checkpoint import CheckpointManager
 from ai_novel.memory.commit_guard import CommitGuard
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l3_builder import L3Builder
-from ai_novel.factory.chapter_factory import N9_LOW_SCORE_LIMIT, build_chapter_factory
+from ai_novel.factory.chapter_factory import build_chapter_factory
+from ai_novel.factory.quality_gate import (
+    N9_LOW_SCORE_LIMIT,
+    has_invalid_scores,
+    low_scores as _low_scores,
+    scores_below_thresholds as _scores_below_thresholds,
+)
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler, parse_window
 from ai_novel.interact.service import InteractService
 from ai_novel.interact.models import PlotOption, CharacterCandidate
@@ -56,34 +62,18 @@ def locate_volume(volume_structure: Any, chapter_seq: int) -> tuple[int, int]:
     return 1, chapter_seq
 
 
-def _low_scores(report: dict[str, Any]) -> list[str]:
-    scores = report.get("scores") or {}
-    return [
-        f"{k}={v}" for k, v in scores.items()
-        if isinstance(v, (int, float)) and not isinstance(v, bool) and v < 6
-    ]
-
-
-def _scores_below_thresholds(report: dict[str, Any], thresholds: dict[str, Any] | None) -> list[str]:
-    if not thresholds:
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
         return []
-    scores = report.get("scores") or {}
-    misses = []
-    for key, value in scores.items():
-        minimum = thresholds.get(f"{key}_min")
-        if (
-            isinstance(minimum, (int, float)) and not isinstance(minimum, bool)
-            and isinstance(value, (int, float)) and not isinstance(value, bool)
-            and value < minimum
-        ):
-            misses.append(f"{key}={value}")
-    return misses
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
 
 
 def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None = None) -> dict[str, Any]:
     """Classify one graph run: passed, or failed with kind + reviewer + reasons."""
     from ai_novel.agents.nodes import character_veto, veto_reason
-    audit = result.get("n3_character_audit") or {}
+    audit = result.get("n3_character_audit")
+    if not isinstance(audit, dict):
+        audit = {}
     if character_veto(audit):
         # The graph only stops on a veto (a later veto-free N3 run replaces the audit).
         return {"passed": False, "kind": "quality", "reviewer": "N3", "verdict": "Veto",
@@ -92,12 +82,20 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
     if not prose:
         return {"passed": False, "kind": "quality", "reviewer": "N7", "verdict": "Reject",
                 "reasons": ["正文为空"]}
-    n8 = result.get("n8_beta_report") or {}
-    n9 = result.get("n9_critic_report") or {}
+    n8 = result.get("n8_beta_report")
+    if not isinstance(n8, dict):
+        n8 = {}
+    n9 = result.get("n9_critic_report")
+    if not isinstance(n9, dict):
+        n9 = {}
     n8_below = _scores_below_thresholds(n8, thresholds)
     if n8.get("verdict") != "Pass" or n8_below:
         reviewer, report, verdict = "N8", n8, n8.get("verdict")
-    elif n9.get("overall_verdict") != "Pass" or len(_low_scores(n9)) >= N9_LOW_SCORE_LIMIT:
+    elif (
+        n9.get("overall_verdict") != "Pass"
+        or has_invalid_scores(n9)
+        or len(_low_scores(n9)) >= N9_LOW_SCORE_LIMIT
+    ):
         reviewer, report, verdict = "N9", n9, n9.get("overall_verdict")
     else:
         fallbacks = result.get("fallbacks") or {}
@@ -188,27 +186,38 @@ class NovelOrchestrator:
         runner = InitPhaseRunner(project_dir, self.llm)
         try:
             runner.run(direction)
-        except Exception:
+
+            # Backfill manifest from L2 data
+            genre_data = runner.l2.read_payload("Genre_Engine")
+            genre_data = genre_data if isinstance(genre_data, dict) else {}
+            title_candidates = [
+                item.strip()
+                for item in (genre_data.get("title_candidates") or [])
+                if isinstance(item, str) and item.strip()
+            ] if isinstance(genre_data.get("title_candidates"), list) else []
+            novel_title = title_candidates[0] if title_candidates else direction_str
+            raw_genre = genre_data.get("genre")
+            genre_name = raw_genre if isinstance(raw_genre, str) and raw_genre else "pending_proposal"
+            raw_logline = genre_data.get("logline")
+            synopsis = raw_logline[:200] if isinstance(raw_logline, str) else ""
+            raw_tropes = genre_data.get("tropes")
+            tags = _string_list(raw_tropes)[:5]
+            manifest = ProjectManifest(
+                project_id=project_id,
+                status="init",
+                title=novel_title,
+                genre=genre_name,
+                synopsis=synopsis,
+                tags=tags,
+                created_at=datetime.now(timezone.utc),
+            )
+            self._write_manifest(project_dir, manifest)
+            return project_id
+        except BaseException:
             # Don't leave a half-initialized project directory behind.
             if created_here:
                 shutil.rmtree(project_dir, ignore_errors=True)
             raise
-
-        # Backfill manifest from L2 data
-        genre_data = runner.l2.read_payload("Genre_Engine")
-        title_candidates = genre_data.get("title_candidates", []) if genre_data else []
-        novel_title = title_candidates[0] if title_candidates else direction_str
-        manifest = ProjectManifest(
-            project_id=project_id,
-            status="init",
-            title=novel_title,
-            genre=genre_data.get("genre", "pending_proposal") if genre_data else "pending_proposal",
-            synopsis=(genre_data.get("logline", "") or "")[:200] if genre_data else "",
-            tags=list(genre_data.get("tropes", []))[:5] if genre_data else [],
-            created_at=datetime.now(timezone.utc),
-        )
-        self._write_manifest(project_dir, manifest)
-        return project_id
 
     def confirm_project(
         self,
@@ -569,9 +578,14 @@ class NovelOrchestrator:
             )
         committed = int(manifest.progress.get("current_chapter", 0) or 0)
         expected_seq = committed + 1
-        if result.get("chapter_seq") != expected_seq:
+        chapter_seq = result.get("chapter_seq")
+        if (
+            isinstance(chapter_seq, bool)
+            or not isinstance(chapter_seq, int)
+            or chapter_seq != expected_seq
+        ):
             raise ValueError(
-                f"chapter_seq {result.get('chapter_seq')!r} does not match the next chapter ({expected_seq})"
+                f"chapter_seq {chapter_seq!r} does not match the next chapter ({expected_seq})"
             )
         prose = result.get("n7_prose")
         if not isinstance(prose, str) or not prose.strip():
@@ -612,7 +626,11 @@ class NovelOrchestrator:
 
         beat_sheet = result.get("n5_beat_sheet")
         beat_sheet_dict = beat_sheet.model_dump() if beat_sheet else {}
-        state_deltas = beat_sheet_dict.get("state_deltas", {}) if beat_sheet_dict else {}
+        if not isinstance(beat_sheet_dict, dict):
+            beat_sheet_dict = {}
+        state_deltas = beat_sheet_dict.get("state_deltas")
+        if not isinstance(state_deltas, dict):
+            state_deltas = {}
         prose = result.get("n7_prose", "")
         # Compute chapter_id from manifest for consistent CH_NNN format
         manifest = self._load_manifest(project_dir)
@@ -735,28 +753,42 @@ class NovelOrchestrator:
             raise
 
         # Update L2 from state_deltas
-        for actor_id, delta in state_deltas.get("actors", {}).items():
-            pm = l2_store.read("Psycho_Matrix")
-            if pm:
-                actors = pm.payload.setdefault("actors", [])
-                found = False
-                for a in actors:
-                    if a.get("actor_id") == actor_id:
-                        a.update(delta)
-                        found = True
-                if not found:
-                    actors.append({"actor_id": actor_id, **delta})
-                pm.updated_by = "final-commit"
-                l2_store.write(pm)
+        actors_delta = state_deltas.get("actors")
+        if isinstance(actors_delta, dict):
+            for actor_id, delta in actors_delta.items():
+                if not isinstance(actor_id, str) or not isinstance(delta, dict):
+                    continue
+                pm = l2_store.read("Psycho_Matrix")
+                if pm:
+                    actors = pm.payload.get("actors")
+                    if not isinstance(actors, list):
+                        actors = []
+                        pm.payload["actors"] = actors
+                    found = False
+                    for a in actors:
+                        if isinstance(a, dict) and a.get("actor_id") == actor_id:
+                            a.update(delta)
+                            found = True
+                    if not found:
+                        actors.append({"actor_id": actor_id, **delta})
+                    pm.updated_by = "final-commit"
+                    l2_store.write(pm)
 
-        for loc_id, delta in state_deltas.get("locations", {}).items():
-            wc = l2_store.read("World_Codex")
-            if wc:
-                for loc in wc.payload.get("active_locations", []):
-                    if loc.get("loc_id") == loc_id:
-                        loc.update(delta)
-                wc.updated_by = "final-commit"
-                l2_store.write(wc)
+        locations_delta = state_deltas.get("locations")
+        if isinstance(locations_delta, dict):
+            for loc_id, delta in locations_delta.items():
+                if not isinstance(loc_id, str) or not isinstance(delta, dict):
+                    continue
+                wc = l2_store.read("World_Codex")
+                if wc:
+                    active_locations = wc.payload.get("active_locations")
+                    if not isinstance(active_locations, list):
+                        active_locations = []
+                    for loc in active_locations:
+                        if isinstance(loc, dict) and loc.get("loc_id") == loc_id:
+                            loc.update(delta)
+                    wc.updated_by = "final-commit"
+                    l2_store.write(wc)
 
         # N4 -> Story_Graph: seed state machine (Phase 4)
         from ai_novel.memory.seed_manager import SeedManager
@@ -768,8 +800,8 @@ class NovelOrchestrator:
             sm = SeedManager(seed_pool_data)
 
             touched_seed_ids: set[str] = set()
-            seed_ops = n4_decision.get("seed_operations", [])
-            if seed_ops:
+            seed_ops = n4_decision.get("seed_operations")
+            if isinstance(seed_ops, list) and seed_ops:
                 touched_seed_ids.update(
                     str(op.get("seed_id", ""))
                     for op in seed_ops
@@ -790,10 +822,10 @@ class NovelOrchestrator:
                         continue
                 return f"SED_{highest + 1:03d}"
 
-            for seed_title in n4_decision.get("seeds_to_plant", []):
+            for seed_title in _string_list(n4_decision.get("seeds_to_plant")):
                 new_seed = sm.plant_seed(next_seed_id(), seed_title, chapter=chapter_id)
                 touched_seed_ids.add(new_seed.seed_id)
-            for seed_title in n4_decision.get("seeds_to_resolve", []):
+            for seed_title in _string_list(n4_decision.get("seeds_to_resolve")):
                 for s in sm.seeds:
                     if s.title == seed_title and s.status != "resolved":
                         sm.apply_operation(SeedOperation(
@@ -829,7 +861,15 @@ class NovelOrchestrator:
                     if cid is None:
                         node = cg.get_node(delta.id) or cg.find_node_by_name(delta.id)
                         cid = node.char_id if node is not None else delta.id
-                    char_states[cid] = {"arc_stage_progress": delta.arc_stage_progress}
+                    state_entry: dict[str, Any] = {"arc_stage_progress": delta.arc_stage_progress}
+                    if delta.stress_level is not None:
+                        state_entry["stress_level"] = delta.stress_level
+                    if delta.moral_position is not None:
+                        state_entry["moral_position"] = delta.moral_position
+                    if delta.location_change:
+                        parts = delta.location_change.split("→")
+                        state_entry["location"] = parts[-1].strip() if len(parts) > 1 else delta.location_change
+                    char_states[cid] = state_entry
                 tl.store_snapshot(chapter_id, "", char_states, {}, [])
 
                 # Register flashback if present (Wave 5)
@@ -839,7 +879,10 @@ class NovelOrchestrator:
                 fb = pov_decision_for_fb.get("flashback_annotation") or n4_decision.get("flashback_annotation")
                 if not isinstance(fb, dict):
                     fb = {}
-                if fb.get("enabled"):
+                fb_flag = pov_decision_for_fb.get("flashback_enabled") or n4_decision.get("flashback_enabled")
+                if isinstance(fb_flag, str):
+                    fb_flag = fb_flag.strip().lower() in ("true", "yes", "1")
+                if fb.get("enabled") or fb_flag is True:
                     tl.add_flashback(
                         present_chapter=chapter_id,
                         story_time=fb.get("story_time", ""),
@@ -860,14 +903,35 @@ class NovelOrchestrator:
             if not isinstance(pov_decision, dict):
                 pov_decision = {}
             selected_pov = pov_decision.get("selected_pov") or "PROTAG"
-            pov_reg.assign_chapter(chapter_id, selected_pov)
+            if not isinstance(selected_pov, str) or not selected_pov.strip():
+                selected_pov = "PROTAG"
+            distance = pov_decision.get("narrative_distance")
+            if not isinstance(distance, str) or not distance.strip():
+                distance = "close"
+            existing_pov = pov_reg.load()
+            registered_ids = {
+                pc.get("char_id")
+                for pc in existing_pov.get("pov_characters", [])
+                if isinstance(pc, dict)
+            }
+            if selected_pov not in registered_ids:
+                pov_reg.register_pov(selected_pov, chapter_id, distance=distance)
+            pov_reg.assign_chapter(chapter_id, selected_pov, distance=distance)
 
             # Update POV knowledge_model from chapter revelations
             if chapter_summary:
                 pov_data = pov_reg.load()
                 for pc in pov_data.get("pov_characters", []):
-                    if pc.get("char_id") == selected_pov:
-                        pc.setdefault("knowledge_model", {}).setdefault("known_events", []).extend(chapter_event_ids)
+                    if isinstance(pc, dict) and pc.get("char_id") == selected_pov:
+                        knowledge_model = pc.get("knowledge_model")
+                        if not isinstance(knowledge_model, dict):
+                            knowledge_model = {}
+                            pc["knowledge_model"] = knowledge_model
+                        known_events = knowledge_model.get("known_events")
+                        if not isinstance(known_events, list):
+                            known_events = []
+                            knowledge_model["known_events"] = known_events
+                        known_events.extend(chapter_event_ids)
                         break
                 pov_reg.save(pov_data)
         except Exception:
@@ -960,11 +1024,21 @@ class NovelOrchestrator:
         L1Compressor(project_dir).save()
 
         # N3 -> Psycho_Matrix: character_states to runtime_state
-        n3_audit = result.get("n3_character_audit", {})
-        character_states = n3_audit.get("character_states", {})
+        n3_audit = result.get("n3_character_audit")
+        if not isinstance(n3_audit, dict):
+            n3_audit = {}
+        raw_character_states = n3_audit.get("character_states")
+        character_states = {
+            char_name: state_data
+            for char_name, state_data in raw_character_states.items()
+            if isinstance(char_name, str) and isinstance(state_data, dict)
+        } if isinstance(raw_character_states, dict) else {}
         pm = l2_store.read("Psycho_Matrix")
         if pm:
-            protagonist = pm.payload.get("protagonist", {})
+            protagonist = pm.payload.get("protagonist")
+            if not isinstance(protagonist, dict):
+                protagonist = {}
+                pm.payload["protagonist"] = protagonist
             # Auto-create protagonist from first character_state if init was empty
             if not protagonist.get("name") and character_states:
                 first_name = next(iter(character_states))
@@ -973,10 +1047,13 @@ class NovelOrchestrator:
                 pm.payload["protagonist"] = protagonist
                 logger.info("Psycho_Matrix protagonist auto-created from Agent 3 runtime: %s", first_name)
 
+            supporting = pm.payload.get("supporting")
+            if not isinstance(supporting, list):
+                supporting = []
             for char_name, state_data in character_states.items():
                 found = False
-                for char in pm.payload.get("supporting", []):
-                    if char.get("name") == char_name:
+                for char in supporting:
+                    if isinstance(char, dict) and char.get("name") == char_name:
                         char["runtime_state"] = state_data
                         found = True
                         break
@@ -988,33 +1065,44 @@ class NovelOrchestrator:
         # N3 -> Voice_Fingerprints: accumulate updates from character_states
         vf = l2_store.read("Voice_Fingerprints")
         if vf:
-            updates = vf.payload.setdefault("updates", [])
-            character_states = n3_audit.get("character_states", {})
+            updates = vf.payload.get("updates")
+            if not isinstance(updates, list):
+                updates = []
+                vf.payload["updates"] = updates
             for char_name, state_data in character_states.items():
-                if isinstance(state_data, dict):
-                    fp_update = state_data.get("linguistic_fingerprint_update", "")
-                    if fp_update:
-                        updates.append({"character": char_name, "update": fp_update})
+                fp_update = state_data.get("linguistic_fingerprint_update", "")
+                if isinstance(fp_update, str) and fp_update:
+                    updates.append({"character": char_name, "update": fp_update})
             vf.updated_by = "final-commit"
             l2_store.write(vf)
 
         # N9 -> Thematic_Anchor
-        n9_report = result.get("n9_critic_report", {})
+        n9_report = result.get("n9_critic_report")
+        if not isinstance(n9_report, dict):
+            n9_report = {}
         ta = l2_store.read("Thematic_Anchor")
         if ta:
             re_anchor = n9_report.get("theme_re_anchor指令", "")
             if re_anchor:
                 ta.payload["last_re_anchor指令"] = re_anchor
-            ta.payload.setdefault("golden_lines_archive", []).extend(n9_report.get("golden_lines", []))
+            golden_lines = _string_list(n9_report.get("golden_lines"))
+            if golden_lines:
+                archive = ta.payload.get("golden_lines_archive")
+                if not isinstance(archive, list):
+                    archive = []
+                    ta.payload["golden_lines_archive"] = archive
+                archive.extend(golden_lines)
             ta.updated_by = "final-commit"
             l2_store.write(ta)
 
         # N10 -> Visual_DNA
-        n10_output = result.get("n10_cover_output", {})
+        n10_output = result.get("n10_cover_output")
+        if not isinstance(n10_output, dict):
+            n10_output = {}
         vd = l2_store.read("Visual_DNA")
         if vd:
-            visual_dna = n10_output.get("visual_style_dna", {})
-            if visual_dna:
+            visual_dna = n10_output.get("visual_style_dna")
+            if isinstance(visual_dna, dict) and visual_dna:
                 vd.payload.update(visual_dna)
             vd.updated_by = "final-commit"
             l2_store.write(vd)

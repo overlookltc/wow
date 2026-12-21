@@ -197,39 +197,88 @@ def resolve_project_location(workspace: Path, project_id: str) -> tuple[Path, st
 
 def parse_frontmatter(text: str) -> tuple[dict[str, Any], str]:
     """Parse Markdown frontmatter. Returns (metadata_dict, body_text)."""
-    if not text.startswith("---"):
+    if not isinstance(text, str):
+        return {}, str(text)
+    lines = text.splitlines(keepends=True)
+    if not lines or not re.fullmatch(r"---\s*", lines[0].rstrip("\r\n")):
         return {}, text
-    parts = text.split("---", 2)
-    if len(parts) < 3:
+    end_index = None
+    for index in range(1, len(lines)):
+        if re.fullmatch(r"---\s*", lines[index].rstrip("\r\n")):
+            end_index = index
+            break
+    if end_index is None:
         return {}, text
+    header_text = "".join(lines[1:end_index])
+    body = "".join(lines[end_index + 1:]).strip()
     meta: dict[str, Any] = {}
-    for line in parts[1].strip().splitlines():
+    for line in header_text.strip().splitlines():
         if ":" in line:
             key, val = line.split(":", 1)
             meta[key.strip()] = val.strip()
-    return meta, parts[2].strip()
+    return meta, body
 
 
-def extract_json(raw: str) -> str:
-    """Resiliently extract JSON from LLM output.
+def _json_priority(data: dict | list) -> int:
+    if isinstance(data, dict):
+        return 2
 
-    Handles:
-    - JSON wrapped in ```json ... ``` code blocks
-    - JSON with explanatory preamble/postamble
-    - Clean JSON (returned as-is)
-    """
-    if not raw:
-        return raw
-    # Try markdown code block: ```json ... ```
-    m = re.search(r"```(?:json)?\s*([\s\S]*?)```", raw)
-    if m:
-        return m.group(1).strip()
-    # Find first { to last }
-    start = raw.find("{")
-    end = raw.rfind("}")
-    if start >= 0 and end > start:
-        return raw[start : end + 1]
-    return raw
+    def contains_dict(items: list) -> bool:
+        return any(
+            isinstance(item, dict)
+            or (isinstance(item, list) and contains_dict(item))
+            for item in items
+        )
+
+    if data and contains_dict(data):
+        return 2
+    return 1
+
+
+def extract_json(raw: str) -> dict | list | None:
+    """Resiliently extract a JSON object/array from LLM output."""
+    text = raw if isinstance(raw, str) else ""
+    if not text:
+        return None
+
+    candidates: list[str] = []
+    for match in re.finditer(r"```(?:json)?\s*([\s\S]*?)```", text):
+        block = match.group(1).strip()
+        if block:
+            candidates.append(block)
+    candidates.append(text)
+
+    decoder = json.JSONDecoder()
+    best: dict | list | None = None
+    best_priority = -1
+    for candidate in candidates:
+        pos = 0
+        length = len(candidate)
+        while pos < length:
+            obj_pos = candidate.find("{", pos)
+            arr_pos = candidate.find("[", pos)
+            if obj_pos < 0:
+                start = arr_pos
+            elif arr_pos < 0:
+                start = obj_pos
+            else:
+                start = min(obj_pos, arr_pos)
+            if start < 0:
+                break
+            try:
+                data, end = decoder.raw_decode(candidate, start)
+            except json.JSONDecodeError:
+                pos = start + 1
+                continue
+            if isinstance(data, (dict, list)):
+                priority = _json_priority(data)
+                if priority > best_priority:
+                    best = data
+                    best_priority = priority
+                    if priority == 2:
+                        return best
+            pos = end if end > start else start + 1
+    return best
 
 
 def atomic_write_json(path: Path, data: Any, indent: int = 2, ensure_ascii: bool = True) -> None:

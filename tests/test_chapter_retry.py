@@ -36,7 +36,7 @@ N4 = '{"branch_type": "conservative"}'
 N5 = '{"chapter_id": "CH_001", "structural_role": "setup", "state_deltas": {}}'
 N3 = '{"consistency_score": 9}'
 N6 = '{"scenes": []}'
-N8_PASS = '{"verdict": "Pass", "scores": {"logic_consistency": 8}}'
+N8_PASS = '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 8, "information_density": 8, "thematic_alignment": 8}}'
 N9_PASS = '{"overall_verdict": "Pass", "scores": {"prose_quality": 8}}'
 N10 = '{"cover_image_prompt": "x"}'
 

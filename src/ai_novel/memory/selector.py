@@ -135,6 +135,20 @@ class L0Selector:
         active_characters = set(_extract_active_characters(task_input))
         if not active_characters:
             return hits
+        try:
+            nodes = self.l2.read_payload("Character_Graph").get("nodes", [])
+        except Exception:
+            nodes = []
+        if isinstance(nodes, list):
+            for node in nodes:
+                if not isinstance(node, dict):
+                    continue
+                char_id = node.get("char_id")
+                name = node.get("name")
+                if isinstance(char_id, str) and char_id in active_characters and isinstance(name, str) and name:
+                    active_characters.add(name)
+                elif isinstance(name, str) and name in active_characters and isinstance(char_id, str) and char_id:
+                    active_characters.add(char_id)
 
         filtered: list[dict[str, Any]] = []
         for hit in hits:

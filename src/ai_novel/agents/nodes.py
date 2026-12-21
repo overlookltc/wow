@@ -25,19 +25,13 @@ def _normalize_verdict(value: Any) -> str | None:
 
 
 def _parse_review(raw: str) -> dict[str, Any] | None:
-    try:
-        data = json.loads(extract_json(raw))
-    except (json.JSONDecodeError, TypeError):
-        return None
+    data = extract_json(raw)
     return data if isinstance(data, dict) else None
 
 
 def _parse_node_output(raw: str, node: str, chapter_seq: int) -> dict[str, Any] | None:
     """Parse a non-gate node's JSON output; log and return None when unusable."""
-    try:
-        data = json.loads(extract_json(raw or ""))
-    except (json.JSONDecodeError, TypeError):
-        data = None
+    data = extract_json(raw or "")
     if not isinstance(data, dict):
         logger.warning("%s output unparseable for chapter %s; using defaults", node, chapter_seq)
         return None
@@ -54,6 +48,8 @@ def _mark_fallback(state: ChapterState, node: str, reason: str | None) -> dict[s
 
 def character_veto(audit: dict[str, Any]) -> bool:
     """True when N3 vetoed beats: the explicit flag, or any listed vetoed_beats."""
+    if not isinstance(audit, dict):
+        return False
     flag = audit.get("veto_power_exercised")
     if isinstance(flag, str):
         flag = flag.strip().lower() in ("true", "yes", "1")
@@ -63,9 +59,13 @@ def character_veto(audit: dict[str, Any]) -> bool:
 
 def veto_reason(audit: dict[str, Any], limit: int = 600) -> str:
     """One-line summary of an N3 veto, used as a revision note for N5."""
+    if not isinstance(audit, dict):
+        audit = {}
     parts: list[str] = []
-    for beat in audit.get("vetoed_beats") or []:
-        parts.append(json.dumps(beat, ensure_ascii=False) if isinstance(beat, (dict, list)) else str(beat))
+    vetoed_beats = audit.get("vetoed_beats")
+    if isinstance(vetoed_beats, list):
+        for beat in vetoed_beats:
+            parts.append(json.dumps(beat, ensure_ascii=False) if isinstance(beat, (dict, list)) else str(beat))
     for key in ("corrected_beat", "修正建议"):
         value = audit.get(key)
         if value:
@@ -86,8 +86,13 @@ def _run_review(llm: LLMType, ctx: str, verdict_key: str, reviewer: str) -> dict
         report = _parse_review(llm(ctx))
         if report is not None:
             verdict = _normalize_verdict(report.get(verdict_key))
+            scores = report.get("scores")
+            if scores is not None and not isinstance(scores, dict):
+                continue
             if verdict is not None:
                 report[verdict_key] = verdict
+                if scores is None:
+                    report["scores"] = {}
                 return report
     logger.warning("%s returned no usable verdict after retry; failing closed with Revise", reviewer)
     return {
@@ -179,12 +184,13 @@ def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
         reason = None
         if parsed is None:
             reason = "unparseable output"
-        elif BeatSheet.is_template_regurgitation(parsed):
-            logger.warning("N5 echoed the prompt template for chapter %s; using default skeleton", state.chapter_seq)
-            reason = "template regurgitation"
-        if reason is None:
+        else:
             try:
-                beat_sheet = BeatSheet(**parsed)
+                if BeatSheet.is_template_regurgitation(parsed):
+                    logger.warning("N5 echoed the prompt template for chapter %s; using default skeleton", state.chapter_seq)
+                    reason = "template regurgitation"
+                else:
+                    beat_sheet = BeatSheet(**parsed)
             except Exception:
                 logger.warning("N5 beat sheet invalid for chapter %s; using default skeleton", state.chapter_seq, exc_info=True)
                 reason = "invalid beat sheet"
@@ -216,9 +222,12 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
         fb_annotation = pov_decision.get("flashback_annotation") or n4_state.get("flashback_annotation")
         if not isinstance(fb_annotation, dict):
             fb_annotation = {}
-        if fb_annotation.get("enabled"):
+        fb_flag = pov_decision.get("flashback_enabled") or n4_state.get("flashback_enabled")
+        if isinstance(fb_flag, str):
+            fb_flag = fb_flag.strip().lower() in ("true", "yes", "1")
+        if fb_annotation.get("enabled") or fb_flag is True:
             target_chapter = fb_annotation.get("target_chapter", "")
-            if target_chapter:
+            if isinstance(target_chapter, str) and target_chapter:
                 from ai_novel.memory.timeline_engine import TimelineEngine
                 tl_root = l1_buffer.root if l1_buffer else None
                 if tl_root:

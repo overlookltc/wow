@@ -9,14 +9,30 @@ from ai_novel.memory.l1_compressor import L1Compressor
 from ai_novel.memory.selector import L0Selector
 
 
+def _format_collection(value: Any, *, separator: str = ", ", limit: int = 4) -> str:
+    if value is None:
+        return ""
+    if isinstance(value, str):
+        return value
+    items = value if isinstance(value, (list, tuple)) else [value]
+    formatted: list[str] = []
+    for item in items[:limit]:
+        if isinstance(item, dict):
+            label = item.get("name") or item.get("label")
+            formatted.append(str(label) if label is not None else str(item))
+        elif item is not None:
+            formatted.append(str(item))
+    return separator.join(formatted)
+
+
 def _format_world_codex(payload: dict[str, Any]) -> str:
     parts = []
     setting = payload.get("setting", "")
     if setting:
         parts.append(f"The world: {setting}")
-    factions = payload.get("factions", [])
+    factions = _format_collection(payload.get("factions"), separator="; ", limit=4)
     if factions:
-        parts.append(f"Factions you can reference: {'; '.join(factions[:4])}")
+        parts.append(f"Factions you can reference: {factions}")
     mechanism = payload.get("core_mechanism", {})
     if isinstance(mechanism, dict):
         src = mechanism.get("source", "")
@@ -34,9 +50,9 @@ def _format_genre_engine(payload: dict[str, Any]) -> str:
     sub = payload.get("sub_genre", "")
     if genre:
         parts.append(f"Genre: {genre}" + (f" / {sub}" if sub else ""))
-    tropes = payload.get("tropes", [])
+    tropes = _format_collection(payload.get("tropes"), separator=", ", limit=4)
     if tropes:
-        parts.append(f"Key tropes to honor: {', '.join(tropes[:4])}")
+        parts.append(f"Key tropes to honor: {tropes}")
     tone = payload.get("tone", "")
     if tone:
         parts.append(f"Tone: {tone}")
@@ -121,7 +137,7 @@ def assemble_context(
 {l3_sections}
   </rag_injections>
   <current_task>
-{json.dumps(task_input, ensure_ascii=False, sort_keys=True)}
+{json.dumps(task_input, ensure_ascii=False, sort_keys=True, default=str)}
   </current_task>
 </context_assembly>"""
     return xml

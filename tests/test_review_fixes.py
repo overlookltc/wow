@@ -47,7 +47,7 @@ INIT_RESPONSES = [
     '{"name": "配角A"}, {"name": "配角B"}, {"name": "配角C"}, {"name": "配角D"}]}',
 ]
 
-N8_PASS = '{"verdict": "Pass", "scores": {"logic_consistency": 8}}'
+N8_PASS = '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 8, "information_density": 8, "thematic_alignment": 8}}'
 N9_PASS = '{"overall_verdict": "Pass", "scores": {"prose_quality": 8}}'
 
 

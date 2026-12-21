@@ -99,6 +99,8 @@ class CharacterGraph:
     def get_characters_needing_attention(self) -> list[dict[str, Any]]:
         results: list[dict[str, Any]] = []
         for n in self.nodes:
+            if n.lifecycle.status != "active":
+                continue
             reasons: list[str] = []
             if n.lifecycle.chapters_since_last >= _DORMANCY_THRESHOLD and n.tier in ("S", "A"):
                 reasons.append(f"已{n.lifecycle.chapters_since_last}章未出场")
@@ -126,7 +128,13 @@ class CharacterGraph:
                 setattr(canonical, field, getattr(earlier, field))
         default_sentiment = {"from_perspective": 0.0, "to_perspective": 0.0}
         if canonical.sentiment == default_sentiment and earlier.sentiment != default_sentiment:
-            canonical.sentiment = dict(earlier.sentiment)
+            if canonical.from_id != earlier.from_id:
+                canonical.sentiment = {
+                    "from_perspective": earlier.sentiment.get("to_perspective", 0.0),
+                    "to_perspective": earlier.sentiment.get("from_perspective", 0.0),
+                }
+            else:
+                canonical.sentiment = dict(earlier.sentiment)
 
     def _dedupe_edges(self) -> None:
         """Collapse historical duplicates; the last edge in the list is canonical."""
@@ -249,6 +257,7 @@ class CharacterGraph:
         node.lifecycle.status = "retired"
         node.lifecycle.exit_chapter = chapter
         node.lifecycle.exit_reason = reason
+        node.lifecycle.dormancy_warning = False
         return True
 
     def mark_deceased(self, char_id: str, reason: str, chapter: str) -> bool:
@@ -258,11 +267,12 @@ class CharacterGraph:
         node.lifecycle.status = "deceased"
         node.lifecycle.exit_chapter = chapter
         node.lifecycle.exit_reason = reason
+        node.lifecycle.dormancy_warning = False
         return True
 
     def update_metrics(self) -> None:
         active = [n for n in self.nodes if n.lifecycle.status == "active"]
-        dormant = [n for n in self.nodes if n.lifecycle.dormancy_warning]
+        dormant = [n for n in self.nodes if n.lifecycle.status == "active" and n.lifecycle.dormancy_warning]
         deceased = [n for n in self.nodes if n.lifecycle.status == "deceased"]
         self.global_metrics = {
             "total_characters": len(self.nodes),

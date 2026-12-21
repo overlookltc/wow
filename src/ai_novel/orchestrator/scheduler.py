@@ -28,7 +28,7 @@ def resolve_timezone(name: str | None) -> ZoneInfo:
     raw = name or DEFAULT_TIMEZONE
     try:
         return ZoneInfo(raw)
-    except (ZoneInfoNotFoundError, ValueError):
+    except (ZoneInfoNotFoundError, ValueError, TypeError):
         logger.warning("invalid scheduler timezone %r; using %s", raw, DEFAULT_TIMEZONE)
         return ZoneInfo(DEFAULT_TIMEZONE)
 
@@ -177,6 +177,12 @@ def find_free_slots(
     Returns slots of at least window_hours duration in (start_hour, end_hour) format.
     All values are in the 0-24 range.
     """
+    if (
+        isinstance(window_hours, bool)
+        or not isinstance(window_hours, (int, float))
+        or window_hours <= 0
+    ):
+        return []
     # Convert occupied windows (which may exceed 24 for cross-midnight) to 0-24 segments
     segments: list[tuple[float, float]] = []
     for s, e in occupied_windows:

@@ -80,17 +80,33 @@ class BeatSheet(BaseModel):
     def _normalize_tension_profile(cls, value: Any) -> dict[str, Any]:
         return value if isinstance(value, dict) else {}
 
+    @field_validator("plot_choice", mode="before")
+    @classmethod
+    def _normalize_plot_choice(cls, value: Any) -> dict[str, Any]:
+        return value if isinstance(value, dict) else {}
+
     @classmethod
     def is_template_regurgitation(cls, data: dict[str, Any]) -> bool:
-        """Detect LLM template regurgitation — placeholder 'string' values."""
-        if data.get("structural_role", "").strip().lower() == "string":
+        """Detect LLM template regurgitation — placeholder values."""
+        if not isinstance(data, dict):
+            return False
+
+        def is_placeholder(value: Any) -> bool:
+            if not isinstance(value, str):
+                return False
+            stripped = value.strip()
+            if stripped.lower() == "string":
+                return True
+            return len(stripped) >= 2 and stripped.startswith("<") and stripped.endswith(">")
+
+        if is_placeholder(data.get("structural_role")):
             return True
-        if data.get("chapter_id", "").strip().lower() == "string":
+        if is_placeholder(data.get("chapter_id")):
             return True
-        beats = data.get("atomic_beats", [])
-        if beats and len(beats) == 1 and isinstance(beats[0], dict):
+        beats = data.get("atomic_beats")
+        if isinstance(beats, list) and len(beats) == 1 and isinstance(beats[0], dict):
             b = beats[0]
-            if all(str(b.get(k, "")).strip().lower() == "string" for k in ("beat_id", "action", "function")):
+            if all(is_placeholder(b.get(k)) for k in ("beat_id", "action", "function")):
                 return True
         return False
 
@@ -292,6 +308,13 @@ class SeedOperation(BaseModel):
     reason: str = ""
     chapter: str = ""
 
+    @field_validator("reason", "chapter", mode="before")
+    @classmethod
+    def _normalize_null_text(cls, value: Any) -> str:
+        if value is None:
+            return ""
+        return value if isinstance(value, str) else str(value)
+
 
 class TimelineEvent(BaseModel):
     event_id: str
@@ -484,7 +507,7 @@ class EnhancedDirection(BaseModel):
                 base["protagonist_flaw"] = self.protagonist_flaw
             if self.antagonist_concept:
                 base["antagonist_hint"] = self.antagonist_concept
-            if self.supporting_count:
+            if self.supporting_count is not None:
                 base["supporting_count"] = str(self.supporting_count)
             if self.core_relationship:
                 base["core_relationship"] = self.core_relationship

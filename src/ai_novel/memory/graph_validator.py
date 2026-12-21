@@ -70,6 +70,8 @@ class GraphValidator:
     def check_arc_stagnation(self) -> list[dict[str, Any]]:
         issues = []
         for n in self.cg.nodes:
+            if n.lifecycle.status != "active":
+                continue
             if n.tier not in ("S", "A", "B"):
                 continue
             if n.lifecycle.chapters_since_last >= 15 and n.arc.progress_percent < 80:

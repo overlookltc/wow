@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -151,11 +152,21 @@ class TimelineEngine:
     def get_events_since(self, chapter: str, event_type: str | None = None) -> list[dict[str, Any]]:
         data = self.load()
         events = data.get("events", [])
-        start_idx = 0
-        for i, e in enumerate(events):
-            if e.get("chapter") == chapter:
-                start_idx = i + 1
-        result = events[start_idx:]
+
+        def chapter_number(value: Any) -> int | None:
+            match = re.search(r"(\d+)\s*$", str(value or ""))
+            return int(match.group(1)) if match else None
+
+        target = chapter_number(chapter)
+        if target is None:
+            result = []
+        else:
+            result = [
+                e for e in events
+                if isinstance(e, dict)
+                and (num := chapter_number(e.get("chapter"))) is not None
+                and num > target
+            ]
         if event_type:
             result = [e for e in result if e.get("event_type") == event_type]
         return result

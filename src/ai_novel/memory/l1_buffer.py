@@ -1,4 +1,5 @@
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -34,6 +35,8 @@ class L1Buffer:
         self._save(self._beats_path, data)
 
     def get_recent_beat_sheets(self, limit: int = 3) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
         data = self._load(self._beats_path)
         return data.get("entries", [])[-limit:]
 
@@ -52,10 +55,14 @@ class L1Buffer:
         self._save(self._prose_path, data)
 
     def get_recent_events(self, limit: int = 5) -> list[str]:
+        if limit <= 0:
+            return []
         data = self._load(self._events_path)
         return data.get("entries", [])[-limit:]
 
     def get_recent_prose(self, limit: int = 2) -> list[dict[str, Any]]:
+        if limit <= 0:
+            return []
         data = self._load(self._prose_path)
         return data.get("entries", [])[-limit:]
 
@@ -72,4 +79,16 @@ class L1Buffer:
         if chapter_range is None:
             return entries
         start, end = chapter_range
-        return [e for e in entries if start <= int(e.get("chapter_id", "CH_000").split("_")[-1]) <= end]
+        result: list[dict[str, Any]] = []
+        for entry in entries:
+            if not isinstance(entry, dict):
+                continue
+            raw_id = entry.get("chapter_id")
+            if not isinstance(raw_id, str):
+                continue
+            match = re.search(r"(\d+)\s*$", raw_id)
+            if match is None:
+                continue
+            if start <= int(match.group(1)) <= end:
+                result.append(entry)
+        return result

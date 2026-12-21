@@ -56,6 +56,7 @@ class TensionTracker:
             verdict = "REJECT"
             reason = f"Breathing chapter required but tension={avg:.1f} > {_BREATHING_MAX_TENSION}"
             curve["alerts"].append(reason)
+            curve["on_track"] = False
             data["current_curve"] = curve
             self.save(data)
             return {"verdict": verdict, "reason": reason, "curve": curve}

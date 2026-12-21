@@ -1,5 +1,6 @@
 import json
 import logging
+import re
 from pathlib import Path
 from typing import Any
 
@@ -95,12 +96,42 @@ class L3Builder:
             self.index_chapter(chapter_id, prose)
 
     @staticmethod
+    def _split_overlong(paragraph: str) -> list[str]:
+        pieces: list[str] = []
+        buffer = ""
+        for sentence in re.split(r"(?<=[。！？.!?])", paragraph):
+            if not sentence:
+                continue
+            if len(sentence) > _CHUNK_MAX_CHARS:
+                if buffer:
+                    pieces.append(buffer)
+                    buffer = ""
+                for start in range(0, len(sentence), _CHUNK_MAX_CHARS):
+                    pieces.append(sentence[start:start + _CHUNK_MAX_CHARS])
+            elif buffer and len(buffer) + len(sentence) > _CHUNK_MAX_CHARS:
+                pieces.append(buffer)
+                buffer = sentence
+            else:
+                buffer += sentence
+        if buffer:
+            pieces.append(buffer)
+        return pieces
+
+    @staticmethod
     def _chunk_text(prose: str) -> list[str]:
-        paragraphs = [p.strip() for p in prose.split("\n\n") if p.strip()]
+        if not isinstance(prose, str) or not prose.strip():
+            return []
+        paragraphs = [p.strip() for p in re.split(r"\n+", prose) if p.strip()]
+        pieces: list[str] = []
+        for para in paragraphs:
+            if len(para) <= _CHUNK_MAX_CHARS:
+                pieces.append(para)
+            else:
+                pieces.extend(L3Builder._split_overlong(para))
         chunks: list[str] = []
         current = ""
-        for para in paragraphs:
-            if len(current) + len(para) > _CHUNK_MAX_CHARS and current:
+        for para in pieces:
+            if current and len(current) + 1 + len(para) > _CHUNK_MAX_CHARS:
                 chunks.append(current)
                 current = para
             else:

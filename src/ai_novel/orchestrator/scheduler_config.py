@@ -34,9 +34,22 @@ class SchedulerConfig:
 
     def read(self) -> dict[str, Any]:
         try:
-            return json.loads(self.path.read_text(encoding="utf-8"))
-        except (json.JSONDecodeError, FileNotFoundError):
+            raw = json.loads(self.path.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
             return dict(DEFAULT_CONFIG)
+        if not isinstance(raw, dict):
+            return dict(DEFAULT_CONFIG)
+        result = dict(DEFAULT_CONFIG)
+        for key, default in DEFAULT_CONFIG.items():
+            if key not in raw:
+                continue
+            value = raw[key]
+            if key == "timezone":
+                if isinstance(value, str) and value.strip():
+                    result[key] = value
+            elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                result[key] = value
+        return result
 
     def save(self, data: dict[str, Any]) -> None:
         from ai_novel.utils import atomic_write_json

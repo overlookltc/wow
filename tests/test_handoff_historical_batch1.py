@@ -240,7 +240,8 @@ def test_historical_duplicate_edge_canonical_fills_only_missing_metadata():
     assert edge.last_affected == "CH_002"
     assert edge.affecting_event == "EVT_001"
     assert edge.status == "active"
-    assert edge.sentiment == {"from_perspective": 0.5, "to_perspective": 0.25}
+    # Canonical edge is reversed (CHAR_B -> CHAR_A), so inherited sentiment swaps perspectives.
+    assert edge.sentiment == {"from_perspective": 0.25, "to_perspective": 0.5}
 
 
 # ── 2. BeatSheet.tension_profile normalization ──────────────────────────────

@@ -63,10 +63,7 @@ def _format_enhanced_preferences(direction: EnhancedDirection) -> str:
 def _parse_core_output(raw: str, step: str) -> dict[str, Any]:
     """Parse a core init step's JSON. Unparseable output aborts initialization
     instead of silently creating a project built on empty defaults."""
-    try:
-        data = json.loads(extract_json(raw or ""))
-    except (json.JSONDecodeError, TypeError):
-        data = None
+    data = extract_json(raw or "")
     if not isinstance(data, dict):
         logger.error("%s output unparseable during init (first 200 chars): %r", step, (raw or "")[:200])
         raise InitPhaseError(f"{step} 输出无法解析为 JSON 对象，项目初始化已中止")
@@ -129,19 +126,19 @@ class InitPhaseRunner:
         logger.debug("world-builder raw (first 300 chars): %s", raw[:300])
         data = _parse_core_output(raw, "world-builder")
 
-        # Ensure required fields exist (match Agent 1 prompt output schema)
-        data.setdefault("setting", data.get("setting") or "")
-        data.setdefault("geography_ecology", data.get("geography_ecology") or "")
-        data.setdefault("core_mechanism", data.get("core_mechanism") or {})
-        data.setdefault("society_power_structure", data.get("society_power_structure") or "")
-        data.setdefault("historical_echoes", data.get("historical_echoes") or "")
-        data.setdefault("spatial_topology", data.get("spatial_topology") or {})
-        data.setdefault("dynamic_ecology", data.get("dynamic_ecology") or {})
-        data.setdefault("eras", data.get("eras") or [])
-        data.setdefault("factions", data.get("factions") or [])
-        data.setdefault("magic_system_or_tech_level", data.get("magic_system_or_tech_level") or "")
-        data.setdefault("threats", data.get("threats") or [])
-        data.setdefault("active_locations", [])
+        # Ensure required fields have the expected JSON types even on explicit nulls.
+        _ensure_type(data, "setting", str, "")
+        _ensure_type(data, "geography_ecology", str, "")
+        _ensure_type(data, "core_mechanism", dict, {})
+        _ensure_type(data, "society_power_structure", str, "")
+        _ensure_type(data, "historical_echoes", str, "")
+        _ensure_type(data, "spatial_topology", dict, {})
+        _ensure_type(data, "dynamic_ecology", dict, {})
+        _ensure_type(data, "eras", list, [])
+        _ensure_type(data, "factions", list, [])
+        _ensure_type(data, "magic_system_or_tech_level", str, "")
+        _ensure_type(data, "threats", list, [])
+        _ensure_type(data, "active_locations", list, [])
 
         self._write_l2_payload("World_Codex", data)
         return data
@@ -160,6 +157,9 @@ class InitPhaseRunner:
         raw = self._invoke_llm(ctx)
         logger.debug("narrative-designer-init raw output (first 200 chars): %s", raw[:200])
         data = _parse_core_output(raw, "narrative-designer-init")
+        _ensure_type(data, "themes", list, [])
+        _ensure_type(data, "volume_structure", list, [])
+        _ensure_type(data, "seeds", list, [])
         self._write_l2_payload("Story_Graph", data)
         return data
 
@@ -188,9 +188,10 @@ class InitPhaseRunner:
         logger.debug("character-psychologist-init raw (first 300 chars): %s", raw[:300])
         data = _parse_core_output(raw, "character-psychologist-init")
 
-        data.setdefault("protagonist", data.get("protagonist") or {})
-        data.setdefault("supporting", data.get("supporting") or [])
-        data.setdefault("relationship_web", data.get("relationship_web") or "")
+        _ensure_type(data, "protagonist", dict, {})
+        _ensure_type(data, "supporting", list, [])
+        data["supporting"] = [c for c in data["supporting"] if isinstance(c, dict)]
+        _ensure_type(data, "relationship_web", str, "")
 
         self._write_l2_payload("Psycho_Matrix", data)
         return data
@@ -199,7 +200,8 @@ class InitPhaseRunner:
         from ai_novel.memory.character_graph import CharacterGraph
 
         cg = CharacterGraph()
-        protagonist = psycho.get("protagonist", {})
+        protagonist = psycho.get("protagonist") if isinstance(psycho.get("protagonist"), dict) else {}
+        supporting = psycho.get("supporting") if isinstance(psycho.get("supporting"), list) else []
 
         # Build name → ID map and ID list
         node_ids: list[str] = []
@@ -211,8 +213,8 @@ class InitPhaseRunner:
                 tier="S",
             )
             node_ids.append("PROTAG")
-        for i, char in enumerate(psycho.get("supporting", [])):
-            if char.get("name"):
+        for i, char in enumerate(supporting):
+            if isinstance(char, dict) and char.get("name"):
                 cid = f"CHAR_{chr(65 + i)}"
                 tier = "A" if i < 2 else "B"
                 cg.get_or_create_node(cid, name=char.get("name", f"角色{i}"), char_type="supporting", tier=tier)
@@ -242,16 +244,25 @@ class InitPhaseRunner:
         story = self.l2.read_payload("Story_Graph")
         psycho = self.l2.read_payload("Psycho_Matrix")
 
-        title_candidates = list(genre.get("title_candidates", [])) if isinstance(genre.get("title_candidates"), (list, tuple)) else []
+        raw_titles = genre.get("title_candidates")
+        title_candidates = [
+            item.strip()
+            for item in raw_titles
+            if isinstance(item, str) and item.strip()
+        ] if isinstance(raw_titles, (list, tuple)) else []
         while len(title_candidates) < 3:
             title_candidates.append("待定")
 
-        volume_structure = story.get("volume_structure") or []
+        volume_structure = story.get("volume_structure")
         if not isinstance(volume_structure, (list, tuple)):
             volume_structure = []
-        first_volume = volume_structure[0] if volume_structure else {"chapters": 10, "summary": "待定"}
+        first_volume = next(
+            (item for item in volume_structure if isinstance(item, dict)),
+            {"chapters": 10, "summary": "待定"},
+        )
 
         preferences_block = _format_enhanced_preferences(preferences) if preferences else ""
+        protagonist_card = psycho.get("protagonist") if isinstance(psycho.get("protagonist"), dict) else {}
         proposal = f"""# 《创作方案确认书》
 
 ## 创作方向
@@ -269,7 +280,7 @@ class InitPhaseRunner:
 {json.dumps(world, ensure_ascii=False, indent=2)}
 
 ## 主角人设卡
-{json.dumps(psycho.get('protagonist', {}), ensure_ascii=False, indent=2)}
+{json.dumps(protagonist_card, ensure_ascii=False, indent=2)}
 
 ## 第一卷粗纲（{first_volume.get('chapters', 10)} 章）
 {first_volume.get('summary', '待定')}
@@ -317,11 +328,12 @@ class InitPhaseRunner:
 
     def _init_voice_fingerprints(self, psycho: dict[str, Any]) -> None:
         fingerprints = {}
-        protagonist = psycho.get("protagonist", {})
+        protagonist = psycho.get("protagonist") if isinstance(psycho.get("protagonist"), dict) else {}
         if protagonist and "linguistic_fingerprint" in protagonist:
             fingerprints[protagonist.get("name", "protagonist")] = protagonist["linguistic_fingerprint"]
-        for char in psycho.get("supporting", []):
-            if "linguistic_fingerprint" in char:
+        supporting = psycho.get("supporting") if isinstance(psycho.get("supporting"), list) else []
+        for char in supporting:
+            if isinstance(char, dict) and "linguistic_fingerprint" in char:
                 fingerprints[char.get("name", "unknown")] = char["linguistic_fingerprint"]
         self._write_l2_payload("Voice_Fingerprints", {"fingerprints": fingerprints, "updates": []})
 
@@ -335,8 +347,8 @@ class InitPhaseRunner:
         self._write_l2_payload("Prose_Style_Guide", payload)
 
     def _init_visual_dna(self, genre: dict[str, Any], world: dict[str, Any]) -> None:
-        tone = genre.get("tone", "")
-        setting = world.get("setting", "")
+        tone = genre.get("tone") if isinstance(genre.get("tone"), str) else ""
+        setting = world.get("setting") if isinstance(world.get("setting"), str) else ""
         payload = {
             "art_style": f"{genre.get('genre', '')} - {genre.get('sub_genre', '')}",
             "color_palette": _derive_color_palette(tone, setting),
@@ -346,8 +358,9 @@ class InitPhaseRunner:
         self._write_l2_payload("Visual_DNA", payload)
 
     def _init_thematic_anchor(self, story: dict[str, Any]) -> None:
+        themes = story.get("themes")
         payload = {
-            "themes": story.get("themes", []),
+            "themes": themes if isinstance(themes, list) else [],
             "golden_lines_archive": [],
             "last_re_anchor指令": "",
         }
@@ -355,7 +368,8 @@ class InitPhaseRunner:
 
     def _init_timeline_engine(self, _story: dict[str, Any]) -> None:
         world = self.l2.read_payload("World_Codex")
-        eras = world.get("eras", [])
+        eras = world.get("eras") if isinstance(world.get("eras"), list) else []
+        eras = [era for era in eras if isinstance(era, str) and era]
         current_era = eras[0] if eras else ""
         self._write_l2_payload("Timeline_Engine", {
             "calendar": {
@@ -380,12 +394,19 @@ class InitPhaseRunner:
     def _init_seed_pool(self, story: dict[str, Any]) -> None:
         sg_doc = self.l2.read("Story_Graph")
         if sg_doc:
-            sg_doc.payload.setdefault("seed_pool", {"seeds": [], "sub_lines": [], "health": {}, "convergence_protocol": {}})
-            sg_doc.payload.setdefault("active_seeds", [])
+            _ensure_type(sg_doc.payload, "seed_pool", dict, {})
+            seed_pool = sg_doc.payload["seed_pool"]
+            _ensure_type(seed_pool, "seeds", list, [])
+            _ensure_type(seed_pool, "sub_lines", list, [])
+            _ensure_type(seed_pool, "health", dict, {})
+            _ensure_type(seed_pool, "convergence_protocol", dict, {})
+            _ensure_type(sg_doc.payload, "active_seeds", list, [])
 
             # Migrate old seeds[] to seed_pool.seeds[] as structured seeds
-            legacy_seeds = sg_doc.payload.get("seeds", [])
-            if legacy_seeds and not sg_doc.payload["seed_pool"]["seeds"]:
+            legacy_seeds = sg_doc.payload.get("seeds")
+            if not isinstance(legacy_seeds, list):
+                legacy_seeds = []
+            if legacy_seeds and not seed_pool["seeds"]:
                 from ai_novel.models import Seed
                 for i, seed_title in enumerate(legacy_seeds):
                     seed = Seed(
@@ -395,14 +416,15 @@ class InitPhaseRunner:
                         type="main",
                         priority="B",
                     )
-                    sg_doc.payload["seed_pool"]["seeds"].append(seed.model_dump())
+                    seed_pool["seeds"].append(seed.model_dump())
                     sg_doc.payload["active_seeds"].append(str(seed_title))
 
             # Per-volume convergence gates come from a fixed template, not the LLM.
             from ai_novel.memory.seed_manager import build_volume_gates
-            conv = sg_doc.payload["seed_pool"].setdefault("convergence_protocol", {})
-            if not conv.get("per_volume_gates"):
-                conv["per_volume_gates"] = build_volume_gates(story.get("volume_structure"))
+            conv = seed_pool["convergence_protocol"]
+            if not isinstance(conv.get("per_volume_gates"), list) or not conv["per_volume_gates"]:
+                volume_structure = story.get("volume_structure") if isinstance(story, dict) else None
+                conv["per_volume_gates"] = build_volume_gates(volume_structure)
 
             self.l2.write(sg_doc)
 
@@ -420,7 +442,15 @@ class InitPhaseRunner:
         })
 
 
+def _ensure_type(mapping: dict[str, Any], key: str, expected: type, fallback: Any) -> None:
+    value = mapping.get(key)
+    if not isinstance(value, expected):
+        mapping[key] = fallback
+
+
 def _derive_color_palette(tone: str, setting: str) -> str:
+    tone = tone if isinstance(tone, str) else ""
+    setting = setting if isinstance(setting, str) else ""
     combined = (tone + " " + setting).lower()
     if any(w in combined for w in ("grim", "dark", "noir", "悲壮", "暗黑", "黑暗", "沉重")):
         return "暗沉大地色系：石墨灰、锈铁红、深黑、暗巷蓝，高光点缀灰银与琥珀色"

@@ -133,7 +133,17 @@ class SeedManager:
             return False
 
         old_status = seed.status
+        if _STATUS_RANK[op.new_status] < _STATUS_RANK.get(old_status, 0):
+            logger.warning(
+                "Refusing seed status regression for %s: %r -> %r",
+                op.seed_id,
+                old_status,
+                op.new_status,
+            )
+            return False
         if old_status == op.new_status:
+            seed.dormancy_counter = 0
+            seed.recovery = None
             return True
 
         seed.status = op.new_status
@@ -159,6 +169,8 @@ class SeedManager:
     def apply_operations(self, ops: list[dict[str, Any]], chapter: str) -> int:
         count = 0
         for op_dict in ops:
+            if not isinstance(op_dict, dict):
+                continue
             op = SeedOperation(
                 seed_id=op_dict.get("seed_id", ""),
                 new_status=op_dict.get("new_status", ""),

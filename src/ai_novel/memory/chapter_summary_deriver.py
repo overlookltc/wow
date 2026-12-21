@@ -28,31 +28,41 @@ def derive_chapter_summary(
         return None
 
     key_beats = beat_sheet.get("key_beats") or []
-    structural_role = beat_sheet.get("structural_role", "")
+    if not isinstance(key_beats, list):
+        key_beats = []
+    structural_role = beat_sheet.get("structural_role")
+    if not isinstance(structural_role, str):
+        structural_role = ""
 
     summary_text = "；".join(str(b) for b in key_beats[:6]) if key_beats else ""
 
+    limited_beats = key_beats[:5]
     events: list[KeyEvent] = []
-    for i, beat in enumerate(key_beats[:5]):
+    for i, beat in enumerate(limited_beats):
         events.append(KeyEvent(
-            event_type=_infer_event_type(structural_role, i, len(key_beats)),
+            event_type=_infer_event_type(structural_role, i, len(limited_beats)),
             characters_involved=_extract_chars(beat_sheet),
             outcome=str(beat)[:200],
         ))
 
     deltas: list[CharacterDelta] = []
-    n3 = n3_audit or {}
-    for char_name, state in n3.get("character_states", {}).items():
+    n3 = n3_audit if isinstance(n3_audit, dict) else {}
+    character_states = n3.get("character_states")
+    if not isinstance(character_states, dict):
+        character_states = {}
+    for char_name, state in character_states.items():
         if isinstance(state, dict):
             deltas.append(CharacterDelta(
                 id=char_name,
-                stress_level=str(state.get("stress_level", "")),
-                arc_stage_progress=str(state.get("moral_alignment_shift", "")),
-                relationship_change=str(state.get("relationship_delta", "")),
+                stress_level=_text(state.get("stress_level")),
+                arc_stage_progress=_text(state.get("moral_alignment_shift")),
+                relationship_change=_text(state.get("relationship_delta")),
             ))
 
     # Extract new characters from Agent 3's detection
-    new_chars = n3.get("new_characters_detected", [])
+    new_chars = n3.get("new_characters_detected")
+    if not isinstance(new_chars, list):
+        new_chars = []
     new_elements = [
         f"新角色: {c.get('name', '')} ({c.get('role', 'cameo')})"
         for c in new_chars if isinstance(c, dict) and c.get("name")
@@ -66,6 +76,12 @@ def derive_chapter_summary(
         state_changes=StateChanges(character_deltas=deltas),
         new_elements=new_elements,
     )
+
+
+def _text(value: Any) -> str:
+    if value is None:
+        return ""
+    return value if isinstance(value, str) else str(value)
 
 
 def _infer_event_type(role: str, index: int, total: int) -> str:
