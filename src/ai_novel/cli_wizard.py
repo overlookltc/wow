@@ -345,10 +345,11 @@ class InitWizard:
 
     def _reedit_stage(self, n: int) -> None:
         if n == 1:
+            original = self.profile.story_seed
             self.profile.story_seed = ""
             self._stage_1_story_seed()
             if not self.profile.story_seed.strip():
-                self.profile.story_seed = "\uff08\u5f85\u8865\u5145\uff09"
+                self.profile.story_seed = original if original.strip() else "\uff08\u5f85\u8865\u5145\uff09"
         elif n == 2:
             self._stage_2_genre()
         elif n == 3:
@@ -423,25 +424,28 @@ class InitWizard:
         skip_hint = " / [s] \u8df3\u8fc7" if allow_skip else ""
         hint = f"  \u8f93\u5165\u5e8f\u53f7 (1-{len(options)}{skip_hint})" + " \u2192 "
         while True:
-            ans = input(hint).strip().lower()
-            if ans == "s" and allow_skip:
+            raw = input(hint).strip()
+            lowered = raw.lower()
+            if lowered == "s" and allow_skip:
                 print()
                 return None
-            if ans == "q":
+            if lowered == "q":
                 raise SystemExit(0)
             try:
-                idx = int(ans)
+                idx = int(raw)
                 if 1 <= idx <= len(options):
                     if options[idx - 1] == "\u81ea\u884c\u8f93\u5165":
                         val = input("  \u81ea\u884c\u8f93\u5165 \u2192 ").strip()
                         print()
+                        if val.lower() == "q":
+                            raise SystemExit(0)
                         return val if val else None
                     print()
                     return options[idx - 1]
             except ValueError:
-                if ans.strip():
+                if raw:
                     print()
-                    return ans
+                    return raw
             skip_hint = " 或 s" if allow_skip else ""
             print(f"  无效选项，请输入 1-{len(options)}{skip_hint}")
 

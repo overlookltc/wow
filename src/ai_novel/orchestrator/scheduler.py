@@ -508,6 +508,51 @@ class TimeSlottedScheduler:
         cnt = repo.get_chapters_today(proj_dir.name, day=day or self.local_day())
         return cnt >= max_ch
 
+    def reconcile_committed_chapter(
+        self,
+        manifest: ProjectManifest,
+        proj_dir: Path,
+        *,
+        orch: Any,
+        day: str | None = None,
+        now: datetime | None = None,
+        repo: QueueRepository | None = None,
+    ) -> dict[str, Any] | None:
+        """Record progress committed before record_run landed.
+
+        Shared by run_cycle and the manual CLI continue/run paths so a crash
+        between final_commit and queue accounting cannot bypass the daily cap.
+        """
+        proj_dir = Path(proj_dir)
+        pid = proj_dir.name
+        repo = repo or QueueRepository(proj_dir / "novel.db")
+        entry = repo.get(pid)
+        accounted = int((entry or {}).get("last_chapter_seq") or 0)
+        current = int(manifest.progress.get("current_chapter", 0) or 0)
+        if current <= accounted:
+            return None
+        moment = now or datetime.now(timezone.utc)
+        local = wall_clock(moment, self.config.timezone)
+        day_value = day or local.date().isoformat()
+        freq = manifest.schedule.get("frequency_hours", 24)
+        window = manifest.schedule.get("preferred_time_window")
+        try:
+            next_at = as_utc(compute_next_scheduled(local, freq, window))
+        except (ValueError, TypeError):
+            logger.warning(
+                "invalid preferred_time_window %r for %s; scheduling without window",
+                window, pid,
+            )
+            next_at = as_utc(compute_next_scheduled(local, freq, None))
+        repo.record_run(pid, current, next_at, day=day_value)
+        manifest.schedule["next_scheduled_at"] = next_at.isoformat()
+        orch._write_manifest(proj_dir, manifest)
+        return {
+            "project_id": pid,
+            "chapter_seq": current,
+            "next_scheduled_at": next_at.isoformat(),
+        }
+
     # ── conflict detection ─────────────────────────────────────────
 
     def detect_conflicts(
@@ -641,22 +686,12 @@ class TimeSlottedScheduler:
 
             # A commit can land before record_run. Count that chapter before
             # generating another one, using the progress already on disk.
-            accounted = int((entry or {}).get("last_chapter_seq") or 0)
-            current = int(manifest.progress.get("current_chapter", 0) or 0)
-            if current > accounted:
-                freq = manifest.schedule.get("frequency_hours", 24)
-                window = manifest.schedule.get("preferred_time_window")
-                next_at = as_utc(compute_next_scheduled(local, freq, window))
-                repo.record_run(pid, current, next_at, day=day)
-                manifest.schedule["next_scheduled_at"] = next_at.isoformat()
-                orch._write_manifest(proj_dir, manifest)
+            reconciled = self.reconcile_committed_chapter(
+                manifest, proj_dir, orch=orch, day=day, now=now, repo=repo
+            )
+            if reconciled is not None:
                 self._run_maintenance(orch, self.workspace, pid)
-                return {
-                    "status": "reconciled",
-                    "project_id": pid,
-                    "chapter_seq": current,
-                    "next_scheduled_at": next_at.isoformat(),
-                }
+                return {"status": "reconciled", **reconciled}
 
             # 5. generate chapter
             next_chapter = manifest.progress.get("current_chapter", 0) + 1

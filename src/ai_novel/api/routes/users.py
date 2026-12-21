@@ -71,6 +71,7 @@ def update_progress(
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
     user_store = _get_user_store()
+    require_user(user_id, x_user_token)
     try:
         located = resolve_project_location(get_workspace_root(), req.project_id)
     except InvalidManifestError as exc:
@@ -78,7 +79,6 @@ def update_progress(
         raise HTTPException(status_code=500, detail="Invalid project manifest")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    require_user(user_id, x_user_token)
     project_dir = located[0] if located is not None else None
     canonical_id = located[1] if located is not None else req.project_id
     if project_dir is not None:
@@ -110,6 +110,7 @@ def get_progress(
     x_user_token: str | None = Header(default=None, alias="X-User-Token"),
 ):
     user_store = _get_user_store()
+    require_user(user_id, x_user_token)
     try:
         located = resolve_project_location(get_workspace_root(), project_id)
     except InvalidManifestError as exc:
@@ -117,7 +118,6 @@ def get_progress(
         raise HTTPException(status_code=500, detail="Invalid project manifest")
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
-    require_user(user_id, x_user_token)
     canonical_id = located[1] if located is not None else project_id
     progress = _call_store(user_store.get_progress, user_id, canonical_id)
     if not progress:

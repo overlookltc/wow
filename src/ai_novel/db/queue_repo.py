@@ -75,13 +75,13 @@ class QueueRepository:
         self.upsert(session_id, scheduled_at)
 
     def get(self, project_id: str) -> dict[str, Any] | None:
-        with DBManager.transaction(self.db_path) as conn:
-            row = conn.execute(
-                """SELECT project_id, scheduled_at, status, updated_at,
-                          last_run_at, last_chapter_seq, chapters_today, today_date
-                   FROM publishing_queue WHERE project_id = ?""",
-                (project_id,),
-            ).fetchone()
+        conn = DBManager.get(self.db_path)
+        row = conn.execute(
+            """SELECT project_id, scheduled_at, status, updated_at,
+                      last_run_at, last_chapter_seq, chapters_today, today_date
+               FROM publishing_queue WHERE project_id = ?""",
+            (project_id,),
+        ).fetchone()
         if not row:
             return None
         return dict(row)
@@ -132,12 +132,12 @@ class QueueRepository:
 
     def list_all(self) -> list[dict[str, Any]]:
         """Return all queue entries for scheduler status display."""
-        with DBManager.transaction(self.db_path) as conn:
-            rows = conn.execute(
-                """SELECT project_id, scheduled_at, status, updated_at,
-                          last_run_at, last_chapter_seq, chapters_today, today_date
-                   FROM publishing_queue ORDER BY project_id"""
-            ).fetchall()
+        conn = DBManager.get(self.db_path)
+        rows = conn.execute(
+            """SELECT project_id, scheduled_at, status, updated_at,
+                      last_run_at, last_chapter_seq, chapters_today, today_date
+               FROM publishing_queue ORDER BY project_id"""
+        ).fetchall()
         return [dict(r) for r in rows]
 
     def set_running(self, project_id: str) -> None:
@@ -215,17 +215,17 @@ class QueueRepository:
         ``day`` is the scheduler timezone's calendar date. When omitted, derive
         it from the scheduler config so it matches ``TimeSlottedScheduler.local_day``.
         """
-        with DBManager.transaction(self.db_path) as conn:
-            row = conn.execute(
-                "SELECT chapters_today, today_date FROM publishing_queue WHERE project_id = ?",
-                (project_id,),
-            ).fetchone()
-            if not row:
-                return 0
-            today = day or self._local_today()
-            if row["today_date"] != today:
-                return 0
-            return row["chapters_today"] or 0
+        conn = DBManager.get(self.db_path)
+        row = conn.execute(
+            "SELECT chapters_today, today_date FROM publishing_queue WHERE project_id = ?",
+            (project_id,),
+        ).fetchone()
+        if not row:
+            return 0
+        today = day or self._local_today()
+        if row["today_date"] != today:
+            return 0
+        return row["chapters_today"] or 0
 
     def reset_daily_counter(self, project_id: str) -> None:
         with DBManager.transaction(self.db_path) as conn:

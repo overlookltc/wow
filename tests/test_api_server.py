@@ -228,7 +228,11 @@ class TestUserRoutes:
         assert response.status_code == 400
 
     def test_users_progress_rejects_invalid_project_id_400(self):
-        response = client.get("/api/users/u1/progress/%5C%5Cevil")
+        created = client.post("/api/users").json()["data"]
+        response = client.get(
+            f"/api/users/{created['user_id']}/progress/%5C%5Cevil",
+            headers={"X-User-Token": created["api_token"]},
+        )
         assert response.status_code == 400
 
 

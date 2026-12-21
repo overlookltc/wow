@@ -1,6 +1,7 @@
 """Global scheduler configuration stored as scheduler_config.json in workspace root."""
 
 import json
+import math
 from pathlib import Path
 from typing import Any
 
@@ -48,6 +49,16 @@ class SchedulerConfig:
                 if isinstance(value, str) and value.strip():
                     result[key] = value
             elif isinstance(value, (int, float)) and not isinstance(value, bool):
+                try:
+                    finite = math.isfinite(value)
+                except (TypeError, OverflowError):
+                    continue
+                if not finite:
+                    continue
+                if key == "cooldown_minutes" and value < 0:
+                    continue
+                if key in ("lock_timeout_minutes", "default_window_hours") and value <= 0:
+                    continue
                 result[key] = value
         return result
 

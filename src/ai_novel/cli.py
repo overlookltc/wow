@@ -7,6 +7,12 @@ from pathlib import Path
 
 from dotenv import load_dotenv
 from ai_novel.orchestrator.app import NovelOrchestrator
+from ai_novel.utils import (
+    InvalidManifestError,
+    load_project_manifest,
+    read_manifest_current_chapter,
+    resolve_project_location,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -519,7 +525,6 @@ def _main():
 
     # ── continue (auto-detect next chapter, interactive if no args) ──
     elif cmd == "continue":
-        from ai_novel.models import ProjectManifest
         from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
 
         # discover all novels
@@ -566,31 +571,31 @@ def _main():
         project_dir = _resolve_project_dir(workspace, pid)
         if project_dir is None:
             sys.exit(1)
-        manifest_path = project_dir / "manifest.json"
         llm = _build_llm()
         orch = NovelOrchestrator(workspace, llm)
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
             sys.exit(1)
         try:
-            manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+            manifest = load_project_manifest(project_dir)
             if manifest.status not in ("serializing", "suspended"):
                 print(f"Error: Project '{pid}' is not serializing.")
                 sys.exit(1)
+            orch._scheduler.reconcile_committed_chapter(manifest, project_dir, orch=orch)
             if orch._scheduler.is_project_daily_complete(manifest, proj_dir=project_dir):
                 print(f"Project '{pid}' completed daily chapters.")
                 return
             seq = manifest.progress.get("current_chapter", 0) + 1
             print(f"\nContinuing {manifest.title} — generating chapter {seq}...")
             result = orch.run_chapter_for_project(pid, seq)
-            manifest = ProjectManifest.model_validate_json(manifest_path.read_text(encoding="utf-8"))
+            manifest = load_project_manifest(project_dir)
             if manifest.status == "serializing":
                 orch.final_commit(pid, result)
                 orch.record_manual_chapter(pid)
                 print(f"Chapter {seq} generated and committed.")
             else:
                 print(f"Chapter {seq} suspended; not committed.")
-        except ValueError as e:
+        except (InvalidManifestError, ValueError, FileNotFoundError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
         finally:
@@ -826,29 +831,29 @@ def _main():
         project_dir = _resolve_project_dir(workspace, pid)
         if project_dir is None:
             sys.exit(1)
-        from ai_novel.models import ProjectManifest
         llm = _build_llm()
         orch = NovelOrchestrator(workspace, llm)
         lock = _acquire_scheduler_lock(orch)
         if lock is None:
             sys.exit(1)
         try:
-            manifest = ProjectManifest.model_validate_json((project_dir / "manifest.json").read_text(encoding="utf-8"))
+            manifest = load_project_manifest(project_dir)
             if manifest.status not in ("serializing", "suspended"):
                 print(f"Error: Project '{pid}' is not serializing.")
                 sys.exit(1)
+            orch._scheduler.reconcile_committed_chapter(manifest, project_dir, orch=orch)
             if orch._scheduler.is_project_daily_complete(manifest, proj_dir=project_dir):
                 print(f"Project '{pid}' completed daily chapters.")
                 return
             result = orch.run_chapter_for_project(pid, seq)
-            manifest = ProjectManifest.model_validate_json((project_dir / "manifest.json").read_text(encoding="utf-8"))
+            manifest = load_project_manifest(project_dir)
             if manifest.status == "serializing":
                 orch.final_commit(pid, result)
                 orch.record_manual_chapter(pid)
                 print(f"Chapter {seq} generated and committed.")
             else:
                 print(f"Chapter {seq} suspended; not committed.")
-        except ValueError as e:
+        except (InvalidManifestError, ValueError, FileNotFoundError) as e:
             print(f"Error: {e}", file=sys.stderr)
             sys.exit(1)
         finally:
@@ -866,7 +871,18 @@ def _main():
             from ai_novel.user.service import UserService
             svc = UserService(workspace)
             chapter_seq = args.chapter_seq
-            project_id = _canonical_cli_project_id(workspace, args.project_id)
+            if chapter_seq < 0 or chapter_seq > 1_000_000:
+                raise ValueError("chapter_seq must be between 0 and 1000000")
+            located = resolve_project_location(workspace, args.project_id)
+            if located is not None:
+                project_dir, project_id = located
+                current_chapter = read_manifest_current_chapter(project_dir)
+                if chapter_seq > current_chapter:
+                    raise ValueError(
+                        f"chapter_seq {chapter_seq} exceeds published chapters ({current_chapter})"
+                    )
+            else:
+                project_id = args.project_id
             svc.update_progress(args.user_id, project_id, chapter_seq, "", 0)
             prog = svc.get_progress(args.user_id, project_id)
             if prog:
@@ -926,16 +942,37 @@ def _main():
             if choice_pid is None:
                 print("Error: Choice not found.")
                 sys.exit(1)
-            project_dir = _resolve_project_dir(workspace, choice_pid)
-            if project_dir is None:
+            located = _resolve_project_location(workspace, choice_pid)
+            if located is None:
                 print("Error: Choice not found.")
                 sys.exit(1)
+            project_dir, canonical_id = located
             interact = InteractService(project_dir)
             try:
-                interact.vote_plot_choice(args.user_id, choice_id, args.option_id)
+                choice = interact.vote_plot_choice(args.user_id, choice_id, args.option_id)
             except ValueError as e:
                 print(f"Error: {e}", file=sys.stderr)
                 sys.exit(1)
+            try:
+                from ai_novel.user.service import UserService
+                from ai_novel.user.models import UserInteraction
+                voted_option = next(
+                    (o for o in choice.options if o.option_id == args.option_id), None
+                )
+                status_text = voted_option.title if voted_option else args.option_id
+                UserService(workspace).upsert_interaction(UserInteraction(
+                    user_id=args.user_id,
+                    interaction_type="plot_choice",
+                    project_id=canonical_id,
+                    chapter_seq=choice.chapter_seq,
+                    choice_id=choice_id,
+                    status=status_text,
+                ))
+            except Exception:
+                logger.warning(
+                    "recording user interaction failed (choice=%s user=%s)",
+                    choice_id, args.user_id, exc_info=True,
+                )
             print("Vote recorded.")
         elif sub == "close":
             from ai_novel.interact.service import InteractService
