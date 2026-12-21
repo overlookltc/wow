@@ -1,169 +1,149 @@
 # 系统架构文档
 
-本系统在本地工作区里自动连载小说。操作者用 CLI 初始化、确认和生成章节。读者用 HTTP API 读章节、投票和记录进度。生成依赖 DeepSeek 的 OpenAI 兼容接口。向量检索只用本地 embedding 模型。
+本系统基于 **PostgreSQL 16 + `pgvector`** 实现无状态自动连载小说平台。操作者通过 CLI 初始化、确认、生成、维护与导出章节。读者通过 HTTP API 阅读章节、参与互动投票并保存阅读进度。正文生成依赖 DeepSeek 的 OpenAI 兼容接口；L3 语义检索使用本地 embedding 模型与 `pgvector`。
 
-代码包名是 `ai_novel`，源码在 `src/ai_novel/`。命令行入口是 `ai-novel`。
+代码包名是 `ai_novel`，源码位于 `src/ai_novel/`，命令行入口是 `ai-novel`。
 
 ## 运行时组成
 
-```
-操作者 CLI                 读者客户端
-    |                          |
-    v                          v
-ai_novel.cli            FastAPI 应用
-    |                          |
-    +-------- NovelOrchestrator
-    |                |
-    |     +----------+-----------+
-    |     |          |           |
-    |  章节工厂    调度器      互动服务
-    |     |          |           |
-    |  L1/L2/L3    队列锁     novel.db
-    |     |                      |
-    +-----+----------------------+
-                  |
-            工作区文件和 SQLite
+```text
+操作者 CLI                       读者客户端
+    |                                |
+    v                                v
+ai_novel.cli                    FastAPI 应用
+    |                                |
+    +--------- NovelOrchestrator ----+
+    |                 |
+    |    +------------+------------+
+    |    |            |            |
+    |  章节工厂     调度器       互动与读者服务
+    |    |            |            |
+    +----+------------+------------+
+                      |
+             PGPool (psycopg_pool)
+                      |
+          PostgreSQL 16 + pgvector
 ```
 
-CLI 和 HTTP 服务读同一个工作区。默认路径是 `workspace/`，可用 `AI_NOVEL_WORKSPACE` 改掉。
+CLI 和 HTTP 服务均无本地业务文件状态，统一连接 `DATABASE_URL` 指向的 PostgreSQL 数据库。
 
-`NovelOrchestrator` 负责项目生命周期、单章生成、提交和质量熔断。`TimeSlottedScheduler` 负责时间窗、每日章数上限、冷却和 `.scheduler.lock`。HTTP 层不生成章节，只读已发布文件和互动数据。
+- `NovelOrchestrator` 负责项目初始化、单章生成、单事务 `final_commit` 和质量熔断。
+- `TimeSlottedScheduler` 负责时间窗调度、每日章数上限、冷却时间，并使用 `FOR UPDATE SKIP LOCKED` 与会话级 `pg_try_advisory_lock` 保障多 Worker 并发安全。
+- HTTP 服务在 FastAPI `lifespan` 中初始化与关闭 `PGPool`，只读取/写入读者交互与已发布数据，不触发章节生成。
 
 ## 项目生命周期
 
-1. `ai-novel init` 调用初始化阶段。四个核心步骤依次写出类型、世界观、叙事结构和角色心理。任一步 JSON 无法解析就中止，并删除本次新建的项目目录。
-2. 初始化写入 L2 模块、提案 `project_proposal.md` 和 `manifest.json`。此时 `status` 为 `init`。
-3. `ai-novel confirm` 把状态改为 `serializing`，并写入时间窗和每日章数上限。未确认的项目不能生成章节。
-4. `run-cycle`、`continue` 或 `run` 生成下一章。通过质量闸门后写入 `chapters/CH_XXX.md` 并更新进度。
-5. 连续失败达到上限后，项目变为 `suspended`。操作者可以再次 `continue`。
+1. `ai-novel init` 在内存暂存视图 `_StagingL2Store` 中依次完成 4 步初始化 LLM 调用（类型、世界观、叙事结构、角色心理）。任一步 JSON 无法解析即抛出 `InitPhaseError`，数据库零写入。
+2. 4 步全部成功后，`InitPhaseRunner.persist()` 在单一 PG 事务内原子写入 `projects` 行、13 个默认 `l2_documents` 行和初始 `l1_buffers` 行。初始状态为 `init`。
+3. `ai-novel confirm` 在项目级 advisory lock 下将状态改为 `serializing`，并写入时间窗、每日章数上限与 `publishing_queue` 调度行。未确认项目不能生成章节。
+4. `run-cycle`、`continue` 或 `run` 生成下一章。通过质量门控后，`final_commit` 在单一 PG 事务中原子写入 `chapters`、更新 `projects.progress` / `quality_gate`、推进 L1/L2/L3、写入检查点并更新 `publishing_queue`。任一步失败整个事务回滚，零残留。
+5. 连续 3 次尝试失败后项目转为 `suspended` 并记录失败详情，操作者修复后可再次 `continue`。
 
-`project_id` 来自初始化方向字符串，只保留字母、数字、下划线和中文，最长 40。
+`project_id` 由初始化方向推导，经过 `validate_path_segment` 校验（拒绝空串、`.`、`..`、斜杠、NUL 与 UTF-8 超过 128 字节的字符串）。
 
 ## 章节工厂
 
-单章由图 `factory/chapter_factory.py` 驱动，节点顺序固定：
+单章生成由 `src/ai_novel/factory/chapter_factory.py` 的 LangGraph 状态机驱动，节点顺序固定：
 
 | 节点 | 职责 |
 | --- | --- |
-| N4 | 叙事设计 |
+| N4 | 叙事设计（读取 `reader_context` 中的上章抉择结果与角色热度） |
 | N5 | 情节节拍 |
-| N3 | 角色审计。否决时在预算内回到 N5 |
-| N6 | 对话 |
-| N7 | 润色正文 |
-| N8 | 内部试读。`Revise` 时回到 N5，`Reject` 时结束本次尝试；`Pass` 但分数低于 `QA_Thresholds` 时在预算内回到 N5 |
-| N9 | 外部评论。`Revise` 时回到 N5，`Reject` 时结束本次尝试；`Pass` 但至少 3 个维度低于 6 时直接结束本次尝试，不再调用 N10 |
+| N3 | 角色审计（否决时在预算内退回 N5） |
+| N6 | 对话生成 |
+| N7 | 正文润色与 `[SUMMARY_JSON]` 提取 |
+| N8 | 内部试读（`Revise` 或低于 `QA_Thresholds` 时在预算内退回 N5；`Reject` 结束本次尝试） |
+| N9 | 外部评论（`Revise` 退回 N5；`Reject` 结束本次尝试；`Pass` 但 `< 6` 维度数 `≥ 3` 时跳过 N10） |
 | N10 | 封面与视觉说明 |
 
-一次尝试里，N3 否决、N8/N9 的 `Revise` 以及 N8 `Pass` 但低于 `QA_Thresholds` 的回退共用最多 2 次回环（回环上限为 2）。编排器对同一章最多跑 3 次完整尝试（单章最大尝试次数为 3）。
+一次尝试内，N3 否决、N8/N9 `Revise` 与 N8 低于阈值的回退共用 `MAX_REVISE_LOOPS = 2`。编排器对单章最多执行 `MAX_CHAPTER_ATTEMPTS = 3` 次完整尝试。
 
-质量闸门 `evaluate_attempt` 在这些情况下判定失败：
+质量门控 `src/ai_novel/factory/quality_gate.py` 使用 `math.isfinite` 校验所有分数，拒绝 `bool`、非数值、`NaN`、`Infinity` 与 `-Infinity`。以下任一条件均判失败：
 
-- N3 否决
+- N3 触发否决
 - N7 正文为空
-- N8 不是 `Pass`，或 N8 得分低于 L2 `QA_Thresholds`（`QA_Thresholds` 校验 N8 得分）
-- N9 不是 `Pass`，或 N9 至少有 3 个维度低于 6（N9 校验 `< 6` 维度数 `≥ 3`）
-- 任一节点走了回退结果
+- N8 非 `Pass`，或任一评分非法/低于 `QA_Thresholds`
+- N9 非 `Pass`，或任一评分非法，或 `< 6` 维度数 `≥ 3`
+- 任一节点进入回退（fallback）
 
-初始化写入的阈值是 `logic_consistency_min` 7、`plot_progression_min` 7、`pacing_hook_min` 6、`information_density_min` 6、`thematic_alignment_min` 6。
+初始化默认阈值：`logic_consistency_min=7`、`plot_progression_min=7`、`pacing_hook_min=6`、`information_density_min=6`、`thematic_alignment_min=6`。
 
 ## 记忆分层
 
-每本小说目录内有三层记忆。
+所有记忆层均通过 `PGPool` 持久化在 PostgreSQL 表中，无本地文件索引：
 
-L1 在 `l1_buffer/`。保存最近节拍、事件、正文和章节摘要，供下一章组装上下文。
+- **L1（`l1_buffers`、`chapter_summaries`）**：`L1Buffer` 管理滑动窗口（节拍、事件、近期正文）与章节摘要，读取时严格校验 JSONB 列表结构。`L1Compressor` 从 `chapter_summaries` 派生分层压缩历史并写回 `l1_buffers.compressed_history`。
+- **L2（`l2_documents`、`l2_archives`）**：所有 L2 全局状态必须通过 `L2Store` 读写，每行对应一个 AMS 文档。`TimelineEngine`、`POVRegistry`、`TensionTracker` 保存前均先校验既有行结构，防止静默覆盖损坏数据。默认初始化 13 个模块：`World_Codex`、`Genre_Engine`、`Psycho_Matrix`、`Story_Graph`、`Voice_Fingerprints`、`Prose_Style_Guide`、`QA_Thresholds`、`Thematic_Anchor`、`Visual_DNA`、`Character_Graph`、`Timeline_Engine`、`POV_Registry`、`Tension_Architecture`。线性增长数组超出热窗口后由 `DataLifecycle` 归档至 `l2_archives`。
+- **L3（`l3_chunks`）**：`VectorStore` 基于 `pgvector` 存储 512 维 L2 归一化向量（`BAAI/bge-small-zh-v1.5`），使用内积算子 `<#>` 与 `vector_ip_ops` 索引，支持 `metadata @>` JSONB 过滤与按章节删除。`L3Index` 复用同一张 `l3_chunks` 表执行关键词检索。应用与检索入口校验模型维度与数据库列维度一致。
+- **检查点（`checkpoints`）**：`CheckpointManager` 保存并原子恢复 `state` 与 `l2_snapshot` JSONB 快照。
 
-L2 在 `l2_nusg/`。每个模块一个 JSON，使用 AMS 信封，业务字段在 `payload`。初始化会建立这些模块：
+## PostgreSQL 表结构
 
-- `World_Codex`
-- `Genre_Engine`
-- `Psycho_Matrix`
-- `Story_Graph`
-- `Voice_Fingerprints`
-- `Prose_Style_Guide`
-- `QA_Thresholds`
-- `Thematic_Anchor`
-- `Visual_DNA`
-- `Character_Graph`
-- `Timeline_Engine`
-- `POV_Registry`
+表结构与触发器由 Alembic（`migrations/versions/0001_initial_schema.py`）管理：
 
-线性增长的 L2 数组超过热窗口后，旧条目进入 `l2_nusg/archive/`。归档 JSON 用临时文件加替换写入。
-
-L3 在 `l3_rag_index/`。`documents.json` 保存文档，向量索引使用 FAISS。默认 embedding 模型是 `BAAI/bge-small-zh-v1.5`，维度 512。换一个维度不同的模型后，已有项目的索引对不上。当前没有重建命令。
-
-检查点在 `l2_checkpoint/`。提交前 `CommitGuard` 备份记忆目录。L3 写入失败时回滚该章提交。
-
-JSON 状态文件走 `atomic_write_json`。先写同目录临时文件，再 `os.replace` 到目标路径。
-
-## 调度
-
-`scheduler_config.json` 放在工作区根目录；缺失时只读命令使用内存缺省值且不落盘，确认/配置/调度等写入路径会保存默认文件。缺省值：
-
-| 键 | 缺省 |
+| 分区 | 表 |
 | --- | --- |
-| `cooldown_minutes` | 5 |
+| 项目与正文 | `projects`、`chapters` |
+| 读者与互动 | `users`、`reading_progress`、`subscriptions`、`feedbacks`、`user_interactions`、`plot_choices`、`plot_votes`、`character_polls`、`character_votes` |
+| 调度 | `scheduler_config`、`publishing_queue` |
+| 记忆与检索 | `l1_buffers`、`chapter_summaries`、`l2_documents`、`l2_archives`、`l3_chunks`、`checkpoints` |
+
+所有时间戳列统一为 `TIMESTAMPTZ`，应用层与触发器均使用 UTC。删除项目时，`ProjectRepository.delete()` 借助外键级联删除子表记录，并在同一事务中清理 `user_interactions` 中 `data->>'project_id'` 匹配的历史记录。
+
+## 调度与并发控制
+
+`scheduler_config` 为单行配置表（数据库 `CHECK` 约束与应用层双重校验上下界与有限性），默认值：
+
+| 字段 | 默认值 |
+| --- | --- |
+| `cooldown_minutes` | `5` |
 | `timezone` | `America/Los_Angeles` |
-| `lock_timeout_minutes` | 30 |
-| `default_window_hours` | 4 |
+| `lock_timeout_minutes` | `30` |
+| `default_window_hours` | `4` |
 
-`run-cycle` 先抢 `.scheduler.lock`，再检查是否存在无法解析的 `manifest.json`。有损坏 manifest 时返回 `status=error`，CLI 以 1 退出。`status` 发现损坏 manifest 时也打印错误并以 1 退出。列表类命令仍会跳过损坏项目。
+只读命令（如 `status`、`SchedulerConfig.load()`）不会向数据库写入默认配置行；写路径（`confirm`、`config`、`run-cycle`）才会按需初始化。
 
-通过检查后，调度器挑选当前时间窗内、未达每日上限、且不在冷却中的 `serializing` 项目，生成一章。`continue` 和 `run` 也要拿到同一把锁，并遵守每日上限。`run` 还要求传入的章号等于当前进度加一。
+调度器通过两级 PG 并发原语取代旧版文件锁：
 
-每本小说自己的 `novel.db` 里有 `publishing_queue`，记录今日已写章数、上次运行时间和计划时间。
+1. `QueueRepository.claim_next_due()` 使用 `FOR UPDATE OF q SKIP LOCKED` 原子抢占单个到期的 `serializing` 项目。
+2. 生成章节、修改项目配置与人工续写均持有会话级 `PGPool.advisory_lock("project:<project_id>")`；全局维护持有 `PGPool.advisory_lock("maintenance:all")`。进程异常退出断开连接时，PostgreSQL 自动释放锁。
 
-## 存储布局
-
-```
-workspace/
-  platform.db
-  scheduler_config.json
-  .scheduler.lock
-  .interact_index.json
-  {project_id}/
-    manifest.json
-    project_proposal.md
-    novel.db
-    chapters/CH_001.md
-    l1_buffer/
-    l2_nusg/
-    l2_nusg/archive/
-    l3_rag_index/
-    l2_checkpoint/
-```
-
-`platform.db` 保存读者、阅读进度、订阅、反馈，以及跨项目的投票记录。`novel.db` 保存该小说的剧情抉择、角色投票、发布队列和检查点。`.interact_index.json` 把 `choice_id` 和 `poll_id` 映射到项目。
-
-这些运行时文件默认不进 git。
+`NovelOrchestrator.config_project()` 仅更新 `schedule` 与 `title` 字段，避免覆盖并发提交的 `progress` 与 `quality_gate`。
 
 ## HTTP 边界
 
-FastAPI 应用在 `src/ai_novel/api/server.py`。路由按小说、章节、抉择、投票、读者、统计拆分。项目路径经过 `safe_join`，解析后必须仍在工作区根下。
+FastAPI 应用位于 `src/ai_novel/api/server.py`，路由拆分为 `novels`、`chapters`、`choices`、`polls`、`users`、`stats`。
 
-读者身份靠创建用户时发的 `api_token`。服务端不把 token 放进用户查询接口。细节见 [后端 API 接口文档](api.md)。
-
-服务默认只绑本机。CORS 也只放行本机来源。
+- 需要身份校验的接口先执行 `require_user()`，再解析项目或查询业务数据。
+- `api_token` 使用 UTF-8 字节级 `secrets.compare_digest` 恒定时间比对。
+- 只读接口严禁打开写事务（`PGPool.transaction()`）。
+- 详细契约见 [后端 API 接口文档](api.md)。
 
 ## LLM 与演示模式
 
-CLI 启动时读取仓库根目录 `.env`。有 `DEEPSEEK_API_KEY` 时，客户端指向 `https://api.deepseek.com`，默认模型 `deepseek-flash`。
-
-没有密钥时，生成命令失败。只有显式设置 `AI_NOVEL_FAKE_LLM=1` 才使用返回 `{}` 的假模型，输出不能当正文。
-
-`status`、`serve` 这类不调用模型的命令在没有密钥时仍可运行。
+CLI 启动时加载仓库根目录 `.env`。配置 `DEEPSEEK_API_KEY` 后指向 `https://api.deepseek.com`，默认模型 `deepseek-flash`。未配置密钥时，生成命令直接报错并拒绝写入；仅在显式设置 `AI_NOVEL_FAKE_LLM=1` 时启用返回 `{}` 的演示模型。
 
 ## 源码分区
 
-| 路径 | 内容 |
+| 路径 | 职责 |
 | --- | --- |
-| `src/ai_novel/cli.py` | 命令行入口 |
-| `src/ai_novel/orchestrator/` | 编排、初始化、调度 |
-| `src/ai_novel/factory/` | 单章 LangGraph |
-| `src/ai_novel/agents/` | 各节点提示词与解析 |
-| `src/ai_novel/memory/` | L1、L2、L3、检查点、提交保护 |
-| `src/ai_novel/interact/` | 剧情抉择和角色投票 |
-| `src/ai_novel/user/` | 读者资料与进度 |
-| `src/ai_novel/db/` | SQLite 连接和表结构 |
-| `src/ai_novel/api/` | HTTP 服务 |
+| `src/ai_novel/cli.py` | 命令行入口（含 `export` 按需导出 Markdown） |
+| `src/ai_novel/db/` | `PGPool` 与无状态 PostgreSQL 仓库（`project_repo`、`chapter_repo`、`user_repo`、`interact_repo`、`queue_repo`） |
+| `src/ai_novel/orchestrator/` | 编排器、内存暂存初始化、分布式调度器与配置 |
+| `src/ai_novel/factory/` | 单章 LangGraph 与统一质量门控 |
+| `src/ai_novel/agents/` | 各节点提示词、调用封装与摘要解析 |
+| `src/ai_novel/memory/` | L1/L2/L3、`pgvector` 向量库、归档与检查点 |
+| `src/ai_novel/interact/` | 剧情抉择与角色投票服务 |
+| `src/ai_novel/user/` | 读者账号、阅读进度与互动记录服务 |
+| `src/ai_novel/api/` | FastAPI 无状态读者侧 HTTP 服务 |
+| `migrations/` | Alembic 数据库迁移脚本 |
 
-测试在 `tests/`。`tests/conftest.py` 把工作区和密钥隔到临时目录。标记为 `slow` 的测试会加载真实本地 embedding 模型。
+## 架构不变量守卫
+
+运行以下命令验证静态不变量（要求 0 violations）：
+
+```bash
+PYTHONPATH=src .venv/bin/python scripts/check_invariants.py
+```
+
+测试位于 `tests/`，使用 `TEST_DATABASE_URL` 指向的独立测试库（如 `ai_novel_test`），每个用例结束后自动 `TRUNCATE ... CASCADE` 隔离。标记为 `slow` 的测试会加载真实本地 embedding 模型。
