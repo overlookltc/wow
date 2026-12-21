@@ -53,4 +53,5 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 markers = [
     "slow: tests that load the real local embedding model",
+    "self_check: tests that script the self-check reply themselves",
 ]

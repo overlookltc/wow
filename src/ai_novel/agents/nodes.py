@@ -3,6 +3,7 @@ import logging
 from typing import Any, Callable
 
 from ai_novel.agents.prompts import get_prompt
+from ai_novel.agents.self_check import apply_edits
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.seed_manager import locate_volume
@@ -419,6 +420,43 @@ def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
 
         return result
     return n7
+
+
+def _ask_self_check(llm: LLMType, prompt: str) -> str:
+    return llm(prompt)
+
+
+def make_self_check(llm: LLMType, l2_store: L2Store):
+    """Let the writer correct slips in a new draft before the Beta Reader sees it.
+
+    Edits to an approved story (scope "prose") are skipped: they are already corrections.
+    The step is optional, so any failure keeps the draft as written.
+    """
+    def self_check(state: ChapterState) -> dict[str, Any]:
+        if state.revise_scope == "prose" or not state.n7_prose.strip():
+            return {}
+        task = {
+            "chapter_brief": _chapter_brief(state, l2_store),
+            "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
+        }
+        prompt = (
+            f"{get_prompt('self-check')}\n\n<plan>\n"
+            f"{json.dumps(task, ensure_ascii=False, sort_keys=True, default=str)}\n</plan>\n\n"
+            f"<draft>\n{state.n7_prose}\n</draft>"
+        )
+        try:
+            report = _parse_node_output(_ask_self_check(llm, prompt), "Self-check", state.chapter_seq)
+        except Exception:
+            logger.warning("self-check failed for chapter %s; keeping the draft", state.chapter_seq, exc_info=True)
+            return {}
+        if report is None:
+            return {}
+        prose, refused = apply_edits(state.n7_prose, report.get("edits"))
+        if refused:
+            logger.info("self-check for chapter %s: refused %d edit(s): %s",
+                        state.chapter_seq, len(refused), "; ".join(refused))
+        return {"n7_prose": prose}
+    return self_check
 
 
 def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):

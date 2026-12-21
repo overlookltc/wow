@@ -162,3 +162,13 @@ def pg_pool(pg_schema: str):
             PGPool.configure(pg_schema, min_size=1, max_size=4)
         with PGPool.transaction() as conn:
             conn.execute(_TRUNCATE_ALL_SQL)
+
+
+@pytest.fixture(autouse=True)
+def _quiet_self_check(request, monkeypatch):
+    """Answer the self-check with "nothing to fix" so scripted LLMs need one reply per agent.
+
+    The step still runs in every graph. Tests marked ``self_check`` use their own LLM for it.
+    """
+    if "self_check" not in request.keywords:
+        monkeypatch.setattr("ai_novel.agents.nodes._ask_self_check", lambda _llm, _prompt: '{"problems": [], "edits": []}')

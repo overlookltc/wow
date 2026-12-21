@@ -4,7 +4,7 @@ from ai_novel.models import ChapterState
 from ai_novel.agents.nodes import (
     make_n4_narrative, make_n5_plot, make_n3_character,
     make_n6_dialog, make_n7_editor, make_n8_beta, make_n9_critic,
-    make_n10_cover, character_veto, veto_reason,
+    make_n10_cover, make_self_check, character_veto, veto_reason,
 )
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l1_buffer import L1Buffer
@@ -84,6 +84,7 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
     builder.add_node("n3", n3)
     builder.add_node("n6", n6)
     builder.add_node("n7", n7)
+    builder.add_node("self_check", make_self_check(llm, l2_store))
     builder.add_node("n8", n8)
     builder.add_node("n9", n9)
     builder.add_node("n10", n10)
@@ -103,7 +104,8 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
 
     builder.add_conditional_edges("n3", route_n3, {"n5": "n5", "n6": "n6", "end": END})
     builder.add_edge("n6", "n7")
-    builder.add_edge("n7", "n8")
+    builder.add_edge("n7", "self_check")
+    builder.add_edge("self_check", "n8")
 
     # Routing: Pass moves on; a Revise within budget loops back to N7 when edits to the
     # draft are enough, or to N5 when the events must change; anything
