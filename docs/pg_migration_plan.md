@@ -19,7 +19,7 @@
 
 | 维度 | 选型 | 说明 |
 | :--- | :--- | :--- |
-| 数据库 | PostgreSQL 16 + `pgvector` | 本地开发与 CI 统一使用 `pgvector/pgvector:pg16` 容器镜像 |
+| 数据库 | PostgreSQL 16 + `pgvector` | 本地开发与 CI 统一使用 `pgvector/pgvector:1.0.0-pg16` 容器镜像 |
 | Python 驱动与连接池 | `psycopg[binary,pool]>=3.2` + `pgvector>=0.3` | 延续当前原生 SQL Repository 风格，使用 `dict_row` 与 `register_vector`，改动最小且零 ORM 黑盒 |
 | Schema 迁移 | `alembic>=1.14` | 替代手写 `db/schema.py` 的 `ALTER TABLE`、文件锁初始化与历史时间清洗逻辑 |
 | 移除依赖 | `faiss-cpu`、`filelock` | 向量检索由 `pgvector` 接管，进程互斥由 PG 锁接管 |
@@ -429,7 +429,7 @@ with PGPool.transaction() as conn:
 
 | 文件路径 | 操作类型 | 改造说明 |
 | :--- | :--- | :--- |
-| `docker-compose.yml` | **新增** | 提供 `pgvector/pgvector:pg16` 本地开发与测试服务（含健康检查与数据卷） |
+| `docker-compose.yml` | **新增** | 提供 `pgvector/pgvector:1.0.0-pg16` 本地开发与测试服务（含健康检查与数据卷） |
 | `alembic.ini`、`migrations/` | **新增** | Alembic 迁移配置及 `0001_initial_schema.py` 初始建表脚本 |
 | `pyproject.toml` | **改造** | 新增 `psycopg[binary,pool]`、`pgvector`、`alembic`；移除 `faiss-cpu`、`filelock` |
 | `.env.example` | **改造** | 新增 `DATABASE_URL`、`TEST_DATABASE_URL`、`DB_POOL_MIN_SIZE`、`DB_POOL_MAX_SIZE` |
