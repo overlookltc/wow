@@ -5,6 +5,7 @@ from typing import Any, Callable
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
+from ai_novel.memory.seed_manager import locate_volume
 from ai_novel.models import BeatSheet, ChapterState
 from ai_novel.utils import extract_json, strip_unstorable_chars
 
@@ -13,6 +14,8 @@ logger = logging.getLogger(__name__)
 LLMType = Callable[[str], str]
 
 VALID_VERDICTS = ("Pass", "Revise", "Reject")
+# Readers decide in these chapters whether to stay, so the premise must show here.
+OPENING_CHAPTERS = 3
 
 
 def _normalize_verdict(value: Any) -> str | None:
@@ -104,6 +107,38 @@ def _chapter_brief(state: ChapterState, l2_store: L2Store) -> dict[str, Any]:
     return brief
 
 
+def _volume_position(l2_store: L2Store, chapter_seq: int) -> dict[str, Any]:
+    """Where the chapter falls in the volume plan, so reveals can be kept to their schedule."""
+    volumes = l2_store.read_payload("Story_Graph").get("volume_structure")
+    volumes = [v for v in volumes if isinstance(v, dict)] if isinstance(volumes, list) else []
+    try:
+        volume, chapter = locate_volume(volumes, chapter_seq)
+    except (TypeError, ValueError):
+        logger.warning("volume plan is malformed; chapter %s has no volume position", chapter_seq)
+        return {}
+    position: dict[str, Any] = {"volume": volume, "chapter_in_volume": chapter}
+    planned = next((v.get("chapters") for v in volumes if v.get("volume") == volume), None)
+    if planned:
+        position["chapters_in_volume"] = planned
+    return position
+
+
+def _book_hook(l2_store: L2Store, chapter_seq: int) -> dict[str, dict[str, str]]:
+    """The book's premise, for the opening chapters that have to put it on the page."""
+    if chapter_seq > OPENING_CHAPTERS:
+        return {}
+    genre = l2_store.read_payload("Genre_Engine")
+    hook = {key: genre[key] for key in ("logline", "reader_promise") if isinstance(genre.get(key), str) and genre[key].strip()}
+    return {"book_hook": hook} if hook else {}
+
+
+def _held_back(state: ChapterState) -> list[Any]:
+    """Turns N4 says belong to later chapters."""
+    decision = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
+    held_back = decision.get("held_back")
+    return held_back if isinstance(held_back, list) else []
+
+
 def _character_name(l2_store: L2Store, char_id: str) -> str:
     nodes = l2_store.read_payload("Character_Graph").get("nodes")
     for node in nodes if isinstance(nodes, list) else []:
@@ -171,6 +206,8 @@ def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
             l3_builder,
             task_input={
                 "chapter_seq": state.chapter_seq,
+                "volume_position": _volume_position(l2_store, state.chapter_seq),
+                **_book_hook(l2_store, state.chapter_seq),
                 "revise_notes": state.revise_notes,
                 "reader_context": reader_context,
             },
@@ -208,6 +245,7 @@ def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
         task_input: dict[str, Any] = {
             "n4_decision": n4_state,
             "chapter_seq": state.chapter_seq,
+            "volume_position": _volume_position(l2_store, state.chapter_seq),
             "revise_notes": state.revise_notes,
         }
         if state.n5_beat_sheet is not None and "N5" not in state.fallbacks:
@@ -231,6 +269,7 @@ def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
             "key_beats": [],
             "subtext_instruction": "",
             "mandatory_elements": [],
+            "exact_facts": [],
             "causal_chain_validation": "",
             "new_revelations_count": 0,
             "character_assets_used": [],
@@ -351,6 +390,7 @@ def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
         }
         if state.n7_prose.strip():
             task_input["previous_draft"] = state.n7_prose
+            task_input["revision_scope"] = state.revise_scope or "plan"
         ctx = assemble_context(
             "editor",
             l2_store,
@@ -360,7 +400,9 @@ def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
             system_instruction=get_prompt("editor"),
         )
         prose = strip_unstorable_chars(llm(ctx))
-        result: dict[str, Any] = {"n7_prose": prose, "chapter_summary": None}
+        # Edits to the text leave the last record usable if the model omits a new one.
+        kept_summary = state.chapter_summary if state.revise_scope == "prose" else None
+        result: dict[str, Any] = {"n7_prose": prose, "chapter_summary": kept_summary}
 
         marker = "[SUMMARY_JSON]"
         if marker in prose:
@@ -389,13 +431,16 @@ def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
             task_input={
                 "prose": state.n7_prose,
                 "chapter_brief": _chapter_brief(state, l2_store),
+                "volume_position": _volume_position(l2_store, state.chapter_seq),
+                **_book_hook(l2_store, state.chapter_seq),
+                "held_back": _held_back(state),
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             },
             system_instruction=get_prompt("beta-reader"),
         )
         report = _run_review(llm, ctx, "verdict", "BetaReader(N8)")
 
-        # Feed-forward: if Revise/Reject, append notes for N5
+        # Feed-forward: if Revise/Reject, append notes for the next draft
         updates: dict[str, Any] = {"n8_beta_report": report}
         if report.get("verdict") in ("Revise", "Reject"):
             notes = report.get("revision_notes", "")

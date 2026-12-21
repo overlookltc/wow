@@ -13,8 +13,8 @@ from ai_novel.memory.context_assembly import _format_genre_engine, _format_world
 from ai_novel.memory.l1_buffer import L1Buffer, closing_excerpt
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.tension_tracker import TensionTracker
-from ai_novel.models import EnhancedDirection
-from ai_novel.orchestrator.app import NovelOrchestrator
+from ai_novel.models import BeatSheet, ChapterState, EnhancedDirection
+from ai_novel.orchestrator.app import NovelOrchestrator, evaluate_attempt
 from ai_novel.orchestrator.init_phase import InitPhaseRunner
 from tests._pg_helpers import create_project
 from tests.test_chapter_retry import N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM, draft, graph_for, new_project, run_graph
@@ -93,7 +93,6 @@ def _run_with_cast(llm: RecordingLLM) -> None:
     doc = store.read("Character_Graph")
     doc.payload = {"nodes": [{"char_id": "PROTAG", "name": "Nora"}, {"char_id": "CHAR_A", "name": "Dale"}]}
     store.write(doc)
-    from ai_novel.models import ChapterState
 
     graph.invoke(ChapterState(project_id="p1", chapter_seq=4), config={"configurable": {"thread_id": "t"}})
 
@@ -166,12 +165,169 @@ def test_scores_below_the_threshold_keep_the_reviewers_notes(pg_pool):
     llm = RecordingLLM([N4, *draft(), low, *draft(), N8_PASS, N9_PASS, N10])
     from ai_novel.factory.chapter_factory import build_chapter_factory
     from ai_novel.memory.l3_builder import L3Builder
-    from ai_novel.models import ChapterState
 
     build_chapter_factory(llm, store, L1Buffer("p1"), L3Builder("p1")).invoke(
         ChapterState(project_id="p1", chapter_seq=1), config={"configurable": {"thread_id": "t"}}
     )
     assert _tasks(llm, "Agent 7")[1]["revise_notes"] == ["BetaReader: below threshold: pacing_hook=4; The middle stalls."]
+
+
+# ── a revision changes only what it has to ────────────────────────────
+
+def _review(verdict_key: str, scope: object, **extra) -> str:
+    return json.dumps({verdict_key: "Revise", "scores": {}, "revision_notes": "Name the guest.", "revision_scope": scope, **extra})
+
+
+def _order(llm: RecordingLLM) -> list[str]:
+    return [_agent(prompt).split()[1] for prompt in llm.prompts]
+
+
+@pytest.mark.parametrize("scope", ["prose", " Prose "])
+def test_text_problems_go_back_to_the_writer_only(pg_pool, scope):
+    llm = RecordingLLM([N4, *draft("v1"), _review("verdict", scope), "v2", N8_PASS, N9_PASS, N10])
+    result = run_graph(llm)
+    assert _order(llm) == ["4", "5", "3", "6", "7", "8", "7", "8", "9", "10"]
+    assert result["n7_prose"] == "v2" and result["revise_loop_count"] == 1
+    first, second = _tasks(llm, "Agent 7")
+    assert "revision_scope" not in first
+    assert (second["revision_scope"], second["previous_draft"]) == ("prose", "v1")
+    assert second["revise_notes"][-1] == "BetaReader: Name the guest."
+
+
+@pytest.mark.parametrize("scope", ["plan", "", None, ["prose"], "both"])
+def test_plan_or_unclear_scope_goes_back_to_the_beats(pg_pool, scope):
+    llm = RecordingLLM([N4, *draft("v1"), _review("verdict", scope), *draft("v2"), N8_PASS, N9_PASS, N10])
+    run_graph(llm)
+    assert _order(llm)[5:11] == ["8", "5", "3", "6", "7", "8"]
+    assert _tasks(llm, "Agent 7")[1]["revision_scope"] == "plan"
+
+
+def test_critic_can_send_the_text_back_and_it_is_reviewed_again(pg_pool):
+    llm = RecordingLLM([N4, *draft("v1"), N8_PASS, _review("overall_verdict", "prose"), "v2", N8_PASS, N9_PASS, N10])
+    assert run_graph(llm)["n7_prose"] == "v2"
+    assert _order(llm) == ["4", "5", "3", "6", "7", "8", "9", "7", "8", "9", "10"]
+
+
+def test_last_text_fix_gets_one_more_round_but_must_still_pass(pg_pool):
+    fix = _review("verdict", "prose")
+    llm = RecordingLLM([N4, *draft("v1"), fix, "v2", fix, "v3", fix, "v4", N8_PASS, N9_PASS, N10])
+    assert run_graph(llm)["n7_prose"] == "v4"
+    assert _order(llm)[4:] == ["7", "8", "7", "8", "7", "8", "7", "8", "9", "10"]
+
+
+def test_text_revisions_stop_after_the_extra_round(pg_pool):
+    fix = _review("verdict", "prose")
+    llm = RecordingLLM([N4, *draft("v1"), fix, "v2", fix, "v3", fix, "v4", fix, N9_PASS, N10])
+    result = run_graph(llm)
+    assert result["revise_loop_count"] == 4 and result["n9_critic_report"] == {}
+    assert len(llm.prompts) == 12  # N4 N5 N3 N6, then four rounds of N7 N8
+
+
+def test_plan_problems_do_not_get_the_extra_round(pg_pool):
+    text, plan = _review("verdict", "prose"), _review("verdict", "plan")
+    llm = RecordingLLM([N4, *draft("v1"), text, "v2", text, "v3", plan, N9_PASS, N10])
+    result = run_graph(llm)
+    assert _order(llm)[4:] == ["7", "8", "7", "8", "7", "8"] and result["n9_critic_report"] == {}
+
+
+def test_later_veto_switches_a_text_revision_back_to_the_plan(pg_pool):
+    veto = '{"veto_power_exercised": true, "vetoed_beats": [{"beat": "b", "reason": "r"}]}'
+    llm = RecordingLLM([N4, *draft("v1"), _review("verdict", "plan"), N5, veto, *draft("v2"), N8_PASS, N9_PASS, N10])
+    assert run_graph(llm)["revise_scope"] == "plan"
+
+
+_RECORD = '\n[SUMMARY_JSON]\n{"title": "Fog", "key_events": [], "summary_200": "Nora lands."}'
+
+
+@pytest.mark.parametrize(("scope", "kept"), [("prose", True), ("plan", False)])
+def test_record_survives_a_text_revision_that_omits_it(pg_pool, scope, kept):
+    second = ["v2"] if scope == "prose" else draft("v2")
+    llm = RecordingLLM([N4, *draft("v1" + _RECORD), _review("verdict", scope), *second, N8_PASS, N9_PASS, N10])
+    summary = run_graph(llm)["chapter_summary"]
+    assert (summary is not None and summary.title == "Fog") is kept
+
+
+# ── exact facts and the reveal schedule ───────────────────────────────
+
+def test_exact_facts_reach_the_writer(pg_pool):
+    beats = json.dumps({**json.loads(N5), "exact_facts": ["The June 12 guest is Tobias Renn."]})
+    llm = RecordingLLM([N4, beats, N3, N6, "prose", N8_PASS, N9_PASS, N10])
+    run_graph(llm)
+    assert _tasks(llm, "Agent 7")[0]["beat_sheet"]["exact_facts"] == ["The June 12 guest is Tobias Renn."]
+    assert _tasks(llm, "Agent 8")[0]["beat_sheet"]["exact_facts"] == ["The June 12 guest is Tobias Renn."]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("June 12", ["June 12"]),
+        ({"guest": "Tobias Renn"}, ["guest: Tobias Renn"]),
+        (["June 12", {"name": "Renn", "room": 7, "note": ""}, None, "  ", "<one fact, stated exactly>"], ["June 12", "name: Renn; room: 7"]),
+        (None, []),
+        (12, []),
+    ],
+    ids=["string", "mapping", "mixed_list", "null", "number"],
+)
+def test_oddly_shaped_facts_do_not_void_the_beat_sheet(value, expected):
+    assert BeatSheet(chapter_id="CH_001", structural_role="setup", exact_facts=value).exact_facts == expected
+
+
+def _run_in_volume(llm: RecordingLLM, volumes: object, seq: int) -> None:
+    graph = graph_for(llm)
+    store = L2Store("p1")
+    doc = store.read("Story_Graph")
+    doc.payload = {**doc.payload, "volume_structure": volumes}
+    store.write(doc)
+    graph.invoke(ChapterState(project_id="p1", chapter_seq=seq), config={"configurable": {"thread_id": "t"}})
+
+
+def test_planner_and_reviewer_know_the_reveal_schedule(pg_pool):
+    held = ["The leaf is a forgery, chapters 7-8"]
+    n4 = json.dumps({**json.loads(N4), "held_back": held})
+    llm = RecordingLLM([n4, *draft(), N8_PASS, N9_PASS, N10])
+    _run_in_volume(llm, [{"volume": 1, "chapters": 14}, {"volume": 2, "chapters": 10}], 16)
+    for agent in ("Agent 4", "Agent 5", "Agent 8"):
+        assert _tasks(llm, agent)[0]["volume_position"] == {"volume": 2, "chapter_in_volume": 2, "chapters_in_volume": 10}
+    assert _tasks(llm, "Agent 5")[0]["n4_decision"]["held_back"] == held
+    assert _tasks(llm, "Agent 8")[0]["held_back"] == held
+    assert "held_back" not in _tasks(llm, "Agent 7")[0]  # the writer must not learn the answer
+
+
+@pytest.mark.parametrize("volumes", [[{"volume": 1, "chapters": "about ten"}], "one volume", None])
+def test_malformed_volume_plan_does_not_stop_the_chapter(pg_pool, volumes):
+    llm = RecordingLLM(['{"held_back": "none"}', *draft(), N8_PASS, N9_PASS, N10])
+    _run_in_volume(llm, volumes, 2)
+    assert len(llm.prompts) == 8 and _tasks(llm, "Agent 8")[0]["held_back"] == []
+
+
+def _run_with_premise(llm: RecordingLLM, seq: int, genre: dict) -> None:
+    graph = graph_for(llm)
+    store = L2Store("p1")
+    doc = store.read("Genre_Engine")
+    doc.payload = genre
+    store.write(doc)
+    graph.invoke(ChapterState(project_id="p1", chapter_seq=seq), config={"configurable": {"thread_id": "t"}})
+
+
+@pytest.mark.parametrize("seq", [1, 3, 4])
+def test_opening_chapters_are_planned_and_judged_against_the_premise(pg_pool, seq):
+    llm = RecordingLLM([N4, *draft(), N8_PASS, N9_PASS, N10])
+    _run_with_premise(llm, seq, {"logline": "The guests signed in after they died.", "reader_promise": "clever clues", "genre": "mystery"})
+    expected = {"logline": "The guests signed in after they died.", "reader_promise": "clever clues"} if seq <= 3 else None
+    for agent in ("Agent 4", "Agent 8"):
+        assert _tasks(llm, agent)[0].get("book_hook") == expected
+
+
+def test_missing_premise_is_left_out(pg_pool):
+    llm = RecordingLLM([N4, *draft(), N8_PASS, N9_PASS, N10])
+    _run_with_premise(llm, 1, {"logline": " ", "reader_promise": ["not text"]})
+    assert "book_hook" not in _tasks(llm, "Agent 4")[0]
+
+
+def test_early_reveal_is_a_reason_for_the_next_attempt():
+    report = {"verdict": "Reject", "scores": {}, "early_reveal_alert": "The forgery is proved in chapter 2."}
+    outcome = evaluate_attempt({"n7_prose": "text", "n8_beta_report": report})
+    assert "Reveal used too early: The forgery is proved in chapter 2." in outcome["reasons"]
 
 
 # ── continuity between chapters ───────────────────────────────────────

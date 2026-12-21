@@ -65,6 +65,8 @@ class BeatSheet(BaseModel):
     key_beats: list[str] = Field(default_factory=list)
     subtext_instruction: str = ""
     mandatory_elements: list[str] = Field(default_factory=list)
+    # Names, dates, numbers, and clues for the writer, who does not see the Story_Graph.
+    exact_facts: list[str] = Field(default_factory=list)
     causal_chain_validation: str = ""
     new_revelations_count: int = 0
     character_assets_used: list[str] = Field(default_factory=list)
@@ -79,6 +81,23 @@ class BeatSheet(BaseModel):
     @classmethod
     def _normalize_tension_profile(cls, value: Any) -> dict[str, Any]:
         return value if isinstance(value, dict) else {}
+
+    @field_validator("exact_facts", mode="before")
+    @classmethod
+    def _normalize_exact_facts(cls, value: Any) -> list[str]:
+        """Accept a string, a mapping, or a mixed list, so one odd item cannot void the beat sheet."""
+        if isinstance(value, dict):
+            value = [{key: item} for key, item in value.items()]
+        elif isinstance(value, str):
+            value = [value]
+        facts = []
+        for item in value if isinstance(value, list) else []:
+            if isinstance(item, dict):
+                item = "; ".join(f"{key}: {text}" for key, text in item.items() if text not in (None, ""))
+            text = str(item).strip() if item is not None else ""
+            if text and not (text.startswith("<") and text.endswith(">")):
+                facts.append(text)
+        return facts
 
     @field_validator("plot_choice", mode="before")
     @classmethod
@@ -532,6 +551,8 @@ class ChapterState(BaseModel):
     n10_cover_output: dict[str, Any] = Field(default_factory=dict)
     reject_count: int = 0
     revise_loop_count: int = 0
+    # "prose": edit the last draft. "plan": go back to the beat sheet. Empty before any revision.
+    revise_scope: str = ""
     revise_notes: list[str] = Field(default_factory=list)
     # node -> reason, for nodes whose LLM output was unusable and fell back to defaults
     fallbacks: dict[str, str] = Field(default_factory=dict)

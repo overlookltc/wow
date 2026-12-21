@@ -52,13 +52,15 @@ CLI 和 HTTP 服务均无本地业务文件状态，统一连接 `DATABASE_URL` 
 | N3 | 角色审计（否决时在预算内退回 N5） |
 | N6 | 对话生成 |
 | N7 | 正文润色与 `[SUMMARY_JSON]` 提取 |
-| N8 | 内部试读（`Revise` 或低于 `QA_Thresholds` 时在预算内退回 N5；`Reject` 结束本次尝试） |
-| N9 | 外部评论（`Revise` 退回 N5；`Reject` 结束本次尝试；`Pass` 但 `< 6` 维度数 `≥ 3` 时跳过 N10） |
+| N8 | 内部试读（`Revise` 或低于 `QA_Thresholds` 时在预算内退回 N7 或 N5；`Reject` 结束本次尝试） |
+| N9 | 外部评论（`Revise` 退回 N7 或 N5；`Reject` 结束本次尝试；`Pass` 但 `< 6` 维度数 `≥ 3` 时跳过 N10） |
 | N10 | 封面与视觉说明 |
 
-一次尝试内，N3 否决、N8/N9 `Revise` 与 N8 低于阈值的回退共用 `MAX_REVISE_LOOPS = 2`。编排器对单章最多执行 `MAX_CHAPTER_ATTEMPTS = 3` 次完整尝试。
+一次尝试内，N3 否决、N8/N9 `Revise` 与 N8 低于阈值的回退共用 `MAX_REVISE_LOOPS = 2`；如果只剩文字问题（`revision_scope` 为 `prose`），再多给 `EXTRA_PROSE_LOOPS = 1` 次修改与复审，通过标准不变。编排器对单章最多执行 `MAX_CHAPTER_ATTEMPTS = 3` 次完整尝试。
 
 N6、N7、N8 通过 `chapter_brief` 获得 N4 决定的视角人物、叙事距离、倒叙安排与章末设计。退回重写时，N5 可看到上一版节拍表，N6、N7 可看到修改意见，N7 还可看到上一稿正文。
+
+N8、N9 用 `revision_scope` 决定退回位置：`prose` 只退回 N7，在上一稿上修改被点名的段落；`plan` 或缺失时退回 N5 重排节拍。N5 在节拍表的 `exact_facts` 中写明本章的人名、日期与线索，因为 N7 看不到 `Story_Graph`。N4 在 `held_back` 中列出分卷计划留给后续章节的反转，N8 据此检查是否提前揭底。前 3 章的 N4 与 N8 还会收到 `book_hook`（来自 `Genre_Engine`），保证第 1 章就抛出全书的核心悬念，只把答案留到后面。
 
 提示词与生成内容均为英文，面向美国读者；所有节点共用的规则集中在 `agents/prompts.py` 的 `SHARED_RULES`。连续 3 章的最高张力达到 9 时，下一章强制为低张力的“喘息章”。
 

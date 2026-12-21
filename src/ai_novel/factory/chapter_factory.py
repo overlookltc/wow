@@ -14,6 +14,7 @@ from ai_novel.factory.quality_gate import (
     has_invalid_scores as _has_invalid_scores,
     low_score_count as _low_score_count,
     review_unavailable as _review_unavailable,
+    revision_scope as _revision_scope,
     scores_below_thresholds as _scores_below_thresholds,
     wants_revision as _wants_revision,
 )
@@ -21,9 +22,11 @@ from langgraph.checkpoint.memory import MemorySaver
 
 
 LLMType = Any
-# Loops back to N5 allowed within one attempt (reset on every attempt). N8/N9
+# Loops back to N5 or N7 allowed within one attempt (reset on every attempt). N8/N9
 # Revise verdicts and N3 character vetoes share this budget.
 MAX_REVISE_LOOPS = 2
+# One more loop when only the text needs edits, so small slips do not discard a chapter.
+EXTRA_PROSE_LOOPS = 1
 
 
 def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, l3_builder: L3Builder):
@@ -44,6 +47,7 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
         if character_veto(audit):
             result["revise_loop_count"] = state.revise_loop_count + 1
             result["revise_notes"] = state.revise_notes + [f"CharacterVeto: {veto_reason(audit)}"]
+            result["revise_scope"] = "plan"
         return result
 
     def n8(state: ChapterState) -> dict[str, Any]:
@@ -53,6 +57,7 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
             result["reject_count"] = state.reject_count + 1
         elif _wants_revision(report, "verdict"):
             result["revise_loop_count"] = state.revise_loop_count + 1
+            result["revise_scope"] = _revision_scope(report)
         elif report.get("verdict") == "Pass":
             below = _scores_below_thresholds(report, l2_store.read_payload("QA_Thresholds"))
             if below:
@@ -61,6 +66,7 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
                     notes += f"; {report['revision_notes']}"
                 result["revise_notes"] = state.revise_notes + [notes]
                 result["revise_loop_count"] = state.revise_loop_count + 1
+                result["revise_scope"] = _revision_scope(report)
         return result
 
     def n9(state: ChapterState) -> dict[str, Any]:
@@ -70,6 +76,7 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
             result["reject_count"] = state.reject_count + 1
         elif _wants_revision(report, "overall_verdict"):
             result["revise_loop_count"] = state.revise_loop_count + 1
+            result["revise_scope"] = _revision_scope(report)
         return result
 
     builder.add_node("n4", n4)
@@ -98,23 +105,28 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
     builder.add_edge("n6", "n7")
     builder.add_edge("n7", "n8")
 
-    # Routing: Pass moves on; a Revise within budget loops back to N5; anything
+    # Routing: Pass moves on; a Revise within budget loops back to N7 when edits to the
+    # draft are enough, or to N5 when the events must change; anything
     # else (Reject, Revise budget exhausted, review unavailable) ends the attempt
     # immediately — later nodes' output would be discarded by the orchestrator.
+    def loop_target(state: ChapterState) -> str:
+        prose_only = state.revise_scope == "prose"
+        if state.revise_loop_count > MAX_REVISE_LOOPS + (EXTRA_PROSE_LOOPS if prose_only else 0):
+            return "end"
+        return "n7" if prose_only else "n5"
+
     def route_n8(state: ChapterState) -> str:
         report = state.n8_beta_report
         if report.get("verdict") == "Pass":
             below = _scores_below_thresholds(report, l2_store.read_payload("QA_Thresholds"))
             if below:
-                if state.revise_loop_count <= MAX_REVISE_LOOPS:
-                    return "n5"
-                return "end"
+                return loop_target(state)
             return "n9"
-        if _wants_revision(report, "verdict") and state.revise_loop_count <= MAX_REVISE_LOOPS:
-            return "n5"
+        if _wants_revision(report, "verdict"):
+            return loop_target(state)
         return "end"
 
-    builder.add_conditional_edges("n8", route_n8, {"n5": "n5", "n9": "n9", "end": END})
+    builder.add_conditional_edges("n8", route_n8, {"n5": "n5", "n7": "n7", "n9": "n9", "end": END})
 
     def route_n9(state: ChapterState) -> str:
         report = state.n9_critic_report
@@ -122,11 +134,11 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
             if _has_invalid_scores(report) or _low_score_count(report) >= N9_LOW_SCORE_LIMIT:
                 return "end"
             return "n10"
-        if _wants_revision(report, "overall_verdict") and state.revise_loop_count <= MAX_REVISE_LOOPS:
-            return "n5"
+        if _wants_revision(report, "overall_verdict"):
+            return loop_target(state)
         return "end"
 
-    builder.add_conditional_edges("n9", route_n9, {"n5": "n5", "n10": "n10", "end": END})
+    builder.add_conditional_edges("n9", route_n9, {"n5": "n5", "n7": "n7", "n10": "n10", "end": END})
     builder.add_edge("n10", END)
 
     return builder.compile(checkpointer=MemorySaver())

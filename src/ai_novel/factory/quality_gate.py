@@ -43,6 +43,12 @@ def wants_revision(report: Any, verdict_key: str) -> bool:
     )
 
 
+def revision_scope(report: Any) -> str:
+    """"prose" when the reviewer says edits to the text are enough; anything else means "plan"."""
+    scope = report.get("revision_scope") if isinstance(report, dict) else None
+    return "prose" if isinstance(scope, str) and scope.strip().lower() == "prose" else "plan"
+
+
 def scores_below_thresholds(
     report: dict[str, Any], thresholds: dict[str, Any] | None
 ) -> list[str]:

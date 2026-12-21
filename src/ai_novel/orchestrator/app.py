@@ -25,6 +25,7 @@ from ai_novel.memory.checkpoint import CheckpointManager
 from ai_novel.memory.l1_buffer import L1Buffer, closing_excerpt
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l3_builder import L3Builder
+from ai_novel.memory.seed_manager import locate_volume
 from ai_novel.models import ChapterState, EnhancedDirection, ProjectManifest, SeedOperation
 from ai_novel.orchestrator.init_phase import InitPhaseRunner, ProjectAlreadyExists
 from ai_novel.orchestrator.scheduler import (
@@ -48,23 +49,6 @@ __all__ = [
     "evaluate_attempt",
     "locate_volume",
 ]
-
-
-def locate_volume(volume_structure: Any, chapter_seq: int) -> tuple[int, int]:
-    """Map a global chapter number to (volume, chapter_in_volume).
-
-    Chapters past the planned structure stay in the last volume.
-    """
-    vols = [v for v in (volume_structure or []) if isinstance(v, dict)]
-    vols.sort(key=lambda v: v.get("volume", 0))
-    start = 0
-    for i, v in enumerate(vols):
-        size = int(v.get("chapters", 0) or 0)
-        is_last = i == len(vols) - 1
-        if chapter_seq <= start + size or is_last:
-            return int(v.get("volume", i + 1) or i + 1), chapter_seq - start
-        start += size
-    return 1, chapter_seq
 
 
 def _string_list(value: Any) -> list[str]:
@@ -139,6 +123,7 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
         for key, label in (
             ("ooc_alert", "Out of character"),
             ("world_violation_alert", "World rule broken"),
+            ("early_reveal_alert", "Reveal used too early"),
             ("revision_notes", "Revision notes"),
         ):
             if report.get(key):

@@ -26,6 +26,23 @@ GATE_RESOLVED_RATIO_SPAN = 0.6   # non-final volumes: cumulative resolved share 
 GATE_FINAL_RESOLVED_RATIO = 0.8  # final volume: 80% of all seeds resolved
 
 
+def locate_volume(volume_structure: Any, chapter_seq: int) -> tuple[int, int]:
+    """Map a global chapter number to (volume, chapter_in_volume).
+
+    Chapters past the planned structure stay in the last volume.
+    """
+    vols = [v for v in (volume_structure or []) if isinstance(v, dict)]
+    vols.sort(key=lambda v: v.get("volume", 0))
+    start = 0
+    for i, v in enumerate(vols):
+        size = int(v.get("chapters", 0) or 0)
+        is_last = i == len(vols) - 1
+        if chapter_seq <= start + size or is_last:
+            return int(v.get("volume", i + 1) or i + 1), chapter_seq - start
+        start += size
+    return 1, chapter_seq
+
+
 def build_volume_gates(volume_structure: Any) -> list[dict[str, Any]]:
     """Derive per-volume convergence gates from the planned volume structure.
 
