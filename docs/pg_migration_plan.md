@@ -231,6 +231,11 @@ CREATE TRIGGER trg_publishing_queue_updated_at
 BEFORE UPDATE ON publishing_queue
 FOR EACH ROW EXECUTE FUNCTION set_updated_at();
 
+-- 迁移 0002_queue_failure_backoff 另增三列（失败重试间隔）：
+--   consecutive_failures INTEGER NOT NULL DEFAULT 0 CHECK (consecutive_failures >= 0)
+--   last_failed_at TIMESTAMPTZ
+--   last_error TEXT
+
 CREATE TABLE checkpoints (
     project_id TEXT NOT NULL REFERENCES projects(project_id) ON DELETE CASCADE,
     chapter_seq INTEGER NOT NULL CHECK (chapter_seq > 0),

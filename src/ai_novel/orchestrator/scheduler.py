@@ -15,7 +15,7 @@ import psycopg
 
 from ai_novel.db.pg_pool import PGPool
 from ai_novel.db.project_repo import ProjectRepository
-from ai_novel.db.queue_repo import QueueRepository
+from ai_novel.db.queue_repo import QueueRepository, failure_retry_at
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.models import ProjectManifest
 from ai_novel.orchestrator.scheduler_config import DEFAULT_TIMEZONE, SchedulerConfig
@@ -364,19 +364,24 @@ class TimeSlottedScheduler:
         today: date,
         cooldown: timedelta,
         exclude: Collection[str] = (),
-    ) -> tuple[str | None, bool]:
+    ) -> tuple[str | None, bool, bool]:
         """Atomically claim one eligible pending serializing project using per-row SKIP LOCKED.
 
         Eligibility matches TimeSlottedScheduler semantics: ``serializing`` status,
         inside ``preferred_time_window``, ``chapters_today < max_chapters_per_day``,
-        and past ``cooldown_minutes``. ``scheduled_at`` is informational (next
+        past ``cooldown_minutes`` and past any wait after failed runs (see
+        ``failure_retry_at``). ``scheduled_at`` is informational (next
         expected window time) and does not block intra-day multi-chapter runs.
 
         Locking one candidate row at a time avoids locking out unrelated pending
         projects when two workers run concurrently. ``exclude`` lists projects this
         cycle already found busy.
+
+        Returns the claimed project (or ``None``) and whether any project was skipped
+        for its cooldown or for a failure wait.
         """
         skipped_cooldown = False
+        skipped_retry = False
         # 1. Ensure every serializing project has a queue row before discovery.
         with PGPool.transaction() as conn:
             conn.execute(
@@ -399,6 +404,7 @@ class TimeSlottedScheduler:
                 """
                 SELECT q.project_id, q.scheduled_at, q.last_run_at,
                        q.chapters_today, q.today_date,
+                       q.consecutive_failures, q.last_failed_at,
                        p.schedule
                 FROM publishing_queue q
                 JOIN projects p ON p.project_id = q.project_id
@@ -440,6 +446,11 @@ class TimeSlottedScheduler:
                 skipped_cooldown = True
                 continue
 
+            retry_at = failure_retry_at(row)
+            if retry_at is not None and now < retry_at:
+                skipped_retry = True
+                continue
+
             candidates.append(pid)
 
         # 3. Claim exactly one candidate row at a time with FOR UPDATE OF q SKIP LOCKED.
@@ -447,7 +458,8 @@ class TimeSlottedScheduler:
             with PGPool.transaction() as conn:
                 locked = conn.execute(
                     """
-                    SELECT q.project_id, q.last_run_at, q.chapters_today, q.today_date, p.schedule
+                    SELECT q.project_id, q.last_run_at, q.chapters_today, q.today_date,
+                           q.consecutive_failures, q.last_failed_at, p.schedule
                     FROM publishing_queue q
                     JOIN projects p ON p.project_id = q.project_id
                     WHERE q.project_id = %s
@@ -480,6 +492,11 @@ class TimeSlottedScheduler:
                     skipped_cooldown = True
                     continue
 
+                retry_at = failure_retry_at(locked)
+                if retry_at is not None and now < retry_at:
+                    skipped_retry = True
+                    continue
+
                 conn.execute(
                     """
                     UPDATE publishing_queue
@@ -488,9 +505,9 @@ class TimeSlottedScheduler:
                     """,
                     (now, pid),
                 )
-                return pid, skipped_cooldown
+                return pid, skipped_cooldown, skipped_retry
 
-        return None, skipped_cooldown
+        return None, skipped_cooldown, skipped_retry
 
     def _list_stale_running_candidates(
         self,
@@ -569,6 +586,12 @@ class TimeSlottedScheduler:
         except Exception:
             logger.exception("failed to reset %s to pending; stale recovery will reclaim it later", pid)
 
+    def _record_failure(self, pid: str, exc: Exception) -> None:
+        try:
+            self._queue.record_failure(pid, str(exc) or type(exc).__name__)
+        except Exception:
+            logger.exception("failed to record failure of %s; stale recovery will reclaim it later", pid)
+
     def _execute_claimed_project(
         self,
         orch: Any,
@@ -631,7 +654,7 @@ class TimeSlottedScheduler:
             }
         except Exception as exc:
             logger.exception("run_cycle failed for %s", pid)
-            self._reset_to_pending(pid)
+            self._record_failure(pid, exc)
             return {
                 "status": "error",
                 "project_id": pid,
@@ -662,7 +685,9 @@ class TimeSlottedScheduler:
         # project someone else holds (e.g. a manual ``continue``) must not stall the rest.
         busy: list[str] = []
         while True:
-            pid, skipped_cooldown = self._claim_pending_due(now, local, today, cooldown, exclude=busy)
+            pid, skipped_cooldown, skipped_retry = self._claim_pending_due(
+                now, local, today, cooldown, exclude=busy
+            )
             if pid is None:
                 break
             with PGPool.advisory_lock(f"project:{pid}") as acquired:
@@ -691,6 +716,12 @@ class TimeSlottedScheduler:
 
         # 3. No eligible project claimed — run daily maintenance once.
         self._run_maintenance(orch, "")
+        if skipped_retry:
+            return {
+                "status": "cooldown",
+                "retry_wait": True,
+                "message": "Waiting to retry after a failure",
+            }
         if skipped_cooldown:
             return {
                 "status": "cooldown",

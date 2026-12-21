@@ -108,6 +108,8 @@ CLI 和 HTTP 服务均无本地业务文件状态，统一连接 `DATABASE_URL` 
 1. `QueueRepository.claim_next_due()` 使用 `FOR UPDATE OF q SKIP LOCKED` 原子抢占单个到期的 `serializing` 项目。若该项目的锁正被占用（例如正在人工续写），同一轮会继续尝试下一个到期项目。
 2. 生成章节、修改项目配置、人工续写与删除项目均持有会话级 `PGPool.advisory_lock("project:<project_id>")`；`maintain --all` 持有 `PGPool.advisory_lock("maintenance:all")`。进程异常退出断开连接时，PostgreSQL 自动释放锁。
 
+生成过程抛出异常时（如 LLM 接口报错、提交失败），该项目按连续失败次数推迟下一次自动重试：15 分钟、30 分钟、1 小时……最长 6 小时，期间调度器照常处理其他项目。次数与原因记录在 `publishing_queue`，可用 `ai-novel status` 查看；任意一章成功提交后清零，人工 `continue` 不受等待限制。质量门控未通过不走此逻辑，仍直接挂起项目。
+
 会话级锁可能在 LLM 生成期间随连接断开而丢失，因此失败回滚（恢复检查点）与熔断挂起前必须在同一事务内锁定项目行，并确认该章仍未发布。
 
 另有两把事务级 advisory lock：

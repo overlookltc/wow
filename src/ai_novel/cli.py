@@ -15,7 +15,7 @@ from dotenv import load_dotenv
 from ai_novel.db.chapter_repo import ChapterRepository, export_project_chapters
 from ai_novel.db.pg_pool import PGPool
 from ai_novel.db.project_repo import ProjectRepository
-from ai_novel.db.queue_repo import QueueRepository
+from ai_novel.db.queue_repo import QueueRepository, failure_retry_at
 from ai_novel.models import ProjectManifest
 from ai_novel.orchestrator.app import NovelOrchestrator
 from ai_novel.orchestrator.scheduler_config import SchedulerConfig
@@ -209,6 +209,14 @@ def _format_pg_status_table(
             f"win={window:<11} today={today_cnt}/{max_day} next={next_at} | {proj.title}"
         )
         lines.append(line)
+        retry_at = failure_retry_at(q) if q else None
+        if retry_at is not None:
+            retry_local = wall_clock(retry_at, tz_name).strftime("%Y-%m-%d %H:%M")
+            reason = (q["last_error"] or "").splitlines()[:1]
+            lines.append(
+                f"      failed {q['consecutive_failures']}x in a row, "
+                f"next try after {retry_local}: {''.join(reason)[:160]}"
+            )
         if verbose:
             q_status = q["status"] if q else "unscheduled"
             last_run = "-"
@@ -519,6 +527,11 @@ def _main():
             project_id = result.get("project_id")
             if project_id:
                 print(f"Project '{project_id}' in cooldown.")
+            elif result.get("retry_wait"):
+                print(
+                    "Every in-window project is in cooldown or waiting to retry after a failure "
+                    "(see `ai-novel status`; `ai-novel continue <project>` retries now)."
+                )
             else:
                 print("Every in-window project is in cooldown.")
         elif status == "generated":

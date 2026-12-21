@@ -2,20 +2,25 @@
 from __future__ import annotations
 
 from contextlib import contextmanager
-from datetime import date, datetime, timezone
-from typing import Any, Iterator
+from datetime import date, datetime, timedelta, timezone
+from typing import Any, Iterator, Mapping
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import psycopg
 
 from ai_novel.db.pg_pool import PGPool
 from ai_novel.orchestrator.scheduler_config import DEFAULT_TIMEZONE, SchedulerConfig
-from ai_novel.utils import validate_path_segment
+from ai_novel.utils import strip_unstorable_chars, validate_path_segment
 
 _QUEUE_COLUMNS = (
     "project_id, scheduled_at, status, last_run_at, "
-    "last_chapter_seq, chapters_today, today_date, updated_at"
+    "last_chapter_seq, chapters_today, today_date, updated_at, "
+    "consecutive_failures, last_failed_at, last_error"
 )
+
+FAILURE_RETRY_BASE = timedelta(minutes=15)
+FAILURE_RETRY_MAX = timedelta(hours=6)
+_MAX_ERROR_CHARS = 500
 
 
 def _now_utc() -> datetime:
@@ -26,6 +31,15 @@ def _to_utc(value: datetime) -> datetime:
     if value.tzinfo is None:
         return value.replace(tzinfo=timezone.utc)
     return value.astimezone(timezone.utc)
+
+
+def failure_retry_at(row: Mapping[str, Any]) -> datetime | None:
+    """When the scheduler may try a failing project again: 15m, 30m, 1h, ... up to 6h."""
+    failures = int(row["consecutive_failures"] or 0)
+    if failures <= 0 or row["last_failed_at"] is None:
+        return None
+    delay = FAILURE_RETRY_BASE * 2 ** min(failures - 1, 10)  # bounded to avoid overflow
+    return _to_utc(row["last_failed_at"]) + min(delay, FAILURE_RETRY_MAX)
 
 
 def _resolve_tz(tz_name: str) -> ZoneInfo:
@@ -270,10 +284,40 @@ class QueueRepository:
                     last_chapter_seq = %s,
                     chapters_today = %s,
                     today_date = %s,
-                    updated_at = %s
+                    updated_at = %s,
+                    consecutive_failures = 0,
+                    last_failed_at = NULL,
+                    last_error = NULL
                 WHERE project_id = %s
                 """,
                 (next_at, now, chapter_seq, cnt, today, now, safe_id),
+            )
+
+    def record_failure(
+        self,
+        project_id: str,
+        error: str,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        """Release a running row after a failed run and count the failure.
+
+        Does nothing if the row is no longer ``running``: another worker finished the run.
+        """
+        safe_id = validate_path_segment(project_id, field_name="project_id")
+        message = strip_unstorable_chars(error).strip()[:_MAX_ERROR_CHARS] or "unknown error"
+        now = _now_utc()
+        with _write_conn(conn) as c:
+            c.execute(
+                """
+                UPDATE publishing_queue SET
+                    status = 'pending',
+                    consecutive_failures = consecutive_failures + 1,
+                    last_failed_at = %s,
+                    last_error = %s,
+                    updated_at = %s
+                WHERE project_id = %s AND status = 'running'
+                """,
+                (now, message, now, safe_id),
             )
 
     def get_chapters_today(
