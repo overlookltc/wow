@@ -17,6 +17,7 @@ from ai_novel.factory.quality_gate import (
     N9_LOW_SCORE_LIMIT,
     has_invalid_scores,
     low_scores as _low_scores,
+    review_alerts,
     scores_below_thresholds as _scores_below_thresholds,
 )
 from ai_novel.interact.models import CharacterCandidate, CharacterPoll, PlotOption
@@ -120,14 +121,9 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
 
     reasons: list[str] = []
     if reviewer == "N8":
-        for key, label in (
-            ("ooc_alert", "Out of character"),
-            ("world_violation_alert", "World rule broken"),
-            ("early_reveal_alert", "Reveal used too early"),
-            ("revision_notes", "Revision notes"),
-        ):
-            if report.get(key):
-                reasons.append(f"{label}: {report[key]}")
+        reasons += review_alerts(report)
+        if report.get("revision_notes"):
+            reasons.append(f"Revision notes: {report['revision_notes']}")
     else:
         for key, label in (("revision_notes", "Revision notes"), ("theme_re_anchor", "Return to the theme")):
             if report.get(key):

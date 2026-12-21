@@ -4,6 +4,12 @@ import math
 from typing import Any
 
 N9_LOW_SCORE_LIMIT = 3
+_ALERTS = (
+    ("ooc_alert", "Out of character"),
+    ("world_violation_alert", "World rule broken"),
+    ("early_reveal_alert", "Reveal used too early"),
+)
+_NO_ALERT = {"", "none", "null", "n/a", "no", "false", "empty"}
 
 
 def _is_number(value: Any) -> bool:
@@ -47,6 +53,17 @@ def revision_scope(report: Any) -> str:
     """"prose" when the reviewer says edits to the text are enough; anything else means "plan"."""
     scope = report.get("revision_scope") if isinstance(report, dict) else None
     return "prose" if isinstance(scope, str) and scope.strip().lower() == "prose" else "plan"
+
+
+def review_alerts(report: Any) -> list[str]:
+    """The Beta Reader's open alerts as notes; "none" and similar words mean there is no alert."""
+    if not isinstance(report, dict):
+        return []
+    return [
+        f"{label}: {report[key]}"
+        for key, label in _ALERTS
+        if report.get(key) and str(report[key]).strip().rstrip(".").lower() not in _NO_ALERT
+    ]
 
 
 def scores_below_thresholds(

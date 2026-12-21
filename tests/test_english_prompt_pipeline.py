@@ -152,7 +152,7 @@ def test_critic_notes_on_the_prose_reach_the_writer(pg_pool):
     revise = '{"overall_verdict": "Revise", "scores": {"prose_quality": 5}, "revision_notes": "Drop the similes.", "theme_re_anchor": "Return to guilt."}'
     llm = RecordingLLM([N4, *draft("v1"), N8_PASS, revise, *draft("v2"), N8_PASS, N9_PASS, N10])
     run_graph(llm)
-    assert _tasks(llm, "Agent 7")[1]["revise_notes"] == ["BookCritic: Drop the similes.; Return to guilt."]
+    assert _tasks(llm, "Agent 7")[1]["revise_notes"] == ["BookCritic: Drop the similes."]
 
 
 def test_scores_below_the_threshold_keep_the_reviewers_notes(pg_pool):
@@ -230,7 +230,7 @@ def test_plan_problems_do_not_get_the_extra_round(pg_pool):
     assert _order(llm)[4:] == ["7", "8", "7", "8", "7", "8"] and result["n9_critic_report"] == {}
 
 
-def test_later_veto_switches_a_text_revision_back_to_the_plan(pg_pool):
+def test_veto_while_replanning_keeps_the_plan_scope(pg_pool):
     veto = '{"veto_power_exercised": true, "vetoed_beats": [{"beat": "b", "reason": "r"}]}'
     llm = RecordingLLM([N4, *draft("v1"), _review("verdict", "plan"), N5, veto, *draft("v2"), N8_PASS, N9_PASS, N10])
     assert run_graph(llm)["revise_scope"] == "plan"

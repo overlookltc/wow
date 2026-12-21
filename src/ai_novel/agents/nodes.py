@@ -4,6 +4,7 @@ from typing import Any, Callable
 
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.agents.self_check import apply_edits, apply_record_edits
+from ai_novel.factory.quality_gate import review_alerts
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers
@@ -34,10 +35,23 @@ def _parse_review(raw: str) -> dict[str, Any] | None:
     return data if isinstance(data, dict) else None
 
 
+# When a reply is broken, extract_json returns the first inner object that still parses. A real
+# reply has at least one of these top-level keys; a fragment has none and must not stand in for it.
+# N10 is not listed: an odd cover prompt is no reason to discard a finished chapter.
+_REPLY_KEYS = {
+    "N3": ("veto_power_exercised", "consistency_score", "vetoed_beats", "character_states"),
+    "N4": ("selected_path", "branch_type", "path_previews", "pov_decision", "held_back"),
+    "N6": ("scenes",),
+    "N7 [SUMMARY_JSON]": ("summary_200", "summary", "key_events", "state_changes", "title"),
+    "Self-check": ("edits", "record_edits", "problems"),
+}
+
+
 def _parse_node_output(raw: str, node: str, chapter_seq: int) -> dict[str, Any] | None:
     """Parse a non-gate node's JSON output; log and return None when unusable."""
     data = extract_json(raw or "")
-    if not isinstance(data, dict):
+    keys = _REPLY_KEYS.get(node)
+    if not isinstance(data, dict) or (keys and not any(key in data for key in keys)):
         logger.warning("%s output unparseable for chapter %s; using defaults", node, chapter_seq)
         return None
     return data
@@ -500,13 +514,17 @@ def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
             system_instruction=get_prompt("beta-reader"),
         )
         report = _run_review(llm, ctx, "verdict", "BetaReader(N8)")
+        alerts = review_alerts(report)
+        if alerts and report.get("verdict") == "Pass":
+            logger.warning("BetaReader(N8) passed chapter %s with open alerts; revising", state.chapter_seq)
+            report = {**report, "verdict": "Revise"}
 
         # Feed-forward: if Revise/Reject, append notes for the next draft
         updates: dict[str, Any] = {"n8_beta_report": report}
         if report.get("verdict") in ("Revise", "Reject"):
-            notes = report.get("revision_notes", "")
+            notes = alerts + ([str(report["revision_notes"])] if report.get("revision_notes") else [])
             if notes:
-                updates["revise_notes"] = state.revise_notes + [f"BetaReader: {notes}"]
+                updates["revise_notes"] = state.revise_notes + [f"BetaReader: {'; '.join(notes)}"]
         return updates
     return n8
 
@@ -526,10 +544,11 @@ def make_n9_critic(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
         )
         report = _run_review(llm, ctx, "overall_verdict", "BookCritic(N9)")
 
-        # Feed-forward: if Revise/Reject, append notes on the writing and the theme
+        # Feed-forward: if Revise/Reject, append notes on the writing. theme_re_anchor is meant for
+        # the next chapter, so it only stands in when there is nothing else to go on.
         updates: dict[str, Any] = {"n9_critic_report": report}
         if report.get("overall_verdict") in ("Revise", "Reject"):
-            notes = "; ".join(str(report[key]) for key in ("revision_notes", "theme_re_anchor") if report.get(key))
+            notes = report.get("revision_notes") or report.get("theme_re_anchor")
             if notes:
                 updates["revise_notes"] = state.revise_notes + [f"BookCritic: {notes}"]
         return updates

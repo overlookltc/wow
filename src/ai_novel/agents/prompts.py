@@ -646,8 +646,8 @@ Dimensions: `logic_consistency` (facts and causes hold), `plot_progression` (som
 
 ## Verdict
 - `Pass`: logic_consistency and plot_progression are at least 7, the others at least 6, and all alerts are empty.
-- `Revise`: it falls short, but the plan is sound and edits can fix it.
-- `Reject`: the plan itself does not work.
+- `Revise`: it falls short, and changing the text or some of the events can fix it. An alert always means at least `Revise`.
+- `Reject`: the chapter has to be thought out again from the start.
 
 `revision_notes` must say what to change and where, quoting the text. Put the most important first. "Improve pacing" helps nobody.
 

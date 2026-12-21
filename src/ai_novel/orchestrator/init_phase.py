@@ -582,10 +582,6 @@ class InitPhaseRunner:
             "pacing_hook_min": 6,
             "information_density_min": 6,
             "thematic_alignment_min": 6,
-            "reject_threshold": "any_dimension_below_7_or_Fatal_Error",
-            "revise_threshold": "any_dimension_below_6_or_Warning",
-            "max_revise_loops": 3,
-            "circuit_breaker_max_rejects": 5,
         })
 
 

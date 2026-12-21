@@ -47,8 +47,12 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
         if character_veto(audit):
             result["revise_loop_count"] = state.revise_loop_count + 1
             result["revise_notes"] = state.revise_notes + [f"CharacterVeto: {veto_reason(audit)}"]
-            result["revise_scope"] = "plan"
         return result
+
+    def next_scope(state: ChapterState, report: dict[str, Any]) -> str:
+        # Editing the text cannot replace beats, a character check, or dialogue that fell back to
+        # defaults, and a chapter with a fallback is never published.
+        return "plan" if {"N3", "N5", "N6"} & state.fallbacks.keys() else _revision_scope(report)
 
     def n8(state: ChapterState) -> dict[str, Any]:
         result = n8_raw(state)
@@ -57,7 +61,7 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
             result["reject_count"] = state.reject_count + 1
         elif _wants_revision(report, "verdict"):
             result["revise_loop_count"] = state.revise_loop_count + 1
-            result["revise_scope"] = _revision_scope(report)
+            result["revise_scope"] = next_scope(state, report)
         elif report.get("verdict") == "Pass":
             below = _scores_below_thresholds(report, l2_store.read_payload("QA_Thresholds"))
             if below:
@@ -66,7 +70,7 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
                     notes += f"; {report['revision_notes']}"
                 result["revise_notes"] = state.revise_notes + [notes]
                 result["revise_loop_count"] = state.revise_loop_count + 1
-                result["revise_scope"] = _revision_scope(report)
+                result["revise_scope"] = next_scope(state, report)
         return result
 
     def n9(state: ChapterState) -> dict[str, Any]:
@@ -76,7 +80,7 @@ def build_chapter_factory(llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, 
             result["reject_count"] = state.reject_count + 1
         elif _wants_revision(report, "overall_verdict"):
             result["revise_loop_count"] = state.revise_loop_count + 1
-            result["revise_scope"] = _revision_scope(report)
+            result["revise_scope"] = next_scope(state, report)
         return result
 
     builder.add_node("n4", n4)
