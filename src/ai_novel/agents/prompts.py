@@ -310,6 +310,7 @@ The novelist reads these profiles from chapter 1 on. When the story keeps someth
 - `World_Codex`, `Genre_Engine`, `Psycho_Matrix`, `Story_Graph`, `Thematic_Anchor`: the book's established facts.
 - Recent history: summaries of earlier chapters. `recent_facts` (if any): exact facts the last chapters were built on.
 - `revise_notes` (if any): constraints and reviewer feedback. Fix every point.
+- `early_reveal` (if any): what the last draft gave away too soon. Take it out of the beats. The novelist reads your beat sheet, so do not mention it there.
 - `previous_beat_sheet` (if any): your last version. Keep what was not criticized and change what was.
 
 ## Structure

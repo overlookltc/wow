@@ -6,7 +6,7 @@ from typing import Any, Callable
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.agents.self_check import correct_chapter
 from ai_novel.agents.summary_parser import coerce_chapter_summary, split_record
-from ai_novel.factory.quality_gate import review_alerts
+from ai_novel.factory.quality_gate import open_alert, review_alerts
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers
@@ -46,7 +46,6 @@ _REPLY_KEYS = {
     "N4": ("selected_path", "branch_type", "path_previews", "pov_decision", "held_back"),
     "N6": ("scenes",),
     "N7 [SUMMARY_JSON]": ("summary_200", "summary", "key_events", "state_changes", "title"),
-    "Self-check": ("edits", "record_edits", "problems"),
 }
 
 
@@ -296,6 +295,10 @@ def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
             **_recent_facts(l1_buffer),
             "revise_notes": state.revise_notes,
         }
+        # The shared notes only say that something came out too early; the planner may know what.
+        early_reveal = open_alert(state.n8_beta_report, "early_reveal_alert")
+        if early_reveal:
+            task_input["early_reveal"] = early_reveal
         if state.n5_beat_sheet is not None and "N5" not in state.fallbacks:
             task_input["previous_beat_sheet"] = state.n5_beat_sheet.model_dump()
         ctx = assemble_context(
@@ -535,7 +538,8 @@ def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
         if alerts:
             logger.warning("BetaReader(N8) raised alerts for chapter %s: %s", state.chapter_seq,
                            {key: report[key] for key in report if key.endswith("_alert") and report[key]})
-            if report.get("verdict") == "Pass":
+            # Once per attempt: if the alert stands after a revision, the reviewer's own Pass decides.
+            if report.get("verdict") == "Pass" and state.revise_loop_count == 0:
                 report = {**report, "verdict": "Revise"}
 
         # Feed-forward: if Revise/Reject, append notes for the next draft

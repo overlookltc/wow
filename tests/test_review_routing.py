@@ -30,7 +30,7 @@ def test_piece_of_a_broken_reply_counts_as_a_fallback(pg_pool, node, broken):
 
 
 def test_broken_record_is_rebuilt_from_the_beats(pg_pool):
-    record = '{"summary_200": "Nora says "no"", "key_events": [{"event_type": "x", "outcome": "She leaves."}]}'
+    record = '{"summary_200": "Nora says "no"", "world": {"weather": "fog"}}'
     beats = json.dumps({**json.loads(N5), "key_beats": ["Nora leaves the inn."]})
     orch, pid = new_project()
     orch.llm = RecordingLLM([N4, beats, N3, N6, f"prose\n[SUMMARY_JSON]\n{record}", N8_PASS, N9_PASS, N10])
@@ -45,9 +45,41 @@ def test_broken_record_is_rebuilt_from_the_beats(pg_pool):
 
 # ── alerts ────────────────────────────────────────────────────────────
 
-@pytest.mark.parametrize("value", [None, "", "None", " none. ", "N/A", "null", False, "no", [], {}])
+@pytest.mark.parametrize("value", [
+    None, "", "None", " none. ", "N/A", "null", False, "no", [], {}, "None detected.", "None found", "No issues.",
+    "No violations of established rules", "No out-of-character behavior.", "N/A - all consistent", "Not applicable",
+    "nothing", "-", "\u2014", {"alert": False}, {"alert": "none", "detail": None}, ["None."],
+])
 def test_words_for_no_alert_are_not_alerts(value):
     assert review_alerts({"ooc_alert": value}) == []
+
+
+@pytest.mark.parametrize("value", [
+    "Dale would not beg.", "No one here would confess this early.", "None of the beats explain why Ruth lies.",
+    "No motive is given for the betrayal.", "No violations, but Dale knows the code too soon.",
+    {"alert": True, "detail": "Dale begs."},
+])
+def test_real_alerts_are_kept(value):
+    [note] = review_alerts({"ooc_alert": value})
+    assert note.startswith("Out of character: ") and ("Dale" in note or str(value) in note)
+
+
+def test_alert_that_never_goes_away_costs_one_round_not_the_book(pg_pool):
+    stubborn = json.dumps({**json.loads(N8_PASS), "ooc_alert": "Hm, all fine here."})
+    orch, pid = new_project()
+    orch.llm = RecordingLLM([N4, *draft("v1"), stubborn, *draft("v2"), stubborn, N9_PASS, N10])
+    result = orch.run_chapter_for_project(pid, 1)
+    assert evaluate_attempt(result)["passed"] is True and result["n7_prose"] == "v2"
+
+
+def test_planner_alone_learns_what_came_out_too_early(pg_pool):
+    alert = {**json.loads(N8_PASS), "early_reveal_alert": "The letter names the killer."}
+    llm = RecordingLLM([N4, *draft("v1"), json.dumps(alert), *draft("v2"), N8_PASS, N9_PASS, N10])
+    run_graph(llm)
+    assert "early_reveal" not in _tasks(llm, "Agent 5")[0]
+    assert _tasks(llm, "Agent 5")[1]["early_reveal"] == "The letter names the killer."
+    for agent in ("Agent 3", "Agent 6", "Agent 7"):
+        assert "names the killer" not in json.dumps(_tasks(llm, agent)[1])
 
 
 def test_pass_with_an_open_alert_is_revised_with_the_alert_as_its_note(pg_pool):
@@ -67,8 +99,10 @@ def test_alert_reaches_the_writer_even_without_notes(pg_pool):
 
 # ── where a revision goes ─────────────────────────────────────────────
 
-def test_text_revision_goes_back_to_the_beats_when_a_node_fell_back(pg_pool):
-    llm = RecordingLLM([N4, N5, N3, "not json", "v1", _review("verdict", "prose"), *draft("v2"), N8_PASS, N9_PASS, N10])
+@pytest.mark.parametrize("broken", ["N5", "N3", "N6"])
+def test_text_revision_goes_back_to_the_beats_when_a_node_fell_back(pg_pool, broken):
+    first = ["not json" if name == broken else reply for name, reply in (("N5", N5), ("N3", N3), ("N6", N6))]
+    llm = RecordingLLM([N4, *first, "v1", _review("verdict", "prose"), *draft("v2"), N8_PASS, N9_PASS, N10])
     result = run_graph(llm)
     assert result["fallbacks"] == {} and result["revise_scope"] == "plan"
     assert evaluate_attempt(result)["passed"] is True

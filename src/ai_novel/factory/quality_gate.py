@@ -1,6 +1,7 @@
 """Single source of truth for chapter quality-gate score evaluation."""
 
 import math
+import re
 from typing import Any
 
 N9_LOW_SCORE_LIMIT = 3
@@ -10,7 +11,14 @@ _ALERTS = (
 )
 # The alert itself may spell out the secret, and these notes reach the agents who must not know it.
 EARLY_REVEAL = "Reveal used too early: this chapter gives away something a later chapter reveals"
-_NO_ALERT = {"", "none", "null", "n/a", "no", "false", "empty"}
+# Ways to say that there is nothing to report. "No motive is given" is a real alert.
+_NO_ALERT = re.compile(
+    r"(none|null|nil|n/?a|not applicable|nothing|false|empty|no)\W*$"
+    r"|(none|nothing)\b(?! of\b)"
+    r"|(n/?a|not applicable)\b"
+    r"|no\b.{0,40}\b(issues?|alerts?|violations?|problems?|concerns?|reveals?|behaviou?r|broken|found|detected|noted)\b"
+)
+_BUT = re.compile(r"\b(but|however|except|although|though|yet)\b")
 
 
 def _is_number(value: Any) -> bool:
@@ -56,16 +64,23 @@ def revision_scope(report: Any) -> str:
     return "prose" if isinstance(scope, str) and scope.strip().lower() == "prose" else "plan"
 
 
+def open_alert(report: Any, key: str) -> str:
+    """The text of an alert, or "" when the reviewer left it empty or wrote that there is none."""
+    def texts(value: Any) -> list[str]:
+        if isinstance(value, (dict, list)):
+            return [text for item in (value.values() if isinstance(value, dict) else value) for text in texts(item)]
+        text = str(value).strip() if value else ""
+        plain = text.lower()
+        closed = not re.search(r"\w", plain) or (_NO_ALERT.match(plain) and not _BUT.search(plain))
+        return [] if closed else [text]
+
+    return "; ".join(texts(report.get(key))) if isinstance(report, dict) else ""
+
+
 def review_alerts(report: Any) -> list[str]:
-    """The Beta Reader's open alerts as notes; "none" and similar words mean there is no alert."""
-    if not isinstance(report, dict):
-        return []
-
-    def is_open(key: str) -> bool:
-        return bool(report.get(key)) and str(report[key]).strip().rstrip(".").lower() not in _NO_ALERT
-
-    alerts = [f"{label}: {report[key]}" for key, label in _ALERTS if is_open(key)]
-    return alerts + ([EARLY_REVEAL] if is_open("early_reveal_alert") else [])
+    """The Beta Reader's open alerts as notes for every agent, so without a revealed secret."""
+    alerts = [f"{label}: {text}" for key, label in _ALERTS if (text := open_alert(report, key))]
+    return alerts + ([EARLY_REVEAL] if open_alert(report, "early_reveal_alert") else [])
 
 
 def scores_below_thresholds(
