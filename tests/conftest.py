@@ -108,3 +108,66 @@ class MockLLM:
 @pytest.fixture
 def mock_llm():
     return MockLLM()
+
+
+# ── PostgreSQL 16 + pgvector test fixtures (Stage P1+) ─────────────────────
+_TRUNCATE_ALL_SQL = (
+    "TRUNCATE TABLE users, projects, scheduler_config RESTART IDENTITY CASCADE"
+)
+
+
+def assert_safe_test_database_url(raw_url: str) -> str:
+    """Validate that ``raw_url`` points to an isolated test database."""
+    from ai_novel.db.pg_pool import normalize_pg_url, parse_database_name
+
+    normalized = normalize_pg_url(raw_url)
+    db_name = parse_database_name(normalized)
+    if "test" not in db_name.lower():
+        raise RuntimeError(
+            f"Refusing to run PG tests against non-test database {db_name!r}. "
+            "Set TEST_DATABASE_URL to a database whose name contains 'test'."
+        )
+    return normalized
+
+
+def _resolve_test_database_url() -> str:
+    if "TEST_DATABASE_URL" in os.environ:
+        raw = os.environ["TEST_DATABASE_URL"]
+    else:
+        port = os.environ.get("PG_PORT", "5432")
+        raw = f"postgresql://ai_novel:ai_novel@127.0.0.1:{port}/ai_novel_test"
+    return assert_safe_test_database_url(raw)
+
+
+@pytest.fixture(scope="session")
+def pg_test_url() -> str:
+    return _resolve_test_database_url()
+
+
+@pytest.fixture(scope="session")
+def pg_schema(pg_test_url: str):
+    """Apply Alembic migrations once per session against TEST_DATABASE_URL."""
+    from ai_novel.db.pg_pool import PGPool
+
+    PGPool.ensure_schema(pg_test_url)
+    PGPool.configure(pg_test_url, min_size=1, max_size=4)
+    try:
+        yield pg_test_url
+    finally:
+        PGPool.close()
+
+
+@pytest.fixture()
+def pg_pool(pg_schema: str):
+    """Provide a configured PGPool and truncate all tables after each test."""
+    from ai_novel.db.pg_pool import PGPool
+
+    if not PGPool.is_configured():
+        PGPool.configure(pg_schema, min_size=1, max_size=4)
+    try:
+        yield PGPool
+    finally:
+        if not PGPool.is_configured():
+            PGPool.configure(pg_schema, min_size=1, max_size=4)
+        with PGPool.transaction() as conn:
+            conn.execute(_TRUNCATE_ALL_SQL)

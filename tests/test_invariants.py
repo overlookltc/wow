@@ -149,6 +149,48 @@ def test_direct_sqlite3_connect_rejected_outside_connection_module(tmp_path):
     assert _rules_for(clean) == []
 
 
+def test_direct_psycopg_connect_and_pool_rejected_outside_pg_pool(tmp_path):
+    _write(
+        tmp_path,
+        "src/ai_novel/db/user_repo.py",
+        "import psycopg as pg\n"
+        "from psycopg import connect as pg_connect\n"
+        "import psycopg_pool as pp\n"
+        "from psycopg_pool import ConnectionPool as CP\n"
+        "def bad(dsn):\n"
+        "    pg.connect(dsn)\n"
+        "    pg_connect(dsn)\n"
+        "    pp.ConnectionPool(dsn)\n"
+        "    CP(dsn)\n",
+    )
+    violations = _rules_for(tmp_path)
+    matched = [v for v in violations if v.rule == "no-direct-psycopg-connect"]
+    assert len(matched) == 4
+    assert all("user_repo.py" in v.path for v in matched)
+    assert all("PGPool" in v.fix for v in matched)
+
+    clean = tmp_path / "clean"
+    _write(
+        clean,
+        "src/ai_novel/db/pg_pool.py",
+        "import psycopg\n"
+        "from psycopg_pool import ConnectionPool\n"
+        "def make_pool(dsn):\n"
+        "    return ConnectionPool(dsn)\n"
+        "def raw(dsn):\n"
+        "    return psycopg.connect(dsn)\n",
+    )
+    _write(
+        clean,
+        "src/ai_novel/db/user_repo.py",
+        "from ai_novel.db.pg_pool import PGPool\n"
+        "def load():\n"
+        "    with PGPool.connection() as conn:\n"
+        "        return conn\n",
+    )
+    assert _rules_for(clean) == []
+
+
 def test_direct_manifest_validate_json_rejected_outside_utils(tmp_path):
     _write(
         tmp_path,

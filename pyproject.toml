@@ -16,12 +16,17 @@ dependencies = [
     "fastapi>=0.100.0",
     "uvicorn>=0.23.0",
     "filelock>=3.12.0",
+    "psycopg[binary,pool]>=3.2",
+    "pgvector>=0.3",
+    "alembic>=1.14",
+    "tzdata",
 ]
 
 [project.optional-dependencies]
 dev = [
     "pytest>=7.0",
     "httpx>=0.24",
+    "h11",
 ]
 
 [build-system]

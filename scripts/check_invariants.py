@@ -251,6 +251,75 @@ def _check_direct_sqlite3_connect(repo: Path, source_root: Path) -> list[Violati
     return violations
 
 
+def _psycopg_direct_aliases(tree: ast.AST) -> tuple[set[str], set[str], set[str], set[str]]:
+    psycopg_modules = {"psycopg"}
+    connect_names: set[str] = set()
+    pool_modules = {"psycopg_pool"}
+    pool_class_names: set[str] = set()
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                if alias.name == "psycopg":
+                    psycopg_modules.add(alias.asname or alias.name)
+                elif alias.name == "psycopg_pool":
+                    pool_modules.add(alias.asname or alias.name)
+        elif isinstance(node, ast.ImportFrom):
+            if node.module == "psycopg":
+                for alias in node.names:
+                    if alias.name == "connect":
+                        connect_names.add(alias.asname or alias.name)
+            elif node.module == "psycopg_pool":
+                for alias in node.names:
+                    if alias.name in {"ConnectionPool", "AsyncConnectionPool"}:
+                        pool_class_names.add(alias.asname or alias.name)
+    return psycopg_modules, connect_names, pool_modules, pool_class_names
+
+
+def _check_direct_psycopg_connect(repo: Path, source_root: Path) -> list[Violation]:
+    allowed = (source_root / "db" / "pg_pool.py").resolve()
+    violations: list[Violation] = []
+    for path in _iter_source_files(source_root):
+        if path.resolve() == allowed:
+            continue
+        tree = _parse(path)
+        if tree is None:
+            continue
+        psycopg_modules, connect_names, pool_modules, pool_class_names = _psycopg_direct_aliases(tree)
+        for node in ast.walk(tree):
+            if not isinstance(node, ast.Call):
+                continue
+            func = node.func
+            is_direct_connect = (
+                isinstance(func, ast.Attribute)
+                and func.attr == "connect"
+                and isinstance(func.value, ast.Name)
+                and func.value.id in psycopg_modules
+            ) or (isinstance(func, ast.Name) and func.id in connect_names)
+            is_direct_pool = (
+                isinstance(func, ast.Attribute)
+                and func.attr in {"ConnectionPool", "AsyncConnectionPool"}
+                and isinstance(func.value, ast.Name)
+                and func.value.id in pool_modules
+            ) or (isinstance(func, ast.Name) and func.id in pool_class_names)
+            if is_direct_connect or is_direct_pool:
+                violations.append(
+                    Violation(
+                        rule="no-direct-psycopg-connect",
+                        path=_rel(repo, path),
+                        line=node.lineno,
+                        message=(
+                            "psycopg.connect() or psycopg_pool.ConnectionPool() called "
+                            "outside src/ai_novel/db/pg_pool.py"
+                        ),
+                        fix=(
+                            "use PGPool.connection() or PGPool.transaction() from "
+                            "ai_novel.db.pg_pool; do not bypass the shared connection pool"
+                        ),
+                    )
+                )
+    return violations
+
+
 def _project_manifest_aliases(tree: ast.AST) -> set[str]:
     names = {"ProjectManifest"}
     for node in ast.walk(tree):
@@ -381,6 +450,7 @@ def check_invariants(root: Path | str | None = None) -> list[Violation]:
     violations.extend(_check_commit_chapter(repo))
     violations.extend(_check_db_datetime_now(repo))
     violations.extend(_check_direct_sqlite3_connect(repo, source_root))
+    violations.extend(_check_direct_psycopg_connect(repo, source_root))
     violations.extend(_check_direct_manifest_validate_json(repo, source_root))
     violations.extend(_check_direct_l2_nusg_bypass(repo, source_root))
     return sorted(violations, key=lambda v: (v.path, v.line, v.rule))
