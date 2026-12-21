@@ -22,7 +22,10 @@ url_line() {
     local key="$1" default="$2" url
     url="$(load_env_var "$key")"
     case "$url" in
-        \"*\"|\'*\') url="${url:1:${#url}-2}" ;;
+        # 引号后面可以跟行尾注释；未加引号时，空白加 # 之后的内容也不属于值，与 python-dotenv 的读法一致。
+        \"*) url="${url#\"}"; url="${url%%\"*}" ;;
+        \'*) url="${url#\'}"; url="${url%%\'*}" ;;
+        *) url="$(printf '%s' "$url" | sed -E 's/(^|[[:space:]]+)#.*$//; s/[[:space:]]+$//')" ;;
     esac
     url="${url:-$default}"
     printf "%s='%s'\n" "$key" "$(printf '%s' "$url" | sed "s/'/'\\\\''/g")"
@@ -52,6 +55,17 @@ if [ -f "$ENV_FILE" ] && grep -qE "^(export[[:space:]]+)?DEEPSEEK_API_KEY=[\"']?
         # 旧版（SQLite 时期）生成的文件没有 DATABASE_URL；前置换行以防文件末尾缺少换行符。
         { echo ""; database_url_line; } >> "$ENV_FILE"
         echo "[OK] 向 .env.prod.local 补充 DATABASE_URL"
+    fi
+    if ! grep -qE '^(export[[:space:]]+)?DEEPSEEK_BASE_URL=' "$ENV_FILE"; then
+        # 缺少这一行时，CLI 会改用 .env 里的地址，可能把这里的 Key 发给另一家服务商。
+        PROD_MODEL="$(grep -E '^(export[[:space:]]+)?DEEPSEEK_MODEL=' "$ENV_FILE" | tail -1 | cut -d= -f2- | tr -d "\"' ")"
+        case "$PROD_MODEL" in
+            ""|"#"*|deepseek*)
+                printf "\nDEEPSEEK_BASE_URL=''\n" >> "$ENV_FILE"
+                echo "[OK] 向 .env.prod.local 补充空的 DEEPSEEK_BASE_URL（使用 DeepSeek 官方地址）" ;;
+            *)
+                echo "[WARN] .env.prod.local 没有 DEEPSEEK_BASE_URL，模型也不是 DeepSeek 的，请补上该服务商的地址" ;;
+        esac
     fi
 else
     EXISTING_KEY=""
@@ -91,6 +105,7 @@ else
 DEEPSEEK_API_KEY=${EXISTING_KEY}
 DEEPSEEK_MODEL=${EXISTING_MODEL}
 ${BASE_URL_LINE}
+DEEPSEEK_MAX_TOKENS=$(load_env_var "DEEPSEEK_MAX_TOKENS")
 
 # Database (PostgreSQL 16 + pgvector)
 $(database_url_line)

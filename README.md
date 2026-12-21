@@ -20,11 +20,15 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 cp .env.example .env
-docker compose up -d
-alembic upgrade head
 ```
 
-Set `DEEPSEEK_API_KEY` and `DATABASE_URL` in `.env`. Do not commit `.env`.
+Set `DEEPSEEK_API_KEY` and `DATABASE_URL` in `.env`. Do not commit `.env`. Alembic reads only the process environment, so load `.env` first:
+
+```bash
+docker compose up -d
+set -a && source .env && set +a
+alembic upgrade head
+```
 
 `pip install` picks the newest versions that satisfy `pyproject.toml`. On a server, install the tested versions from `uv.lock` instead (on Linux this uses the CPU build of PyTorch):
 

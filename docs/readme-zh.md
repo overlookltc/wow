@@ -20,11 +20,15 @@ python3.11 -m venv .venv
 source .venv/bin/activate
 pip install -e ".[dev]"
 cp .env.example .env
-docker compose up -d
-alembic upgrade head
 ```
 
-在 `.env` 中填入 `DEEPSEEK_API_KEY` 与 `DATABASE_URL`，不要把 `.env` 提交进 git。
+在 `.env` 中填入 `DEEPSEEK_API_KEY` 与 `DATABASE_URL`，不要把 `.env` 提交进 git。Alembic 只读取进程环境变量，执行迁移前要先加载 `.env`：
+
+```bash
+docker compose up -d
+set -a && source .env && set +a
+alembic upgrade head
+```
 
 `pip install` 会安装符合 `pyproject.toml` 的最新版本。正式服务器请改用 `uv.lock` 安装测试过的版本（Linux 上使用 CPU 版 PyTorch）：
 

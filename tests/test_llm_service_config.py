@@ -175,7 +175,7 @@ def test_setup_script_defaults_the_model_only_for_deepseek(tmp_path, base_url, m
 @pytest.mark.parametrize("line", ["DEEPSEEK_API_KEY=abc.123", 'DEEPSEEK_API_KEY="abc.123"', "export DEEPSEEK_API_KEY=abc.123"])
 def test_setup_script_keeps_a_file_whose_key_has_another_format(tmp_path, line):
     env_file = tmp_path / ".env.prod.local"
-    original = f"{line}\nCUSTOM=1\nDATABASE_URL=postgresql://u:p@db/novel\n"
+    original = f"{line}\nDEEPSEEK_BASE_URL=\nCUSTOM=1\nDATABASE_URL=postgresql://u:p@db/novel\n"
     env_file.write_text(original, encoding="utf-8")
     (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=sk-dev\n", encoding="utf-8")
     _run_setup(tmp_path)
@@ -188,3 +188,46 @@ def test_setup_script_still_fills_in_a_missing_key(tmp_path, line):
     (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=sk-dev\n", encoding="utf-8")
     _run_setup(tmp_path)
     assert _sourced(tmp_path, "DEEPSEEK_API_KEY") == "sk-dev"
+
+
+@pytest.mark.parametrize("model", ["", "DEEPSEEK_MODEL=\n", "DEEPSEEK_MODEL=deepseek-flash\n", "export DEEPSEEK_MODEL='deepseek-flash' # fast\n"])
+def test_older_file_does_not_borrow_the_address_of_another_service(tmp_path, model):
+    env_file = tmp_path / ".env.prod.local"
+    original = f"DEEPSEEK_API_KEY=sk-prod\n{model}DATABASE_URL=postgresql://u:p@db/novel"
+    env_file.write_text(original, encoding="utf-8")
+    (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=k\nDEEPSEEK_BASE_URL=https://llm.example.com/v1\n", encoding="utf-8")
+    _run_setup(tmp_path)
+    assert env_file.read_text(encoding="utf-8") == original + "\nDEEPSEEK_BASE_URL=''\n"
+    _run_setup(tmp_path)
+    assert env_file.read_text(encoding="utf-8").count("DEEPSEEK_BASE_URL") == 1
+
+
+def test_file_for_another_service_without_an_address_only_gets_a_warning(tmp_path):
+    env_file = tmp_path / ".env.prod.local"
+    original = "DEEPSEEK_API_KEY=k\nDEEPSEEK_MODEL=other-model\nDATABASE_URL=postgresql://u:p@db/novel\n"
+    env_file.write_text(original, encoding="utf-8")
+    assert "[WARN]" in _run_setup(tmp_path)
+    assert env_file.read_text(encoding="utf-8") == original
+
+
+@pytest.mark.parametrize(
+    ("line", "expected"),
+    [
+        ("postgresql://u:p@db/novel # local", "postgresql://u:p@db/novel"),
+        ("postgresql://u:p@db/novel\t#local  ", "postgresql://u:p@db/novel"),
+        ("'postgresql://u:p@db/novel' # local", "postgresql://u:p@db/novel"),
+        ('"postgresql://u:p@db/novel#x" # local', "postgresql://u:p@db/novel#x"),
+        ("postgresql://u:p#1@db/novel", "postgresql://u:p#1@db/novel"),
+        ("# fill in later", "postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel"),
+    ],
+)
+def test_comment_after_a_url_is_not_part_of_it(tmp_path, line, expected):
+    (tmp_path / ".env").write_text(f"DEEPSEEK_API_KEY=k\nDATABASE_URL={line}\n", encoding="utf-8")
+    _run_setup(tmp_path)
+    assert _sourced(tmp_path, "DATABASE_URL") == expected
+
+
+def test_setup_script_copies_the_output_limit(tmp_path):
+    (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=k\nDEEPSEEK_MAX_TOKENS=8000\n", encoding="utf-8")
+    _run_setup(tmp_path)
+    assert _sourced(tmp_path, "DEEPSEEK_MAX_TOKENS") == "8000"
