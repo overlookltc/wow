@@ -1,7 +1,7 @@
-import logging
-import os
+"""Shared FastAPI dependencies backed exclusively by PostgreSQL."""
+from __future__ import annotations
+
 import secrets
-from pathlib import Path
 
 from fastapi import HTTPException
 
@@ -11,50 +11,7 @@ from ai_novel.interact.store import InteractStore
 from ai_novel.models import ProjectManifest
 from ai_novel.user.models import User
 from ai_novel.user.store import UserStore
-from ai_novel.utils import (
-    InvalidManifestError,
-    resolve_project_location,
-    safe_join,
-    validate_path_segment,
-)
-
-logger = logging.getLogger(__name__)
-
-
-def get_workspace_root() -> Path:
-    """Resolve workspace root dynamically from environment or default."""
-    return Path(os.environ.get("AI_NOVEL_WORKSPACE") or "workspace").resolve()
-
-
-def get_project_dir(project_id: str) -> Path:
-    return safe_join(get_workspace_root(), project_id)
-
-
-def get_project_dir_or_400(project_id: str) -> Path:
-    try:
-        return safe_join(get_workspace_root(), project_id)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-
-
-def resolve_project(project_id: str) -> tuple[Path, str]:
-    """Legacy workspace project resolver kept for P3 novels/chapters until migrated."""
-    try:
-        resolved = resolve_project_location(get_workspace_root(), project_id)
-    except InvalidManifestError as exc:
-        logger.warning("invalid project manifest for %s: %s", project_id, exc)
-        raise HTTPException(status_code=500, detail="Invalid project manifest")
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
-    if resolved is None:
-        raise HTTPException(status_code=404, detail="Novel not found")
-    return resolved
-
-
-def require_novel(project_id: str) -> Path:
-    """404 before any legacy repository is built when the novel has no manifest."""
-    project_dir, _canonical_id = resolve_project(project_id)
-    return project_dir
+from ai_novel.utils import validate_path_segment
 
 
 def require_pg_project(project_id: str) -> ProjectManifest:

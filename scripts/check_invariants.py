@@ -11,11 +11,13 @@ from __future__ import annotations
 
 import argparse
 import ast
+import os
 import sys
 from dataclasses import dataclass
 from pathlib import Path
 
 REPO_ROOT = Path(__file__).resolve().parents[1]
+EXCLUDED_PARTS = frozenset({".venv", ".git", "__pycache__", ".pytest_cache", ".audit"})
 
 EXTRACT_JSON_NAMES = {"extract_json", "_extract_json"}
 QUALITY_GATE_NAMES = {
@@ -68,6 +70,21 @@ def _has_raise(node: ast.AST) -> bool:
     return any(isinstance(child, ast.Raise) for child in ast.walk(node))
 
 
+def _iter_py_files(root: Path) -> list[Path]:
+    """Walk ``root`` for ``*.py`` files while pruning excluded directories in place."""
+    if not root.exists():
+        return []
+    files: list[Path] = []
+    for dirpath, dirnames, filenames in os.walk(root):
+        dirnames[:] = sorted(name for name in dirnames if name not in EXCLUDED_PARTS)
+        base = Path(dirpath)
+        for filename in sorted(filenames):
+            if filename.endswith(".py"):
+                files.append(base / filename)
+    files.sort()
+    return files
+
+
 def _check_single_definition(
     root: Path,
     *,
@@ -79,10 +96,7 @@ def _check_single_definition(
 ) -> list[Violation]:
     violations: list[Violation] = []
     allowed_rel = allowed_path.resolve()
-    excluded_parts = {".venv", ".git", "__pycache__", ".pytest_cache", ".audit"}
-    for path in sorted(root.rglob("*.py")):
-        if any(part in excluded_parts for part in path.parts):
-            continue
+    for path in _iter_py_files(root):
         if path.resolve() == allowed_rel:
             continue
         tree = _parse(path)
@@ -189,14 +203,7 @@ def _check_db_datetime_now(root: Path) -> list[Violation]:
 
 
 def _iter_source_files(source_root: Path) -> list[Path]:
-    if not source_root.exists():
-        return []
-    excluded = {".venv", ".git", "__pycache__", ".pytest_cache", ".audit"}
-    return [
-        path
-        for path in sorted(source_root.rglob("*.py"))
-        if not any(part in excluded for part in path.parts)
-    ]
+    return _iter_py_files(source_root)
 
 
 def _sqlite3_connect_aliases(tree: ast.AST) -> tuple[set[str], set[str]]:

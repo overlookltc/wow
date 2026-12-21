@@ -1,73 +1,51 @@
-import logging
-from fastapi import APIRouter, HTTPException
+"""Stateless PostgreSQL-backed novel listing and profile routes."""
+from __future__ import annotations
 
-from ai_novel.api.dependencies import get_workspace_root, resolve_project
-from ai_novel.utils import InvalidManifestError, load_project_manifest
+from fastapi import APIRouter
 
-logger = logging.getLogger(__name__)
+from ai_novel.api.dependencies import require_pg_project
+from ai_novel.db.project_repo import ProjectRepository
 
 router = APIRouter()
 
 
 @router.get("/api/novels")
 def list_novels():
-    """List all available novels in the workspace."""
-    workspace = get_workspace_root()
-    novels: list[dict] = []
-    if not workspace.exists():
-        return {"code": 0, "data": {"novels": novels}, "message": "success"}
-    for d in sorted(workspace.iterdir()):
-        if d.is_symlink() or not d.is_dir():
-            continue
-        mf = d / "manifest.json"
-        if mf.is_symlink():
-            logger.warning(
-                "skipping project %s with invalid manifest: symlink manifest.json is not allowed",
-                d.name,
-            )
-            continue
-        if not mf.exists():
-            continue
-        try:
-            manifest = load_project_manifest(d)
-        except Exception as exc:
-            logger.warning("skipping project %s with invalid manifest: %s", d.name, exc)
-            continue
-        novels.append({
-            "project_id": manifest.project_id,
-            "title": manifest.title,
-            "synopsis": manifest.synopsis,
-            "tags": manifest.tags,
-            "season": manifest.season,
-            "update_schedule": manifest.update_schedule,
-            "status": manifest.status,
-            "total_chapters": manifest.progress.get("current_chapter", 0),
-            "total_words": manifest.progress.get("total_published_words", 0),
-            "created_at": manifest.created_at.isoformat() if manifest.created_at else None,
-        })
+    """List all novels stored in PostgreSQL."""
+    projects = ProjectRepository().list_all()
+    novels = [
+        {
+            "project_id": project.project_id,
+            "title": project.title,
+            "synopsis": project.synopsis,
+            "tags": project.tags,
+            "season": project.season,
+            "update_schedule": project.update_schedule,
+            "status": project.status,
+            "total_chapters": project.progress.get("current_chapter", 0),
+            "total_words": project.progress.get("total_published_words", 0),
+            "created_at": project.created_at.isoformat() if project.created_at else None,
+        }
+        for project in projects
+    ]
     return {"code": 0, "data": {"novels": novels}, "message": "success"}
 
 
 @router.get("/api/novels/{project_id}/profile")
 def get_novel_profile(project_id: str):
-    project_dir, _canonical_id = resolve_project(project_id)
-    try:
-        manifest = load_project_manifest(project_dir)
-    except InvalidManifestError:
-        logger.warning("invalid manifest for project %s", project_id, exc_info=True)
-        raise HTTPException(status_code=500, detail="Invalid project manifest")
+    project = require_pg_project(project_id)
     return {
         "code": 0,
         "data": {
-            "novel_id": manifest.project_id,
-            "title": manifest.title,
-            "synopsis": manifest.synopsis,
-            "tags": manifest.tags,
-            "season": manifest.season,
-            "update_schedule": manifest.update_schedule,
-            "status": manifest.status,
-            "total_chapters": manifest.progress.get("current_chapter", 0),
-            "total_words": manifest.progress.get("total_published_words", 0),
+            "novel_id": project.project_id,
+            "title": project.title,
+            "synopsis": project.synopsis,
+            "tags": project.tags,
+            "season": project.season,
+            "update_schedule": project.update_schedule,
+            "status": project.status,
+            "total_chapters": project.progress.get("current_chapter", 0),
+            "total_words": project.progress.get("total_published_words", 0),
         },
         "message": "success",
     }

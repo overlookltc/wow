@@ -184,10 +184,12 @@ class InteractService:
             candidates=candidates,
         )
         with _tx(conn) as c:
-            # Lock the owning project row so concurrent poll creation on the same
-            # project cannot leave two polls active simultaneously.
+            # Lock the owning project row with FOR NO KEY UPDATE so concurrent
+            # poll creation on the same project cannot leave two polls active
+            # simultaneously, while staying compatible with FOR KEY SHARE locks
+            # acquired by foreign-key checks during concurrent voting.
             proj = c.execute(
-                "SELECT project_id FROM projects WHERE project_id = %s FOR UPDATE",
+                "SELECT project_id FROM projects WHERE project_id = %s FOR NO KEY UPDATE",
                 (project_id,),
             ).fetchone()
             if proj is None:
