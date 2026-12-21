@@ -47,6 +47,7 @@ uv sync --frozen
 | `DB_POOL_MAX_SIZE` | 连接池最大连接数，至少为 `2`，默认 `20` |
 | `DEEPSEEK_API_KEY` | DeepSeek 密钥，生成章节时必填 |
 | `DEEPSEEK_MODEL` | 模型名，默认 `deepseek-flash` |
+| `DEEPSEEK_BASE_URL` | 任意 OpenAI 兼容服务的地址，默认 `https://api.deepseek.com`。换服务商时，Key、模型名和地址要一起改 |
 | `EMBEDDING_LOCAL_MODEL` | 本地 embedding 模型，默认 `BAAI/bge-small-zh-v1.5`（512 维） |
 | `AI_NOVEL_FAKE_LLM` | 设为 `1` 时启用演示假模型 |
 

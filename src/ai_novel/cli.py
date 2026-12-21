@@ -8,6 +8,7 @@ from contextlib import contextmanager
 from datetime import datetime, timezone
 from pathlib import Path
 from typing import Iterator
+from urllib.parse import urlsplit
 
 import psycopg
 from dotenv import load_dotenv
@@ -27,7 +28,11 @@ _ENV_FILE = Path(__file__).resolve().parents[2] / ".env"
 
 
 class LLMNotConfiguredError(RuntimeError):
-    """Raised when a command needs the LLM but no API key is configured."""
+    """Raised when a command needs the LLM but its configuration is missing or invalid."""
+
+
+class LLMOutputTruncatedError(RuntimeError):
+    """The model hit its output limit, so the text it returned is incomplete."""
 
 
 class SimpleLLM:
@@ -76,8 +81,35 @@ def _pg_session() -> Iterator[None]:
             PGPool.close()
 
 
+_DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
+_DEFAULT_LLM_MODEL = "deepseek-flash"
+_LLM_MAX_TOKENS = 16000
+
+
+def _llm_endpoint() -> tuple[str, str]:
+    """Base URL and model from the environment. Any OpenAI-compatible service works."""
+    base_url = (os.environ.get("DEEPSEEK_BASE_URL") or "").strip() or _DEFAULT_LLM_BASE_URL
+    model = (os.environ.get("DEEPSEEK_MODEL") or "").strip()
+    try:
+        parts = urlsplit(base_url)
+        host = parts.hostname
+    except ValueError:
+        parts, host = None, None
+    if parts is None or parts.scheme not in ("http", "https") or not host:
+        raise LLMNotConfiguredError(
+            "DEEPSEEK_BASE_URL must be a full URL such as https://api.deepseek.com."
+        )
+    if not model:
+        if host != urlsplit(_DEFAULT_LLM_BASE_URL).hostname:
+            raise LLMNotConfiguredError(
+                f"DEEPSEEK_BASE_URL points to {host}, but DEEPSEEK_MODEL is not set. "
+                "Set it to a model that service offers."
+            )
+        model = _DEFAULT_LLM_MODEL
+    return base_url, model
+
+
 def _build_llm():
-    model = os.environ.get("DEEPSEEK_MODEL") or "deepseek-flash"
     api_key = os.environ.get("DEEPSEEK_API_KEY")
     if not api_key:
         if os.environ.get("AI_NOVEL_FAKE_LLM") == "1":
@@ -88,6 +120,7 @@ def _build_llm():
             return SimpleLLM()
         return MissingLLM()
 
+    base_url, model = _llm_endpoint()
     try:
         from langchain_openai import ChatOpenAI
     except ImportError as e:
@@ -98,9 +131,11 @@ def _build_llm():
     chat = ChatOpenAI(
         model=model,
         api_key=api_key,
-        base_url="https://api.deepseek.com",
+        base_url=base_url,
         temperature=0.8,
-        max_tokens=16000,
+        # ChatOpenAI renames its own max_tokens option to max_completion_tokens, which
+        # DeepSeek and many compatible services do not document. Send the common name.
+        extra_body={"max_tokens": _LLM_MAX_TOKENS},
     )
 
     class LangChainLLM:
@@ -109,6 +144,11 @@ def _build_llm():
 
         def invoke(self, prompt: str) -> str:
             msg = self.chat.invoke([("human", prompt)])
+            if (msg.response_metadata or {}).get("finish_reason") == "length":
+                raise LLMOutputTruncatedError(
+                    f"The model stopped at its output limit (max_tokens={_LLM_MAX_TOKENS}); "
+                    "the incomplete text was discarded."
+                )
             return str(msg.content)
 
         def __call__(self, prompt: str) -> str:
@@ -362,7 +402,7 @@ def main():
     except EOFError:
         print("Error: Input ended unexpectedly (EOF).", file=sys.stderr)
         sys.exit(1)
-    except (LLMNotConfiguredError, InitPhaseError, ProjectAlreadyExists, ValueError) as e:
+    except (LLMNotConfiguredError, LLMOutputTruncatedError, InitPhaseError, ProjectAlreadyExists, ValueError) as e:
         print(f"Error: {e}", file=sys.stderr)
         sys.exit(1)
     except psycopg.Error as e:

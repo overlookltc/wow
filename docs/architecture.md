@@ -130,7 +130,7 @@ FastAPI 应用位于 `src/ai_novel/api/server.py`，路由拆分为 `novels`、`
 
 ## LLM 与演示模式
 
-CLI 启动时加载仓库根目录 `.env`。配置 `DEEPSEEK_API_KEY` 后指向 `https://api.deepseek.com`，默认模型 `deepseek-flash`。未配置密钥时，生成命令直接报错并拒绝写入；仅在显式设置 `AI_NOVEL_FAKE_LLM=1` 时启用返回 `{}` 的演示模型。
+CLI 启动时加载仓库根目录 `.env`。配置 `DEEPSEEK_API_KEY` 后默认使用 `https://api.deepseek.com` 的 `deepseek-flash`；可用 `DEEPSEEK_BASE_URL` 与 `DEEPSEEK_MODEL` 换成其他 OpenAI 兼容服务，地址不是 DeepSeek 时必须写明模型名。模型因输出上限被截断时直接报错，不使用不完整的文本。未配置密钥时，生成命令直接报错并拒绝写入；仅在显式设置 `AI_NOVEL_FAKE_LLM=1` 时启用返回 `{}` 的演示模型。
 
 ## 源码分区
 

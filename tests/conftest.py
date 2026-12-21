@@ -9,6 +9,7 @@ import pytest
 _SCRUBBED_ENV = (
     "DEEPSEEK_API_KEY",
     "DEEPSEEK_MODEL",
+    "DEEPSEEK_BASE_URL",
     "EMBEDDING_LOCAL_MODEL",
     "AI_NOVEL_FAKE_LLM",
 )

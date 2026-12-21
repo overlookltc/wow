@@ -17,15 +17,19 @@ load_env_var() {
     grep "^${key}=" "$DEV_ENV" 2>/dev/null | head -1 | cut -d= -f2-
 }
 
-# 输出 DATABASE_URL=... 行。值用单引号包裹：连接串中的 & ? $ 等字符在 source 时会被 shell 解释。
-database_url_line() {
-    local url
-    url="$(load_env_var "DATABASE_URL")"
+# 从 .env 读取 URL 并输出 KEY='...' 行。值用单引号包裹：URL 中的 & ? $ 等字符在 source 时会被 shell 解释。
+url_line() {
+    local key="$1" default="$2" url
+    url="$(load_env_var "$key")"
     case "$url" in
         \"*\"|\'*\') url="${url:1:${#url}-2}" ;;
     esac
-    url="${url:-postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel}"
-    printf "DATABASE_URL='%s'\n" "$(printf '%s' "$url" | sed "s/'/'\\\\''/g")"
+    url="${url:-$default}"
+    printf "%s='%s'\n" "$key" "$(printf '%s' "$url" | sed "s/'/'\\\\''/g")"
+}
+
+database_url_line() {
+    url_line "DATABASE_URL" "postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel"
 }
 
 echo "=== AI Novel DeepAgents - 本地预生产环境初始化 ==="
@@ -40,7 +44,8 @@ else
 fi
 
 # 2. 创建 .env.prod.local（自动同步 .env 中的凭据）
-if [ -f "$ENV_FILE" ] && grep -q "DEEPSEEK_API_KEY=sk-" "$ENV_FILE" 2>/dev/null; then
+# 任何非空 Key 都算已配置：并非所有服务商的 Key 都以 sk- 开头。
+if [ -f "$ENV_FILE" ] && grep -qE "^(export[[:space:]]+)?DEEPSEEK_API_KEY=[\"']?[^\"'[:space:]#]" "$ENV_FILE"; then
     chmod 600 "$ENV_FILE"
     echo "[SKIP] .env.prod.local 已存在且包含 API Key"
     if ! grep -qE '^(export[[:space:]]+)?DATABASE_URL=.' "$ENV_FILE"; then
@@ -50,13 +55,22 @@ if [ -f "$ENV_FILE" ] && grep -q "DEEPSEEK_API_KEY=sk-" "$ENV_FILE" 2>/dev/null;
     fi
 else
     EXISTING_KEY=""
-    EXISTING_MODEL="deepseek-flash"
+    EXISTING_MODEL=""
+    BASE_URL_LINE="$(url_line "DEEPSEEK_BASE_URL" "")"
 
     if [ -f "$DEV_ENV" ]; then
         EXISTING_KEY="$(load_env_var "DEEPSEEK_API_KEY")"
         EXISTING_MODEL="$(load_env_var "DEEPSEEK_MODEL")"
+        # 只有使用 DeepSeek 官方地址时才补默认模型名；其他服务商必须在 .env 中写明。
+        if [ -z "$EXISTING_MODEL" ] && [ "$BASE_URL_LINE" != "DEEPSEEK_BASE_URL=''" ]; then
+            echo "[WARN] .env 设置了 DEEPSEEK_BASE_URL 但没有 DEEPSEEK_MODEL，请在 .env.prod.local 中补上模型名"
+        fi
         [ -n "$EXISTING_KEY" ] && echo "[OK] 从 .env 同步 DEEPSEEK_API_KEY"
         [ -n "$(load_env_var "DATABASE_URL")" ] && echo "[OK] 从 .env 同步 DATABASE_URL"
+    fi
+
+    if [ "$BASE_URL_LINE" = "DEEPSEEK_BASE_URL=''" ]; then
+        EXISTING_MODEL="${EXISTING_MODEL:-deepseek-flash}"
     fi
 
     # umask 077 makes a newly created file 600 from the start. For an existing
@@ -75,7 +89,8 @@ else
 
 # LLM
 DEEPSEEK_API_KEY=${EXISTING_KEY}
-DEEPSEEK_MODEL=${EXISTING_MODEL:-deepseek-flash}
+DEEPSEEK_MODEL=${EXISTING_MODEL}
+${BASE_URL_LINE}
 
 # Database (PostgreSQL 16 + pgvector)
 $(database_url_line)

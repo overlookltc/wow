@@ -47,6 +47,7 @@ Without `DEEPSEEK_API_KEY`, generation commands refuse to write chapter text. Se
 | `DB_POOL_MAX_SIZE` | Maximum `psycopg_pool` connections, at least `2`. Default `20` |
 | `DEEPSEEK_API_KEY` | DeepSeek key. Required for chapter generation |
 | `DEEPSEEK_MODEL` | Model name. Default `deepseek-flash` |
+| `DEEPSEEK_BASE_URL` | Address of any OpenAI-compatible service. Default `https://api.deepseek.com`. For another service, set the key, the model, and this URL together |
 | `EMBEDDING_LOCAL_MODEL` | Local embedding model. Default `BAAI/bge-small-zh-v1.5` (512 dimensions) |
 | `AI_NOVEL_FAKE_LLM` | Set to `1` to use the demo fake LLM |
 
