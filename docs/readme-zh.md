@@ -26,6 +26,15 @@ alembic upgrade head
 
 在 `.env` 中填入 `DEEPSEEK_API_KEY` 与 `DATABASE_URL`，不要把 `.env` 提交进 git。
 
+`pip install` 会安装符合 `pyproject.toml` 的最新版本。正式服务器请改用 `uv.lock` 安装测试过的版本（Linux 上使用 CPU 版 PyTorch）：
+
+```bash
+uv sync --frozen
+.venv/bin/alembic upgrade head
+```
+
+修改依赖后执行 `uv lock`，重跑测试并提交 `uv.lock`。
+
 未配置 `DEEPSEEK_API_KEY` 时，生成命令会拒绝写正文。只有显式设置 `AI_NOVEL_FAKE_LLM=1` 才会启用演示假模型，输出不能作为正式章节。
 
 ## 配置

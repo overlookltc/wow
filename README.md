@@ -26,6 +26,15 @@ alembic upgrade head
 
 Set `DEEPSEEK_API_KEY` and `DATABASE_URL` in `.env`. Do not commit `.env`.
 
+`pip install` picks the newest versions that satisfy `pyproject.toml`. On a server, install the tested versions from `uv.lock` instead (on Linux this uses the CPU build of PyTorch):
+
+```bash
+uv sync --frozen
+.venv/bin/alembic upgrade head
+```
+
+After changing dependencies, run `uv lock`, rerun the tests, and commit `uv.lock`.
+
 Without `DEEPSEEK_API_KEY`, generation commands refuse to write chapter text. Set `AI_NOVEL_FAKE_LLM=1` only for a local smoke demo. That mode does not produce real prose.
 
 ## Configuration
