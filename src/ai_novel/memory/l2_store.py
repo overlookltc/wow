@@ -1,5 +1,4 @@
 import json
-import logging
 from pathlib import Path
 from typing import Any
 
@@ -17,14 +16,21 @@ def is_ams_document(document: dict[str, Any]) -> bool:
 
 
 def read_ams_envelope(path: Path) -> dict[str, Any] | None:
-    if not path.exists():
+    try:
+        text = path.read_text(encoding="utf-8")
+    except FileNotFoundError:
         return None
     try:
-        document = json.loads(path.read_text(encoding="utf-8"))
-    except json.JSONDecodeError:
-        return None
-    if isinstance(document, dict) and is_ams_document(document):
+        document = json.loads(text)
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Invalid JSON in AMS document {path}: {exc}") from exc
+    if not isinstance(document, dict):
+        raise ValueError(f"Invalid AMS document in {path}: expected a JSON object")
+    if is_ams_document(document):
         return document
+    if any(key in document for key in ("ams_version", "module_name", "module_type", "payload")):
+        raise ValueError(f"Invalid AMS document structure in {path}")
+    # Legacy bare business-object format (pre-AMS Timeline/POV files).
     return None
 
 
@@ -40,6 +46,8 @@ def coerce_ams_business(
     if is_ams_document(document):
         business = document["payload"]
         envelope: dict[str, Any] | None = document
+    elif any(key in document for key in ("ams_version", "module_name", "module_type", "payload")):
+        raise ValueError("Invalid AMS document structure")
     else:
         business = document
         envelope = None
@@ -64,13 +72,16 @@ class L2Store:
 
     def read(self, module_name: str) -> AMSDocument | None:
         path = self._path(module_name)
-        if not path.exists():
+        try:
+            text = path.read_text(encoding="utf-8")
+        except FileNotFoundError:
             return None
         try:
-            return AMSDocument.model_validate_json(path.read_text(encoding="utf-8"))
-        except Exception:
-            logging.getLogger(__name__).warning("Failed to read L2 module '%s' from %s", module_name, path, exc_info=True)
-            return None
+            return AMSDocument.model_validate_json(text)
+        except Exception as exc:
+            raise ValueError(
+                f"Failed to read L2 module '{module_name}' from {path}: {exc}"
+            ) from exc
 
     def read_payload(self, module_name: str) -> dict[str, Any]:
         doc = self.read(module_name)

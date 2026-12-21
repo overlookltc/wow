@@ -49,6 +49,7 @@ def project(tmp_path):
 
 def _result(chapter_id="CH_001", plot_choice=False):
     return {
+        "chapter_seq": int(chapter_id.split("_")[-1]),
         "n5_beat_sheet": BeatSheet(chapter_id=chapter_id, structural_role="setup",
                                    has_plot_choice=plot_choice, plot_choice_hint="选?"),
         "n7_prose": "正文内容。",
@@ -137,9 +138,10 @@ def test_crash_mid_commit_is_rolled_back_on_next_run(project):
 
     assert not (pdir / "chapters" / "CH_001.md").exists()
     assert not CommitGuard(pdir).in_progress
-    # l2_nusg may now hold the run's checkpoint-restored copy; L1 must be back to pre-crash state.
-    assert {k: v for k, v in _snapshot(pdir).items() if k.startswith("l1_buffer")} == \
-           {k: v for k, v in before.items() if k.startswith("l1_buffer")}
+    # Rolled-back L1 has no CH_001 remnants; a fresh empty L1 buffer is recreated after recovery.
+    summaries = json.loads((pdir / "l1_buffer" / "chapter_summaries.json").read_text(encoding="utf-8"))
+    assert summaries["entries"] == []
+    assert json.loads((pdir / "l1_buffer" / "beat_sheet_history.json").read_text(encoding="utf-8")) == {}
 
 
 def test_crash_after_commit_point_keeps_committed_state(project):

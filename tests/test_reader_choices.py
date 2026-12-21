@@ -77,7 +77,7 @@ def test_new_choice_deadline_is_next_generation_not_a_week(project):
     orch, pid, interact = project
     beat = BeatSheet(chapter_id="CH_001", structural_role="setup", has_plot_choice=True, plot_choice_hint="去还是留？")
     before = datetime.now(timezone.utc)
-    orch.final_commit(pid, {"n5_beat_sheet": beat, "n7_prose": "正文。"})
+    orch.final_commit(pid, {"chapter_seq": 1, "n5_beat_sheet": beat, "n7_prose": "正文。"})
     (choice,) = interact.list_plot_choices(pid)
     # default schedule: one chapter every 24h, no time window
     assert timedelta(hours=23) < choice.deadline - before <= timedelta(hours=24, minutes=1)

@@ -114,7 +114,7 @@ def test_beatsheet_keeps_tension_profile_and_clears_breathing_time(tmp_path):
 
     with patch("ai_novel.memory.vector_store.create_encoder", return_value=_DummyEncoder()), \
          patch("ai_novel.memory.vector_store.encoder_dimension", return_value=4):
-        orch.final_commit(pid, {"n5_beat_sheet": bs, "n7_prose": "quiet rest chapter"})
+        orch.final_commit(pid, {"chapter_seq": 11, "n5_beat_sheet": bs, "n7_prose": "quiet rest chapter"})
 
     curve = tt.load()["current_curve"]
     assert curve["breathing_time"] is False
@@ -180,7 +180,7 @@ def test_commit_resolves_character_by_name_and_edge_ids_do_not_collide(tmp_path)
     )
     with patch("ai_novel.memory.vector_store.create_encoder", return_value=_DummyEncoder()), \
          patch("ai_novel.memory.vector_store.encoder_dimension", return_value=4):
-        orch.final_commit(pid, {"chapter_summary": summary, "n7_prose": "Lin meets Su."})
+        orch.final_commit(pid, {"chapter_seq": 1, "chapter_summary": summary, "n7_prose": "Lin meets Su."})
 
     cg_after = CharacterGraph(L2Store(tmp_path / pid).read_payload("Character_Graph"))
     assert len([n for n in cg_after.nodes if n.name == "Lin"]) == 1

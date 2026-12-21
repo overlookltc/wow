@@ -101,7 +101,8 @@ def test_commit_uses_summary_title_and_keeps_model_summary(tmp_path):
     orch.confirm_project(pid)
     summary, _ = coerce_chapter_summary(REAL_RUN_SUMMARY, "CH_001")
     with patch("ai_novel.memory.l3_builder.L3Builder.index_chapter"):
-        orch.final_commit(pid, {"n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),
+        orch.final_commit(pid, {"chapter_seq": 1,
+                                "n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),
                                 "n7_prose": "# 第一章 断供倒计时\n\n正文。", "chapter_summary": summary})
     md = (tmp_path / pid / "chapters" / "CH_001.md").read_text(encoding="utf-8")
     assert "title: 断供倒计时\n" in md

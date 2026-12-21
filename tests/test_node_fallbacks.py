@@ -93,7 +93,11 @@ def project(tmp_path):
 
 
 def _result(**extra):
-    r = {"n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"), "n7_prose": "正文。"}
+    r = {
+        "chapter_seq": 1,
+        "n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),
+        "n7_prose": "正文。",
+    }
     r.update(extra)
     return r
 

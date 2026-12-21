@@ -117,10 +117,41 @@ class L1Compressor:
         leveled = self.get_leveled_history()
         atomic_write_json(self._cache_path, leveled, ensure_ascii=False)
 
+    def _cache_matches_summaries(
+        self,
+        cache: dict[str, Any],
+        summaries: list[dict[str, Any]],
+    ) -> bool:
+        valid = [e for e in summaries if self._extract_seq(e) > 0]
+        valid.sort(key=self._extract_seq)
+        expected_count = len(valid)
+        expected_latest = valid[-1].get("chapter_id") if valid else None
+
+        level0 = cache.get("level0_full")
+        level1 = cache.get("level1_summaries")
+        level2 = cache.get("level2_volume_agg")
+        level3 = cache.get("level3_era_agg")
+        if not all(isinstance(level, list) for level in (level0, level1, level2, level3)):
+            return False
+        cached_latest = level0[-1].get("chapter_id") if level0 and isinstance(level0[-1], dict) else None
+        if cached_latest != expected_latest:
+            return False
+        try:
+            cached_count = len(level0) + len(level1)
+            for aggregate in (*level2, *level3):
+                if not isinstance(aggregate, dict):
+                    return False
+                cached_count += int(aggregate.get("chapter_count", 0))
+        except (TypeError, ValueError):
+            return False
+        return cached_count == expected_count
+
     def load(self) -> dict[str, Any]:
         if self._cache_path.exists():
             try:
-                return json.loads(self._cache_path.read_text(encoding="utf-8"))
-            except json.JSONDecodeError:
-                pass
+                cache = json.loads(self._cache_path.read_text(encoding="utf-8"))
+            except (json.JSONDecodeError, OSError):
+                cache = None
+            if isinstance(cache, dict) and self._cache_matches_summaries(cache, self._load_summaries()):
+                return cache
         return self.get_leveled_history()

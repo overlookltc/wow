@@ -100,6 +100,7 @@ def test_commit_stores_real_timeline_event_ids_in_pov_known_events(tmp_path):
     )
     with patch("ai_novel.memory.l3_builder.L3Builder.index_chapter"):
         orch.final_commit(pid, {
+            "chapter_seq": 1,
             "chapter_summary": summary,
             "n7_prose": "正文。",
             "n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),

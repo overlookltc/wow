@@ -391,15 +391,15 @@ class NovelOrchestrator:
             raise ValueError(
                 f"chapter_seq {chapter_seq} is not the next chapter ({expected})"
             )
-        l2_store = L2Store(project_dir)
         cp = CheckpointManager(project_dir)
         cp.recover_interrupted()
-        l1_buffer = L1Buffer(project_dir)
-        l3_builder = L3Builder(project_dir)
-        recovered = CommitGuard(project_dir).recover(
-            self._load_manifest(project_dir).progress.get("current_chapter", 0))
+        committed = int(self._load_manifest(project_dir).progress.get("current_chapter", 0) or 0)
+        recovered = CommitGuard(project_dir).recover(committed)
         if recovered:
             logger.warning("Resolved interrupted commit in %s: %s", project_id, recovered)
+        l2_store = L2Store(project_dir)
+        l1_buffer = L1Buffer(project_dir)
+        l3_builder = L3Builder(project_dir)
         cp.save(chapter_seq)
         graph = build_chapter_factory(self.llm, l2_store, l1_buffer, l3_builder)
 
@@ -539,10 +539,22 @@ class NovelOrchestrator:
         """
         project_dir = self._project_dir(project_id)
         manifest = self._load_manifest(project_dir)
-        committed = manifest.progress.get("current_chapter", 0)
+        if manifest.status != "serializing":
+            raise ValueError(
+                f"Project '{project_id}' is not serializing (status={manifest.status}); cannot commit."
+            )
+        committed = int(manifest.progress.get("current_chapter", 0) or 0)
+        expected_seq = committed + 1
+        if result.get("chapter_seq") != expected_seq:
+            raise ValueError(
+                f"chapter_seq {result.get('chapter_seq')!r} does not match the next chapter ({expected_seq})"
+            )
+        prose = result.get("n7_prose")
+        if not isinstance(prose, str) or not prose.strip():
+            raise ValueError("Cannot commit a chapter with empty prose.")
         guard = CommitGuard(project_dir)
         guard.recover(committed)
-        guard.begin(committed + 1)
+        guard.begin(expected_seq)
         try:
             manifest = self._commit_chapter(project_id, result)
         except Exception:
@@ -905,29 +917,23 @@ class NovelOrchestrator:
             raise
 
         # Data lifecycle — archive overflowed arrays (Phase 6)
-        try:
-            from ai_novel.memory.data_lifecycle import DataLifecycle
-            dl = DataLifecycle(project_dir)
-            cg_data = l2_store.read_payload("Character_Graph")
-            if cg_data.get("appearance_log"):
-                cg_data["appearance_log"] = dl.archive_if_needed("Character_Graph", "appearance_log", cg_data["appearance_log"])
-                cg_doc = l2_store.read("Character_Graph")
-                if cg_doc:
-                    cg_doc.payload = cg_data
-                    l2_store.write(cg_doc)
-            tl_data = TimelineEngine(project_dir).load()
-            if tl_data.get("events"):
-                tl_data["events"] = dl.archive_if_needed("Timeline_Engine", "events", tl_data["events"])
-                TimelineEngine(project_dir).save(tl_data)
-        except Exception:
-            logger.warning("data lifecycle archiving failed for %s", chapter_id, exc_info=True)
+        from ai_novel.memory.data_lifecycle import DataLifecycle
+        dl = DataLifecycle(project_dir)
+        cg_data = l2_store.read_payload("Character_Graph")
+        if cg_data.get("appearance_log"):
+            cg_data["appearance_log"] = dl.archive_if_needed("Character_Graph", "appearance_log", cg_data["appearance_log"])
+            cg_doc = l2_store.read("Character_Graph")
+            if cg_doc:
+                cg_doc.payload = cg_data
+                l2_store.write(cg_doc)
+        tl_data = TimelineEngine(project_dir).load()
+        if tl_data.get("events"):
+            tl_data["events"] = dl.archive_if_needed("Timeline_Engine", "events", tl_data["events"])
+            TimelineEngine(project_dir).save(tl_data)
 
         # L1 compressor persist (Wave 6)
-        try:
-            from ai_novel.memory.l1_compressor import L1Compressor
-            L1Compressor(project_dir).save()
-        except Exception:
-            logger.warning("L1 compression failed for %s", chapter_id, exc_info=True)
+        from ai_novel.memory.l1_compressor import L1Compressor
+        L1Compressor(project_dir).save()
 
         # N3 -> Psycho_Matrix: character_states to runtime_state
         n3_audit = result.get("n3_character_audit", {})

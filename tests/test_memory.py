@@ -1,5 +1,7 @@
 import json
 from datetime import datetime, timezone
+
+import pytest
 from ai_novel.models import AMSDocument, ProjectManifest, ChapterState
 
 
@@ -33,13 +35,16 @@ def test_l2_store_roundtrip():
         assert payload == {}
 
 
-def test_l2_store_corruption_recovery():
+def test_l2_store_corruption_fails_closed():
     with tempfile.TemporaryDirectory() as tmp:
         store = L2Store(tmp)
         bad_path = store._path("World_Codex")
         bad_path.write_text("not json", encoding="utf-8")
-        assert store.read("World_Codex") is None
-        assert store.read_payload("World_Codex") == {}
+        with pytest.raises(ValueError):
+            store.read("World_Codex")
+        with pytest.raises(ValueError):
+            store.read_payload("World_Codex")
+        assert bad_path.read_text(encoding="utf-8") == "not json"
 
 
 def test_checkpoint_save_and_restore():

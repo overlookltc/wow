@@ -13,6 +13,9 @@ import json
 import logging
 import shutil
 from pathlib import Path
+from typing import Any
+
+from ai_novel.utils import atomic_write_json
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +35,51 @@ class CommitGuard:
     def in_progress(self) -> bool:
         return self.marker.exists()
 
+    def _backup_dirs(self) -> list[str]:
+        return [name for name in MEMORY_DIRS if (self.backup_dir / name).is_dir()]
+
+    def _read_marker_info(self) -> dict[str, Any]:
+        fallback = {
+            "chapter_seq": None,
+            "dirs_existed": self._backup_dirs(),
+            "chapter_file_existed": True,
+        }
+        try:
+            data = json.loads(self.marker.read_text(encoding="utf-8"))
+        except (json.JSONDecodeError, OSError, UnicodeDecodeError):
+            return fallback
+        if not isinstance(data, dict):
+            return fallback
+
+        raw_seq = data.get("chapter_seq")
+        seq: int | None = None
+        if isinstance(raw_seq, int) and not isinstance(raw_seq, bool) and raw_seq >= 1:
+            seq = raw_seq
+        elif isinstance(raw_seq, str):
+            try:
+                parsed = int(raw_seq)
+                if parsed >= 1:
+                    seq = parsed
+            except ValueError:
+                pass
+
+        raw_dirs = data.get("dirs_existed")
+        if isinstance(raw_dirs, list) and all(isinstance(name, str) for name in raw_dirs):
+            dirs_existed = raw_dirs
+        else:
+            dirs_existed = self._backup_dirs()
+
+        chapter_file_existed = data.get("chapter_file_existed")
+        if not isinstance(chapter_file_existed, bool):
+            # Unknown: never delete a chapter file blindly.
+            chapter_file_existed = True
+
+        return {
+            "chapter_seq": seq,
+            "dirs_existed": dirs_existed,
+            "chapter_file_existed": chapter_file_existed,
+        }
+
     def begin(self, chapter_seq: int) -> None:
         if self.in_progress:
             raise RuntimeError(f"commit already in progress for {self.root.name}; call recover() first")
@@ -45,11 +93,11 @@ class CommitGuard:
                 shutil.copytree(src, self.backup_dir / name)
                 existed.append(name)
         # Marker is written last: its presence means the backup is complete.
-        self.marker.write_text(json.dumps({
+        atomic_write_json(self.marker, {
             "chapter_seq": chapter_seq,
             "dirs_existed": existed,
             "chapter_file_existed": self._chapter_path(chapter_seq).exists(),
-        }), encoding="utf-8")
+        })
 
     def complete(self) -> None:
         self.marker.unlink(missing_ok=True)
@@ -58,24 +106,25 @@ class CommitGuard:
     def rollback(self) -> None:
         if not self.in_progress:
             return
-        try:
-            info = json.loads(self.marker.read_text(encoding="utf-8"))
-        except json.JSONDecodeError:
-            # Marker is written after the backup, so the backup itself is complete.
-            info = {
-                "chapter_seq": None,
-                "dirs_existed": [n for n in MEMORY_DIRS if (self.backup_dir / n).exists()],
-                "chapter_file_existed": True,  # unknown — never delete a chapter file blindly
-            }
-        for name in MEMORY_DIRS:
-            live = self.root / name
-            if live.exists():
-                shutil.rmtree(live)
-            if name in info.get("dirs_existed", []):
-                shutil.copytree(self.backup_dir / name, live)
-        if not info.get("chapter_file_existed", False):
-            self._chapter_path(int(info["chapter_seq"])).unlink(missing_ok=True)
-        logger.warning("Rolled back partial commit of chapter %s in %s", info.get("chapter_seq"), self.root.name)
+        info = self._read_marker_info()
+        if self.backup_dir.is_dir():
+            for name in MEMORY_DIRS:
+                live = self.root / name
+                if live.exists():
+                    shutil.rmtree(live)
+                if name in info["dirs_existed"]:
+                    backup = self.backup_dir / name
+                    if backup.exists():
+                        shutil.copytree(backup, live)
+        else:
+            logger.warning(
+                "Commit marker for %s has no backup directory; preserving live memory dirs",
+                self.root.name,
+            )
+        seq = info.get("chapter_seq")
+        if info.get("chapter_file_existed") is False and isinstance(seq, int):
+            self._chapter_path(seq).unlink(missing_ok=True)
+        logger.warning("Rolled back partial commit of chapter %s in %s", seq, self.root.name)
         self.complete()
 
     def recover(self, committed_chapter: int) -> str | None:
@@ -86,11 +135,9 @@ class CommitGuard:
         """
         if not self.in_progress:
             return None
-        try:
-            seq = int(json.loads(self.marker.read_text(encoding="utf-8"))["chapter_seq"])
-        except (ValueError, KeyError, json.JSONDecodeError):
-            seq = committed_chapter + 1  # unreadable marker: assume not committed
-        if committed_chapter >= seq:
+        info = self._read_marker_info()
+        seq = info.get("chapter_seq")
+        if isinstance(seq, int) and committed_chapter >= seq:
             self.complete()
             return "completed"
         self.rollback()

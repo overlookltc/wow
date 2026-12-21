@@ -38,6 +38,7 @@ def test_legacy_seeds_to_plant_continue_past_highest_id(tmp_path):
     store.write(doc)
 
     result = {
+        "chapter_seq": 1,
         "n5_beat_sheet": BeatSheet(chapter_id="CH_001", structural_role="setup"),
         "n7_prose": "正文内容。",
         "chapter_summary": ChapterSummary(

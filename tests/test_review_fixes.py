@@ -71,6 +71,7 @@ def _commit(orch: NovelOrchestrator, pid: str, result: dict) -> None:
 
 def _result(chapter_id: str, **extra) -> dict:
     base = {
+        "chapter_seq": int(chapter_id.split("_")[-1]),
         "n5_beat_sheet": BeatSheet(chapter_id=chapter_id, structural_role="setup"),
         "n7_prose": "正文。",
         "chapter_summary": ChapterSummary(chapter_id=chapter_id),
@@ -230,7 +231,16 @@ def test_breathing_flag_cleared_after_commit():
         pdir = Path(tmp) / pid
         _set_breathing(pdir, True)
 
-        orch.llm = ScriptedLLM(["{}", "{}", "{}", "{}", "prose", N8_PASS, N9_PASS])
+        orch.llm = ScriptedLLM([
+            '{"branch_type": "conservative"}',
+            '{"chapter_id": "CH_001", "structural_role": "setup", "atomic_beats": [], "state_deltas": {}}',
+            '{"consistency_score": 9}',
+            '{"scenes": []}',
+            "prose",
+            N8_PASS,
+            N9_PASS,
+            '{"cover_image_prompt": "x"}',
+        ])
         result = orch.run_chapter_for_project(pid, 1)
         assert any("BREATHING" in n for n in result["revise_notes"])
         assert _breathing(pdir)  # not cleared until the chapter is committed

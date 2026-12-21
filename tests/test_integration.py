@@ -94,6 +94,7 @@ def test_end_to_end_two_chapters_with_plot_choice():
         'Chapter one prose.',
         '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 7, "information_density": 7, "thematic_alignment": 8}}',
         '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor指令": ""}',
+        '{"cover_image_prompt": "cover one"}',
     ]
     ch2_responses = [
         '{"branch_type": "conservative", "seeds_to_plant": [], "seeds_to_resolve": [], "reasoning": "steady"}',
@@ -103,6 +104,7 @@ def test_end_to_end_two_chapters_with_plot_choice():
         'Chapter two prose.',
         '{"verdict": "Pass", "scores": {"logic_consistency": 8, "plot_progression": 8, "pacing_hook": 7, "information_density": 7, "thematic_alignment": 8}}',
         '{"scores": {"thematic_resonance": 7, "originality": 7, "aesthetic_texture": 7, "cultural_relevance": 7, "character_arc_depth": 7, "prose_quality": 7}, "overall_verdict": "Pass", "theme_re_anchor指令": ""}',
+        '{"cover_image_prompt": "cover two"}',
     ]
     responses = init_responses + ch1_responses + ch2_responses
 

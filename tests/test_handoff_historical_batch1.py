@@ -69,6 +69,15 @@ def _init_project(tmp_path, name="batch one"):
 
 
 def _commit(orch, pid, result):
+    result = dict(result)
+    if "chapter_seq" not in result:
+        beat = result.get("n5_beat_sheet")
+        chapter_id = getattr(beat, "chapter_id", "") if beat is not None else ""
+        try:
+            result["chapter_seq"] = int(str(chapter_id).split("_")[-1])
+        except ValueError:
+            manifest = json.loads((Path(orch.workspace) / pid / "manifest.json").read_text(encoding="utf-8"))
+            result["chapter_seq"] = int(manifest["progress"].get("current_chapter", 0) or 0) + 1
     with patch("ai_novel.memory.l3_builder.L3Builder.index_chapter"):
         orch.final_commit(pid, result)
 
