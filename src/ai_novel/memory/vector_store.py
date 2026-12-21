@@ -1,149 +1,272 @@
+"""PostgreSQL + pgvector-backed vector store for L3 semantic retrieval (``l3_chunks``)."""
+from __future__ import annotations
+
 import json
 import logging
-import shutil
-from pathlib import Path
-from typing import Any
+import re
+from contextlib import contextmanager
+from typing import Any, Iterator
 
-import faiss
 import numpy as np
+import psycopg
+from psycopg.types.json import Jsonb
 
+from ai_novel.db.pg_pool import PGPool
 from ai_novel.memory.embedding import create_encoder, encoder_dimension
+from ai_novel.utils import validate_path_segment
 
 logger = logging.getLogger(__name__)
 
-_METADATA_EXT = ".meta.json"
+_UNSET: Any = object()
+_CORE_KEYS = frozenset({"id", "partition", "doc_id", "chapter_seq", "text", "content", "metadata", "score"})
+
+
+def _strict_json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
+
+
+def _jsonb_dict(value: dict[str, Any]) -> Jsonb:
+    if not isinstance(value, dict):
+        raise ValueError(f"Expected dict for JSONB metadata, got {type(value).__name__}.")
+    return Jsonb(value, dumps=_strict_json_dumps)
+
+
+def _extract_chapter_seq(raw_seq: Any = None, raw_chapter_id: Any = None) -> int | None:
+    if raw_seq is not None:
+        if isinstance(raw_seq, bool) or not isinstance(raw_seq, int) or raw_seq <= 0:
+            raise ValueError(f"chapter_seq must be a positive integer, got {raw_seq!r}")
+        return raw_seq
+    if isinstance(raw_chapter_id, str):
+        match = re.search(r"(\d+)\s*$", raw_chapter_id.strip())
+        if match is not None:
+            seq = int(match.group(1))
+            if seq > 0:
+                return seq
+    return None
+
+
+def _validate_vector_matrix(vectors: Any, expected_dim: int) -> np.ndarray:
+    arr = np.asarray(vectors, dtype=np.float32)
+    if arr.ndim == 1:
+        arr = np.expand_dims(arr, axis=0)
+    if arr.ndim != 2 or arr.shape[1] != expected_dim:
+        actual = arr.shape[1] if arr.ndim == 2 else arr.shape
+        raise ValueError(
+            f"Embedding dimension mismatch: expected {expected_dim}, got {actual}"
+        )
+    if not np.all(np.isfinite(arr)):
+        raise ValueError("Embedding vectors contain non-finite values (NaN/Inf).")
+    return arr
+
+
+@contextmanager
+def _read_conn(conn: psycopg.Connection[Any] | None) -> Iterator[psycopg.Connection[Any]]:
+    if conn is not None:
+        yield conn
+        return
+    with PGPool.connection() as pooled:
+        yield pooled
+
+
+@contextmanager
+def _write_conn(conn: psycopg.Connection[Any] | None) -> Iterator[psycopg.Connection[Any]]:
+    if conn is not None:
+        yield conn
+        return
+    with PGPool.transaction() as pooled:
+        yield pooled
+
+
+def _build_filter_clauses(
+    filter_dict: dict[str, Any] | None,
+    *,
+    default_partition: str | None,
+) -> tuple[list[str], list[Any], bool]:
+    """Return SQL WHERE fragments, bound parameters, and impossible-match flag."""
+    clauses: list[str] = []
+    params: list[Any] = []
+    has_explicit_partition = False
+
+    if filter_dict:
+        scalar_meta: dict[str, Any] = {}
+        for key, expected in filter_dict.items():
+            if not isinstance(key, str) or not key:
+                raise ValueError(f"Invalid filter key: {key!r}")
+            if key == "partition":
+                has_explicit_partition = True
+                if isinstance(expected, list):
+                    if not expected:
+                        return clauses, params, True
+                    clauses.append("partition = ANY(%s::text[])")
+                    params.append([str(item) for item in expected])
+                else:
+                    clauses.append("partition = %s")
+                    params.append(str(expected))
+                continue
+            if key == "chapter_seq" and not isinstance(expected, list):
+                if isinstance(expected, bool) or not isinstance(expected, int):
+                    return clauses, params, True
+                clauses.append("chapter_seq = %s")
+                params.append(expected)
+                continue
+            if key == "doc_id" and not isinstance(expected, list):
+                clauses.append("doc_id = %s")
+                params.append(str(expected))
+                continue
+
+            if isinstance(expected, list):
+                if not expected:
+                    return clauses, params, True
+                clauses.append(
+                    """
+                    EXISTS (
+                        SELECT 1
+                        FROM jsonb_array_elements(
+                            CASE
+                                WHEN jsonb_typeof(metadata -> %s) = 'array' THEN metadata -> %s
+                                WHEN metadata ? %s THEN jsonb_build_array(metadata -> %s)
+                                ELSE '[]'::jsonb
+                            END
+                        ) AS elem
+                        WHERE elem = ANY(%s::jsonb[])
+                    )
+                    """
+                )
+                params.extend([key, key, key, key, [_strict_json_dumps(item) for item in expected]])
+            else:
+                scalar_meta[key] = expected
+
+        if scalar_meta:
+            clauses.append("metadata @> %s::jsonb")
+            params.append(_strict_json_dumps(scalar_meta))
+
+    if not has_explicit_partition and default_partition is not None:
+        clauses.append("partition = %s")
+        params.append(default_partition)
+
+    return clauses, params, False
 
 
 class VectorStore:
-    def __init__(self, index_dir: Path) -> None:
-        self.index_dir = Path(index_dir)
-        self.index_dir.mkdir(parents=True, exist_ok=True)
-        self._index: faiss.Index | None = None
-        self._metadata: list[dict[str, Any]] = []
-        self._index_path = self.index_dir / "vectors.faiss"
-        self._meta_path = self.index_dir / "vectors.meta.json"
+    """Stateless PostgreSQL + pgvector store operating on ``l3_chunks``."""
 
-        self._next_id = 0
-        self._dim = 0
-        self._load()
+    def __init__(self, project_id: str, partition: str = "prose") -> None:
+        self.project_id = validate_path_segment(project_id, field_name="project_id")
+        self.partition = validate_path_segment(partition, field_name="partition")
 
-    def _load(self) -> None:
-        index_exists = self._index_path.exists()
-        meta_exists = self._meta_path.exists()
-        if not index_exists and not meta_exists:
-            return
-        if index_exists != meta_exists:
-            raise RuntimeError(
-                f"Vector index is incomplete in {self.index_dir}: "
-                f"faiss={index_exists}, meta={meta_exists}"
-            )
-        try:
-            self._index = faiss.read_index(str(self._index_path))
-            self._dim = self._index.d
-            self._metadata = json.loads(self._meta_path.read_text(encoding="utf-8"))
-        except Exception as e:
-            raise RuntimeError(f"Failed to load vector index in {self.index_dir}") from e
-        if not isinstance(self._metadata, list) or self._index.ntotal != len(self._metadata):
-            raise RuntimeError(
-                f"Vector index metadata mismatch in {self.index_dir}: "
-                f"ntotal={self._index.ntotal}, meta={len(self._metadata) if isinstance(self._metadata, list) else 'invalid'}"
-            )
-        # ids are never reused: continue after the largest id ever assigned
-        self._next_id = max((m.get("id", -1) for m in self._metadata), default=-1) + 1
-        logger.info("Loaded index: %d vectors, dim=%d", self._next_id, self._dim)
-
-    def _init_index(self) -> None:
+    def _verify_dimension(self, conn: psycopg.Connection[Any] | None = None) -> int:
         dim = encoder_dimension()
-        self._dim = dim
-        self._index = faiss.IndexFlatIP(dim)
-        self._metadata = []
-        self._next_id = 0
+        return PGPool.verify_vector_dimension(dim, conn=conn)
 
-    def _save(
+    def _resolve_partition(self, partition: Any) -> str | None:
+        if partition is _UNSET:
+            return self.partition
+        if partition is None:
+            return None
+        return validate_path_segment(partition, field_name="partition")
+
+    def add(
         self,
-        index: faiss.Index | None = None,
-        metadata: list[dict[str, Any]] | None = None,
-    ) -> None:
-        index = self._index if index is None else index
-        metadata = self._metadata if metadata is None else metadata
-        tmp_index = self._index_path.with_suffix(".faiss.tmp")
-        tmp_meta = self._meta_path.with_suffix(".json.tmp")
-        bak_index = self._index_path.with_suffix(".faiss.bak")
-        bak_meta = self._meta_path.with_suffix(".json.bak")
-        for stale in (tmp_index, tmp_meta, bak_index, bak_meta):
-            stale.unlink(missing_ok=True)
-        try:
-            if index is not None:
-                faiss.write_index(index, str(tmp_index))
-            tmp_meta.write_text(
-                json.dumps(metadata, ensure_ascii=False),
-                encoding="utf-8",
-            )
-            had_index = self._index_path.exists()
-            had_meta = self._meta_path.exists()
-            if had_index:
-                shutil.copy2(self._index_path, bak_index)
-            if had_meta:
-                shutil.copy2(self._meta_path, bak_meta)
-            try:
-                if index is not None:
-                    tmp_index.replace(self._index_path)
-                tmp_meta.replace(self._meta_path)
-            except Exception:
-                if had_index and bak_index.exists():
-                    bak_index.replace(self._index_path)
-                elif not had_index:
-                    self._index_path.unlink(missing_ok=True)
-                if had_meta and bak_meta.exists():
-                    bak_meta.replace(self._meta_path)
-                elif not had_meta:
-                    self._meta_path.unlink(missing_ok=True)
-                raise
-        finally:
-            for leftover in (tmp_index, tmp_meta, bak_index, bak_meta):
-                leftover.unlink(missing_ok=True)
-
-    def add(self, texts: list[str], metadatas: list[dict[str, Any]] | None = None) -> list[int]:
+        texts: list[str],
+        metadatas: list[dict[str, Any]] | None = None,
+        *,
+        partition: str | None = None,
+        doc_ids: list[str | None] | None = None,
+        chapter_seqs: list[int | None] | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[int]:
         if not texts:
             return []
 
+        dim = self._verify_dimension(conn=conn)
         encoder = create_encoder()
-        vectors = encoder.encode(texts)
+        vectors = _validate_vector_matrix(encoder.encode(texts), dim)
+        if vectors.shape[0] != len(texts):
+            raise ValueError(
+                f"Encoder returned {vectors.shape[0]} vectors for {len(texts)} texts."
+            )
 
-        if self._index is None:
-            dim = encoder_dimension()
-            new_index = faiss.IndexFlatIP(dim)
-            if vectors.shape[1] != dim:
-                raise ValueError(
-                    f"Embedding dimension mismatch: expected {dim}, got {vectors.shape[1]}"
+        ids: list[int] = []
+        with _write_conn(conn) as c:
+            for i, text in enumerate(texts):
+                raw_meta = metadatas[i] if metadatas and i < len(metadatas) else {}
+                meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
+
+                raw_partition = (
+                    partition
+                    if partition is not None
+                    else (meta.get("partition") or self.partition)
                 )
-        else:
-            dim = self._dim
-            new_index = faiss.clone_index(self._index)
-            if vectors.shape[1] != dim:
-                raise ValueError(
-                    f"Embedding dimension mismatch: expected {dim}, got {vectors.shape[1]}"
+                row_partition = validate_path_segment(str(raw_partition), field_name="partition")
+
+                raw_doc_id = (
+                    doc_ids[i]
+                    if doc_ids is not None and i < len(doc_ids)
+                    else meta.get("doc_id")
+                )
+                row_doc_id = (
+                    validate_path_segment(str(raw_doc_id), field_name="doc_id")
+                    if raw_doc_id is not None and str(raw_doc_id) != ""
+                    else None
                 )
 
-        new_index.add(vectors)
+                explicit_seq = (
+                    chapter_seqs[i]
+                    if chapter_seqs is not None and i < len(chapter_seqs)
+                    else meta.get("chapter_seq")
+                )
+                row_chapter_seq = _extract_chapter_seq(explicit_seq, meta.get("chapter_id"))
 
-        new_metadata = list(self._metadata)
-        next_id = self._next_id
-        ids = []
-        for i, text in enumerate(texts):
-            raw_meta = metadatas[i] if metadatas and i < len(metadatas) else {}
-            meta = dict(raw_meta) if isinstance(raw_meta, dict) else {}
-            meta["text"] = text
-            meta["id"] = next_id
-            new_metadata.append(meta)
-            ids.append(next_id)
-            next_id += 1
+                meta_jsonb = _jsonb_dict(meta)
+                vec = vectors[i]
 
-        self._save(new_index, new_metadata)
-        self._index = new_index
-        self._dim = dim
-        self._metadata = new_metadata
-        self._next_id = next_id
+                if row_doc_id is not None:
+                    row = c.execute(
+                        """
+                        INSERT INTO l3_chunks (
+                            project_id, partition, doc_id, chapter_seq,
+                            content, metadata, embedding
+                        )
+                        VALUES (%s, %s, %s, %s, %s, %s, %s)
+                        ON CONFLICT (project_id, partition, doc_id)
+                            WHERE doc_id IS NOT NULL
+                        DO UPDATE SET
+                            chapter_seq = EXCLUDED.chapter_seq,
+                            content = EXCLUDED.content,
+                            metadata = EXCLUDED.metadata,
+                            embedding = EXCLUDED.embedding
+                        RETURNING id
+                        """,
+                        (
+                            self.project_id,
+                            row_partition,
+                            row_doc_id,
+                            row_chapter_seq,
+                            str(text),
+                            meta_jsonb,
+                            vec,
+                        ),
+                    ).fetchone()
+                else:
+                    row = c.execute(
+                        """
+                        INSERT INTO l3_chunks (
+                            project_id, partition, doc_id, chapter_seq,
+                            content, metadata, embedding
+                        )
+                        VALUES (%s, %s, NULL, %s, %s, %s, %s)
+                        RETURNING id
+                        """,
+                        (
+                            self.project_id,
+                            row_partition,
+                            row_chapter_seq,
+                            str(text),
+                            meta_jsonb,
+                            vec,
+                        ),
+                    ).fetchone()
+                ids.append(int(row["id"]))
         return ids
 
     def search(
@@ -151,93 +274,192 @@ class VectorStore:
         query: str,
         top_k: int = 10,
         filter_dict: dict[str, Any] | None = None,
+        *,
+        partition: str | None = _UNSET,
+        conn: psycopg.Connection[Any] | None = None,
     ) -> list[dict[str, Any]]:
-        if self._index is None or self._index.ntotal == 0:
+        if isinstance(top_k, bool) or not isinstance(top_k, int):
+            raise ValueError(f"top_k must be an integer, got {top_k!r}")
+        if top_k <= 0:
             return []
 
-        encoder = create_encoder()
-        query_vector = encoder.encode([query])
-        if query_vector.shape[1] != self._dim:
-            raise ValueError(
-                f"Embedding dimension mismatch: expected {self._dim}, got {query_vector.shape[1]}"
-            )
+        default_partition = self._resolve_partition(partition)
+        extra_clauses, extra_params, impossible = _build_filter_clauses(
+            filter_dict,
+            default_partition=default_partition,
+        )
+        if impossible:
+            return []
 
-        # With a metadata filter, scan everything (flat index search is O(n) anyway);
-        # otherwise strict filters could leave fewer than top_k matches.
-        k = self._index.ntotal if filter_dict else min(top_k, self._index.ntotal)
-        scores, indices = self._index.search(query_vector, k)
+        dim = self._verify_dimension(conn=conn)
+        encoder = create_encoder()
+        query_vec = _validate_vector_matrix(encoder.encode([query]), dim)[0]
+
+        where_clauses = ["project_id = %s", "embedding IS NOT NULL", *extra_clauses]
+        where_sql = " AND ".join(where_clauses)
+        sql = f"""
+            SELECT id, partition, doc_id, chapter_seq, content, metadata,
+                   -(embedding <#> %s::vector) AS score
+            FROM l3_chunks
+            WHERE {where_sql}
+            ORDER BY embedding <#> %s::vector
+            LIMIT %s
+        """
+        params: list[Any] = [query_vec, self.project_id, *extra_params, query_vec, top_k]
+
+        with _read_conn(conn) as c:
+            rows = c.execute(sql, params).fetchall()
 
         results: list[dict[str, Any]] = []
-        for score, idx in zip(scores[0], indices[0]):
-            if idx < 0 or idx >= len(self._metadata):
-                continue
-            doc = dict(self._metadata[idx])
-            doc["score"] = float(score)
-
-            if filter_dict:
-                if not _matches_filter(doc, filter_dict):
-                    continue
-
+        for row in rows:
+            meta = dict(row["metadata"] or {}) if isinstance(row["metadata"], dict) else {}
+            doc: dict[str, Any] = {}
+            for k, v in meta.items():
+                if k not in _CORE_KEYS:
+                    doc[k] = v
+            doc.update(
+                {
+                    "id": int(row["id"]),
+                    "partition": row["partition"],
+                    "doc_id": row["doc_id"],
+                    "chapter_seq": row["chapter_seq"],
+                    "text": row["content"],
+                    "content": row["content"],
+                    "metadata": meta,
+                    "score": float(row["score"]),
+                }
+            )
             results.append(doc)
-            if len(results) >= top_k:
-                break
-
         return results
 
-    def delete_by_ids(self, ids: list[int]) -> None:
-        """Delete entries by their metadata id.
+    def delete_by_ids(
+        self,
+        ids: list[int],
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> int:
+        if not ids:
+            return 0
+        valid_ids = [int(i) for i in ids if not isinstance(i, bool)]
+        if not valid_ids:
+            return 0
+        with _write_conn(conn) as c:
+            cur = c.execute(
+                """
+                DELETE FROM l3_chunks
+                WHERE project_id = %s AND id = ANY(%s::bigint[])
+                """,
+                (self.project_id, valid_ids),
+            )
+            return int(cur.rowcount or 0)
 
-        IndexFlat stores vectors positionally and remove_ids() takes *positions*
-        and compacts the rest, so translate ids -> positions first; filtering
-        the metadata list in the same order keeps both aligned.
-        """
-        if self._index is None or not ids:
-            return
-        id_set = set(ids)
-        positions = [pos for pos, m in enumerate(self._metadata) if m.get("id") in id_set]
-        if not positions:
-            return
-        new_index = faiss.clone_index(self._index)
-        new_index.remove_ids(faiss.IDSelectorBatch(np.array(positions, dtype=np.int64)))
-        new_metadata = [m for m in self._metadata if m.get("id") not in id_set]
-        self._save(new_index, new_metadata)
-        self._index = new_index
-        self._metadata = new_metadata
+    def delete_where(
+        self,
+        key: str,
+        value: Any,
+        *,
+        partition: str | None = _UNSET,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> int:
+        if not isinstance(key, str) or not key:
+            raise ValueError(f"Invalid delete_where key: {key!r}")
+        clauses = ["project_id = %s"]
+        params: list[Any] = [self.project_id]
 
-    def delete_where(self, key: str, value: Any) -> int:
-        """Delete every entry whose metadata[key] == value; returns how many."""
-        ids = [m["id"] for m in self._metadata if m.get(key) == value]
-        self.delete_by_ids(ids)
-        return len(ids)
+        target_partition = self._resolve_partition(partition)
+        if key != "partition" and target_partition is not None:
+            clauses.append("partition = %s")
+            params.append(target_partition)
 
-    def count(self) -> int:
-        return self._index.ntotal if self._index else 0
+        if key == "chapter_seq" and isinstance(value, int) and not isinstance(value, bool):
+            clauses.append("chapter_seq = %s")
+            params.append(value)
+        elif key == "partition" and isinstance(value, str):
+            clauses.append("partition = %s")
+            params.append(value)
+        elif key == "doc_id" and isinstance(value, str):
+            clauses.append("doc_id = %s")
+            params.append(value)
+        else:
+            clauses.append("metadata @> %s::jsonb")
+            params.append(_strict_json_dumps({key: value}))
 
-    def clear(self) -> None:
-        self._index = None
-        self._metadata = []
-        self._next_id = 0
-        self._dim = 0
-        if self._index_path.exists():
-            self._index_path.unlink()
-        if self._meta_path.exists():
-            self._meta_path.unlink()
+        sql = f"DELETE FROM l3_chunks WHERE {' AND '.join(clauses)}"
+        with _write_conn(conn) as c:
+            cur = c.execute(sql, params)
+            return int(cur.rowcount or 0)
+
+    def delete_chapter(
+        self,
+        chapter_seq: int,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> int:
+        if isinstance(chapter_seq, bool) or not isinstance(chapter_seq, int) or chapter_seq <= 0:
+            raise ValueError(f"chapter_seq must be a positive integer, got {chapter_seq!r}")
+        with _write_conn(conn) as c:
+            cur = c.execute(
+                """
+                DELETE FROM l3_chunks
+                WHERE project_id = %s AND chapter_seq = %s
+                """,
+                (self.project_id, chapter_seq),
+            )
+            return int(cur.rowcount or 0)
+
+    def count(
+        self,
+        *,
+        partition: str | None = _UNSET,
+        vectors_only: bool = True,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> int:
+        clauses = ["project_id = %s"]
+        params: list[Any] = [self.project_id]
+        target_partition = self._resolve_partition(partition)
+        if target_partition is not None:
+            clauses.append("partition = %s")
+            params.append(target_partition)
+        if vectors_only:
+            clauses.append("embedding IS NOT NULL")
+        sql = f"SELECT COUNT(*) AS cnt FROM l3_chunks WHERE {' AND '.join(clauses)}"
+        with _read_conn(conn) as c:
+            row = c.execute(sql, params).fetchone()
+        return int(row["cnt"]) if row is not None else 0
+
+    def clear(
+        self,
+        *,
+        partition: str | None = _UNSET,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> int:
+        clauses = ["project_id = %s"]
+        params: list[Any] = [self.project_id]
+        target_partition = self._resolve_partition(partition)
+        if target_partition is not None:
+            clauses.append("partition = %s")
+            params.append(target_partition)
+        sql = f"DELETE FROM l3_chunks WHERE {' AND '.join(clauses)}"
+        with _write_conn(conn) as c:
+            cur = c.execute(sql, params)
+            return int(cur.rowcount or 0)
 
     def rebuild_from(
         self,
         texts: list[str],
         metadatas: list[dict[str, Any]] | None = None,
-    ) -> None:
-        self.clear()
-        self.add(texts, metadatas)
-
-
-def _matches_filter(doc: dict[str, Any], filter_dict: dict[str, Any]) -> bool:
-    for key, expected in filter_dict.items():
-        actual = doc.get(key, doc.get("metadata", {}).get(key))
-        if isinstance(expected, list):
-            if actual not in expected and (not isinstance(actual, list) or not any(a in expected for a in actual)):
-                return False
-        elif actual != expected:
-            return False
-    return True
+        *,
+        partition: str | None = _UNSET,
+        doc_ids: list[str | None] | None = None,
+        chapter_seqs: list[int | None] | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[int]:
+        with _write_conn(conn) as c:
+            self.clear(partition=partition, conn=c)
+            add_partition = None if partition is _UNSET or partition is None else partition
+            return self.add(
+                texts,
+                metadatas,
+                partition=add_partition,
+                doc_ids=doc_ids,
+                chapter_seqs=chapter_seqs,
+                conn=c,
+            )

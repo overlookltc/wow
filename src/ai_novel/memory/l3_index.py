@@ -1,10 +1,20 @@
+"""PostgreSQL-backed keyword RAG index operating on ``l3_chunks``."""
+from __future__ import annotations
+
 import json
 import re
-from pathlib import Path
-from typing import Any
+from contextlib import contextmanager
+from typing import Any, Iterator
 
-from ai_novel.utils import atomic_write_json
+import psycopg
+from psycopg.types.json import Jsonb
 
+from ai_novel.db.pg_pool import PGPool
+from ai_novel.utils import validate_path_segment
+
+
+def _strict_json_dumps(value: Any) -> str:
+    return json.dumps(value, ensure_ascii=False, allow_nan=False)
 
 
 def _normalize_tokens(text: str) -> list[str]:
@@ -18,47 +28,109 @@ def _score_text(query_tokens: list[str], text: str) -> int:
     return sum(1 for t in query_tokens if t in text_lower)
 
 
+@contextmanager
+def _read_conn(conn: psycopg.Connection[Any] | None) -> Iterator[psycopg.Connection[Any]]:
+    if conn is not None:
+        yield conn
+        return
+    with PGPool.connection() as pooled:
+        yield pooled
+
+
+@contextmanager
+def _write_conn(conn: psycopg.Connection[Any] | None) -> Iterator[psycopg.Connection[Any]]:
+    if conn is not None:
+        yield conn
+        return
+    with PGPool.transaction() as pooled:
+        yield pooled
+
+
 class L3Index:
-    """Lightweight RAG index. FAISS integration can be swapped in later."""
+    """Lightweight keyword RAG index persisted in PostgreSQL ``l3_chunks``."""
 
-    def __init__(self, project_root: Path | str):
-        self.root = Path(project_root)
-        self.index_dir = self.root / "l3_rag_index"
-        self.index_dir.mkdir(parents=True, exist_ok=True)
-        self.docs_path = self.index_dir / "documents.json"
-        self._docs: list[dict[str, Any]] = self._load_docs()
+    def __init__(self, project_id: str):
+        self.project_id = validate_path_segment(project_id, field_name="project_id")
 
-    def _load_docs(self) -> list[dict[str, Any]]:
-        if not self.docs_path.exists():
+    def add_document(
+        self,
+        partition: str,
+        doc_id: str,
+        text: str,
+        metadata: dict[str, Any] | None = None,
+        *,
+        chapter_seq: int | None = None,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> None:
+        safe_partition = validate_path_segment(partition, field_name="partition")
+        safe_doc_id = validate_path_segment(doc_id, field_name="doc_id")
+        meta = dict(metadata) if isinstance(metadata, dict) else {}
+        if chapter_seq is not None and (
+            isinstance(chapter_seq, bool) or not isinstance(chapter_seq, int) or chapter_seq <= 0
+        ):
+            raise ValueError(f"chapter_seq must be a positive integer, got {chapter_seq!r}")
+
+        with _write_conn(conn) as c:
+            c.execute(
+                """
+                INSERT INTO l3_chunks (
+                    project_id, partition, doc_id, chapter_seq, content, metadata
+                )
+                VALUES (%s, %s, %s, %s, %s, %s)
+                ON CONFLICT (project_id, partition, doc_id)
+                    WHERE doc_id IS NOT NULL
+                DO UPDATE SET
+                    chapter_seq = COALESCE(EXCLUDED.chapter_seq, l3_chunks.chapter_seq),
+                    content = EXCLUDED.content,
+                    metadata = EXCLUDED.metadata
+                """,
+                (
+                    self.project_id,
+                    safe_partition,
+                    safe_doc_id,
+                    chapter_seq,
+                    str(text),
+                    Jsonb(meta, dumps=_strict_json_dumps),
+                ),
+            )
+
+    def search(
+        self,
+        partition: str,
+        query: str,
+        top_k: int = 3,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[dict[str, Any]]:
+        if isinstance(top_k, bool) or not isinstance(top_k, int) or top_k <= 0:
             return []
-        return json.loads(self.docs_path.read_text(encoding="utf-8"))
-
-    def _save_docs(self) -> None:
-        atomic_write_json(self.docs_path, self._docs, ensure_ascii=False)
-
-    def add_document(self, partition: str, doc_id: str, text: str, metadata: dict[str, Any] | None = None) -> None:
-        new_doc = {"partition": partition, "doc_id": doc_id, "text": text, "metadata": metadata or {}}
-        for i, doc in enumerate(self._docs):
-            if doc["partition"] == partition and doc["doc_id"] == doc_id:
-                self._docs[i] = new_doc
-                break
-        else:
-            self._docs.append(new_doc)
-        self._save_docs()
-
-    def search(self, partition: str, query: str, top_k: int = 3) -> list[dict[str, Any]]:
+        safe_partition = validate_path_segment(partition, field_name="partition")
         query_tokens = _normalize_tokens(query)
         if not query_tokens:
             return []
 
-        scored: list[tuple[int, int, dict[str, Any]]] = []
-        for idx, doc in enumerate(self._docs):
-            if doc["partition"] != partition:
-                continue
-            score = _score_text(query_tokens, doc["text"])
-            if score > 0:
-                scored.append((score, idx, doc))
+        with _read_conn(conn) as c:
+            rows = c.execute(
+                """
+                SELECT id, partition, doc_id, content, metadata
+                FROM l3_chunks
+                WHERE project_id = %s AND partition = %s
+                ORDER BY id ASC
+                """,
+                (self.project_id, safe_partition),
+            ).fetchall()
 
-        # Sort by score descending, then by recency (higher index = newer)
+        scored: list[tuple[int, int, dict[str, Any]]] = []
+        for row in rows:
+            content = str(row["content"])
+            score = _score_text(query_tokens, content)
+            if score > 0:
+                doc = {
+                    "partition": row["partition"],
+                    "doc_id": row["doc_id"],
+                    "text": content,
+                    "metadata": dict(row["metadata"] or {}) if isinstance(row["metadata"], dict) else {},
+                }
+                scored.append((score, int(row["id"]), doc))
+
         scored.sort(key=lambda item: (item[0], item[1]), reverse=True)
         return [doc for _, _, doc in scored[:top_k]]

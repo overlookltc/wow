@@ -17,7 +17,7 @@ _SCRUBBED_ENV = (
 class _FakeSentenceTransformer:
     """Deterministic offline stand-in for SentenceTransformer in non-slow tests."""
 
-    _dim = 64
+    _dim = 512
 
     def encode(self, texts: str | list[str], normalize_embeddings: bool = True) -> np.ndarray:
         single = isinstance(texts, str)

@@ -79,7 +79,7 @@ def assemble_context(
     task_input: dict[str, Any],
     system_instruction: str,
 ) -> str:
-    l1_compressor = L1Compressor(l1_buffer.root) if l1_buffer else None
+    l1_compressor = L1Compressor(l1_buffer.project_id) if l1_buffer else None
     is_l3builder = isinstance(l3_builder, L3Builder)
     selector = L0Selector(l2_store, l1_compressor, l3_builder) if l1_compressor and is_l3builder else None
 
@@ -228,7 +228,7 @@ def _legacy_l3(agent_id: str, l1_buffer: L1Buffer | None, task_input: dict[str, 
     terms.extend(_flatten(task_input))
     query = " ".join(terms).strip()
 
-    l3_index = L3Index(l1_buffer.root)
+    l3_index = L3Index(l1_buffer.project_id)
     prose_results = l3_index.search("prose_archive", query, top_k=3)
     dialog_results = l3_index.search("dialog_archive", query, top_k=3)
     seen_ids: set[str] = set()
