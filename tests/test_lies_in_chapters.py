@@ -87,11 +87,27 @@ def test_agents_who_write_an_exposure_make_the_liar_give_ground_slowly():
         assert rule in get_prompt(agent)
 
 
+def test_main_character_is_never_plainly_slow():
+    # "Turns past it without pausing" in a beat sheet made a careful narrator look blind.
+    assert "take a step of thought" in get_prompt("narrative-designer-init")
+    assert "what has their attention" in get_prompt("narrative-designer")
+    for agent, rule in (("plot-architect", "Do not write that they ignore it"), ("plot-architect", "The main character keeps up"),
+                        ("editor", "Do not write that they ignore it"), ("editor", "Let the reader hear them think"),
+                        ("beta-reader", "never what the clash means")):
+        assert rule in get_prompt(agent), (agent, rule)
+
+
 def test_plan_gives_the_substance_of_speech_and_the_dialogue_its_words():
     assert "never a line in quotation marks" in get_prompt("plot-architect")
     assert "`claim` gives the substance of a lie, not its wording" in get_prompt("dialog-specialist")
     assert "Keep its substance, in that person's own words" in get_prompt("editor")
     assert "A `tell` is on the page when its substance is, in any words." in get_prompt("beta-reader")
+
+
+def test_critic_speaks_for_the_reader_without_asking_for_answers():
+    prompt = get_prompt("book-critic")
+    assert "can the reader see what pulls each way before it happens" in prompt
+    assert "never for the true answer" in prompt
 
 
 def test_planner_and_self_check_mind_how_everyday_things_work():
