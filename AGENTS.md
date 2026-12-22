@@ -12,9 +12,9 @@
   - 运行旧版必须使用独立的工作目录与数据库，不得与 `master` 共用：`master` 后续的表结构迁移可能使旧版报错。
   - **禁止**在 `master` 中复制旧目录或继续引入新的本地文件存储旁路。
 - **核心参考文档**：
-  - `docs/pg_migration_plan.md`：PG 迁移的设计依据与 Stage P1–P5 验收标准（迁移已完成，供查阅）；当前表结构以 `migrations/versions/` 为准。
   - `docs/architecture.md`：Agent 编排、L1/L2/L3 记忆分层与质量门控架构。
   - `docs/api.md`：读者侧 HTTP API 契约。
+  - 当前表结构以 `migrations/versions/` 为准。PG 迁移方案（Stage P1–P5 的设计依据与验收标准）已完成使命，原文保留在 `legacy/wow-postgresql-zh` 的 `docs/pg_migration_plan.md`。
 
 ## 2. 不可违背的架构铁律
 
