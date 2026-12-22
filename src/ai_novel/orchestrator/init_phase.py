@@ -36,7 +36,8 @@ class ProjectAlreadyExists(Exception):
 
     def __init__(self, project_id: str):
         self.project_id = project_id
-        super().__init__(f"Project '{project_id}' already exists. Refusing to reinitialize.")
+        super().__init__(f"Project '{project_id}' already exists. Refusing to reinitialize. "
+                         "To start another book, name its ID with --id.")
 
 
 class _StagingL2Store(L2Store):

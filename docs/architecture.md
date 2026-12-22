@@ -39,7 +39,7 @@ CLI 和 HTTP 服务均无本地业务文件状态，统一连接 `DATABASE_URL` 
 4. `run-cycle`、`continue` 或 `run` 生成下一章。通过质量门控后，`final_commit` 在单一 PG 事务中原子写入 `chapters`、更新 `projects.progress` / `quality_gate`、推进 L1/L2/L3、写入检查点并更新 `publishing_queue`。任一步失败整个事务回滚，零残留。
 5. 连续 3 次尝试失败后项目转为 `suspended` 并记录失败详情，操作者修复后可再次 `continue`。
 
-`project_id` 由初始化方向推导，经过 `validate_path_segment` 校验（拒绝空串、`.`、`..`、斜杠、NUL 与 UTF-8 超过 128 字节的字符串）。
+`project_id` 默认由故事方向的开头推导，也可用 `ai-novel init --id` 指定。两种写法都整理成小写英文、数字、下划线和连字符，最多 40 个字符，不截断单词；没有英文字母或数字时用 `untitled_` 加固定编号。已有项目的 ID 不变。之后经过 `validate_path_segment` 校验（拒绝空串、`.`、`..`、斜杠、NUL 与 UTF-8 超过 128 字节的字符串）。
 
 ## 章节工厂
 

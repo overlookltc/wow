@@ -81,7 +81,11 @@ ai-novel reindex --all
 ai-novel init a clerk finds an extra person on the store camera
 ```
 
-故事方向请用英文写，项目 ID 也由它生成。
+故事方向请用英文写。项目 ID 默认取自它的开头，上例是 `a_clerk_finds_an_extra_person_on_the`。读者会在链接里看到这个 ID，建议自己起一个：
+
+```bash
+ai-novel init --id night_clerk a clerk finds an extra person on the store camera
+```
 
 初始化先在内存中完成 4 步 LLM 调用，全部通过后在单个 PostgreSQL 事务内写入项目记录、13 个默认 L2 模块和初始 L1 缓冲。随后确认开书：
 

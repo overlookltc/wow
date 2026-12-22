@@ -363,6 +363,7 @@ def _build_parser() -> argparse.ArgumentParser:
 
     p_init = sub.add_parser("init")
     p_init.add_argument("direction", nargs="*")
+    p_init.add_argument("--id", dest="project_name", help="name the project ID yourself, such as quiet_librarian")
 
     p_confirm = sub.add_parser("confirm")
     p_confirm.add_argument("pid", nargs="?")
@@ -501,10 +502,10 @@ def _main():
 
                 wizard = InitWizard(llm)
                 profile = wizard.run()
-                pid, proposal = orch.init_project_with_proposal(profile)
+                pid, proposal = orch.init_project_with_proposal(profile, args.project_name)
             else:
                 direction = " ".join(args.direction)
-                pid, proposal = orch.init_project_with_proposal(direction)
+                pid, proposal = orch.init_project_with_proposal(direction, args.project_name)
         print(f"Initialized project: {pid}")
         print()
         print(proposal)

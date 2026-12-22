@@ -81,6 +81,12 @@ Until then new chapters are still written, but searches skip the older passages 
 ai-novel init a clerk finds an extra person on the store camera
 ```
 
+The project ID comes from the start of the idea, here `a_clerk_finds_an_extra_person_on_the`. Readers see it in links, so name it yourself when you can:
+
+```bash
+ai-novel init --id night_clerk a clerk finds an extra person on the store camera
+```
+
 The command runs the four init steps in memory and commits the project, default L2 modules, and initial L1 buffer in one PostgreSQL transaction. Then confirm the project:
 
 ```bash

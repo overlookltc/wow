@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import json
-import re
 from datetime import datetime, timezone
 from typing import Any, Literal, Optional
 
@@ -464,10 +463,6 @@ class EnhancedDirection(BaseModel):
     supporting_count: int | None = None
     core_relationship: str | None = None
     character_suggestions: list[dict[str, str]] = Field(default_factory=list)
-
-    def to_project_id(self) -> str:
-        clean = re.sub(r"[^\w\u4e00-\u9fff-]", "_", self.story_seed.strip())[:40].strip("_")
-        return clean or "untitled"
 
     def to_direction_string(self) -> str:
         parts = [self.story_seed] if self.story_seed else []

@@ -38,7 +38,7 @@ from ai_novel.orchestrator.scheduler import (
     parse_window,
     wall_clock,
 )
-from ai_novel.utils import default_chapter_title, is_placeholder, shorten, validate_path_segment
+from ai_novel.utils import default_chapter_title, is_placeholder, project_id_from, shorten, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -179,18 +179,13 @@ def _dedupe(items: list[str]) -> list[str]:
     return [x for x in items if not (x in seen or seen.add(x))]
 
 
-def _derive_project_id(direction: str | EnhancedDirection) -> tuple[str, str]:
+def _derive_project_id(direction: str | EnhancedDirection, name: str | None = None) -> tuple[str, str]:
+    """The idea as text, and an ID made from ``name`` or, without one, from the start of the idea."""
     if isinstance(direction, EnhancedDirection):
-        direction_str = direction.to_direction_string()
-        project_id = direction.to_project_id()
+        direction_str, idea = direction.to_direction_string(), direction.story_seed
     else:
-        direction_str = direction
-        project_id = (
-            re.sub(r"[^\w\u4e00-\u9fff-]", "_", direction_str.strip())[:40].strip("_")
-            or "untitled"
-        )
-    project_id = project_id.replace(" ", "_").lower()
-    return direction_str, validate_path_segment(project_id, field_name="project_id")
+        direction_str = idea = direction
+    return direction_str, validate_path_segment(project_id_from(name or idea), field_name="project_id")
 
 
 # Room for the one or two sentences the genre specialist is asked for; readers see this text.
@@ -268,9 +263,11 @@ class NovelOrchestrator:
             )
         return manifest
 
-    def init_project_with_proposal(self, direction: str | EnhancedDirection) -> tuple[str, str]:
+    def init_project_with_proposal(
+        self, direction: str | EnhancedDirection, project_name: str | None = None
+    ) -> tuple[str, str]:
         """Run 4 LLM steps in memory, then atomically persist project + 13 L2 + L1 rows."""
-        direction_str, project_id = _derive_project_id(direction)
+        direction_str, project_id = _derive_project_id(direction, project_name)
         if self._projects.get(project_id) is not None:
             raise ProjectAlreadyExists(project_id)
 

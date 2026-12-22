@@ -1,10 +1,13 @@
+import hashlib
 import json
 import math
 import re
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 MAX_PATH_SEGMENT_BYTES = 128
+PROJECT_ID_CHARS = 40
 DEFAULT_NICKNAME = "A Quiet Reader"
 
 # PostgreSQL text/jsonb rejects NUL, and a lone surrogate cannot be encoded as UTF-8.
@@ -60,6 +63,20 @@ def validate_path_segment(value: str, *, field_name: str) -> str:
     if len(value.encode("utf-8")) > MAX_PATH_SEGMENT_BYTES:
         raise ValueError(f"path segment too long for {field_name}")
     return value
+
+
+def project_id_from(text: str) -> str:
+    """A new book's ID: lower-case ASCII words, cut between words. Readers see it in links."""
+    plain = re.sub("['’\u0300-\u036f]", "", unicodedata.normalize("NFKD", text.lower()))
+    words = re.findall(r"[a-z0-9]+(?:-[a-z0-9]+)*", plain)
+    if not words:
+        return f"untitled_{hashlib.sha256(text.encode('utf-8', 'replace')).hexdigest()[:8]}"
+    project_id = words[0][:PROJECT_ID_CHARS].rstrip("-")
+    for word in words[1:]:
+        if len(project_id) + 1 + len(word) > PROJECT_ID_CHARS:
+            break
+        project_id = f"{project_id}_{word}"
+    return project_id
 
 
 def safe_join(root: Path, *segments: str) -> Path:
