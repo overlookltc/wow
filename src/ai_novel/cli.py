@@ -91,8 +91,9 @@ def _pg_session() -> Iterator[None]:
 
 _DEFAULT_LLM_BASE_URL = "https://api.deepseek.com"
 _DEFAULT_LLM_MODEL = "deepseek-flash"
-# Reasoning models count their thinking against this limit; one call used 53,800 tokens.
-_LLM_MAX_TOKENS = 64000
+# Reasoning models count their thinking against this limit; one call used 53,800 tokens. A reply
+# that hits it is lost, and with it the whole chapter if the novelist wrote it.
+_LLM_MAX_TOKENS = 96000
 # The longest wait for one call, retries included; the slowest so far took 268 s. A stalled call
 # would hold the project lock. DeepSeek sends blank lines while it works, so a limit on silence
 # alone would never be reached.

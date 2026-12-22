@@ -52,7 +52,7 @@ uv sync --frozen
 | `DEEPSEEK_API_KEY` | DeepSeek 密钥，生成章节时必填 |
 | `DEEPSEEK_MODEL` | 模型名，默认 `deepseek-flash` |
 | `DEEPSEEK_BASE_URL` | 任意 OpenAI 兼容服务的地址，默认 `https://api.deepseek.com`。换服务商时，Key、模型名和地址要一起改 |
-| `DEEPSEEK_MAX_TOKENS` | 单次回答的输出上限，默认 `64000`。所用模型自身上限更低时需要调小 |
+| `DEEPSEEK_MAX_TOKENS` | 单次回答的输出上限，默认 `96000`。所用模型自身上限更低时需要调小 |
 | `EMBEDDING_LOCAL_MODEL` | 本地 embedding 模型，默认 `BAAI/bge-small-zh-v1.5`（512 维） |
 | `AI_NOVEL_FAKE_LLM` | 设为 `1` 时启用演示假模型 |
 

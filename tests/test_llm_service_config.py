@@ -69,7 +69,7 @@ def test_requests_go_to_the_configured_service_with_an_output_limit(monkeypatch,
     assert cli._build_llm().invoke("hi") == "done"
     [(path, body)] = seen
     assert path == "/v1/chat/completions"
-    assert (body["model"], body["max_tokens"]) == ("other-model", 64000)
+    assert (body["model"], body["max_tokens"]) == ("other-model", 96000)
     assert "max_completion_tokens" not in body
 
 
@@ -79,7 +79,7 @@ def test_truncated_output_is_an_error(monkeypatch, llm_server):
     monkeypatch.setenv("DEEPSEEK_API_KEY", "any-key")
     monkeypatch.setenv("DEEPSEEK_BASE_URL", url)
     monkeypatch.setenv("DEEPSEEK_MODEL", "other-model")
-    with pytest.raises(cli.LLMOutputTruncatedError, match="max_tokens=64000"):
+    with pytest.raises(cli.LLMOutputTruncatedError, match="max_tokens=96000"):
         cli._build_llm().invoke("hi")
 
 
