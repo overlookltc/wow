@@ -78,7 +78,7 @@ def test_plot_choice_carries_the_published_title(pg_pool, title, prose, expected
 
 def test_source_code_holds_no_chinese_text():
     root = Path(__file__).resolve().parents[1]
-    files = [*(root / "src").rglob("*.py"), *(root / "scripts").glob("*.py")]
+    files = [*(root / "src").rglob("*.py"), *(root / "scripts").glob("*.py"), *(root / "scripts").glob("*.sh")]
     assert len(files) > 50
     assert [str(f.relative_to(root)) for f in files if re.search("[\u4e00-\u9fff]", f.read_text(encoding="utf-8"))] == []
 
