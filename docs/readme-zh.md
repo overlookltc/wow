@@ -2,6 +2,8 @@
 
 这是一套基于 **PostgreSQL 16 + `pgvector`** 的无状态自动连载小说系统。你用命令行创建项目、确认开书、生成章节并按需导出 Markdown；读者通过 HTTP 接口阅读、投票和保存进度。
 
+生成的小说为**英文**，面向美国读者。需要生成中文小说时，请使用旧版分支 `legacy/wow-postgresql-zh`，并为它准备单独的工作目录和数据库。
+
 英文说明见根目录 [README.md](../README.md)，接口契约见 [后端 API 接口文档](api.md)，架构细节见 [系统架构文档](architecture.md)。
 
 ## 环境要求
@@ -61,8 +63,10 @@ uv sync --frozen
 ## 开一本小说
 
 ```bash
-ai-novel init 雨夜便利店的店员发现监控里多了一个人
+ai-novel init a clerk finds an extra person on the store camera
 ```
+
+故事方向请用英文写，项目 ID 也由它生成。
 
 初始化先在内存中完成 4 步 LLM 调用，全部通过后在单个 PostgreSQL 事务内写入项目记录、13 个默认 L2 模块和初始 L1 缓冲。随后确认开书：
 
@@ -113,7 +117,7 @@ ai-novel export <project_id> --out ./exports/<project_id>
 修改时间窗、每日章数上限或书名（仅更新对应字段，不覆盖并发提交的进度）：
 
 ```bash
-ai-novel config <project_id> --window 21:00-01:00 --max-chapters 2 --title 新书名
+ai-novel config <project_id> --window 21:00-01:00 --max-chapters 2 --title "New Title"
 ```
 
 维护单本或全部项目：

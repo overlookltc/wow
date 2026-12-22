@@ -5,6 +5,7 @@
 ## 1. 仓库状态与当前主线
 
 - **当前主线（`master`）**：**PostgreSQL 16 + `pgvector`** 存储迁移（Stage P1–P5）已全部完成，应用层无状态，章节提交为单事务 ACID。后续新功能在 `master` 上开发。
+- **产品方向**：`master` 只生成面向美国读者的英文小说。提示词、生成内容、命令行文案和默认值一律用英文，长度限制按英文单词考虑；中文小说只在 `legacy/wow-postgresql-zh` 维护。`docs/` 与本文件供开发者阅读，继续使用中文。
 - **旧版归档**（只修缺陷，不加新功能）：
   - `legacy/wow-postgresql-zh`：PostgreSQL 稳定版，归档起点 `6c5553a`（849 passed）。尚未打标签，待用真实 LLM 跑通一章后再打。
   - `legacy/sqlite` 与不可变标签 `v1.0-sqlite`：SQLite + FAISS 稳定版（Stage 8, 815 passed）。

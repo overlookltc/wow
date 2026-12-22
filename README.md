@@ -2,6 +2,8 @@
 
 Automated novel serialization backed by **PostgreSQL 16 + `pgvector`**. The CLI creates a project, confirms its schedule, generates chapters in atomic transactions, and exports Markdown on demand. Readers use the stateless HTTP API to browse chapters, vote, and save reading progress.
 
+Novels are written in English for US readers. The earlier Chinese-language version lives on the `legacy/wow-postgresql-zh` branch and needs its own working copy and database.
+
 [中文文档](docs/readme-zh.md)
 
 ## Requirements

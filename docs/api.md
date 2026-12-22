@@ -67,7 +67,7 @@ CORS 默认只允许 `http` 或 `https` 的 `localhost` 与 `127.0.0.1`（可带
 | `update_schedule` | 更新说明 |
 | `status` | `init`、`serializing`、`suspended`、`completed` |
 | `total_chapters` | `progress.current_chapter` |
-| `total_words` | `progress.total_published_words` |
+| `total_words` | `progress.total_published_words`，已发布章节的英文单词总数 |
 | `created_at` | UTC ISO 8601 时间戳 |
 
 ### `GET /api/novels/{project_id}/profile`
@@ -87,7 +87,7 @@ CORS 默认只允许 `http` 或 `https` 的 `localhost` 与 `127.0.0.1`（可带
 | `chapter_id` | 例如 `CH_001` |
 | `seq` | 章节序号（正整数） |
 | `title` | 章节标题 |
-| `word_count` | 字数 |
+| `word_count` | 英文单词数 |
 | `published_at` | UTC ISO 8601 时间戳 |
 
 项目不存在返回 `404`；项目存在但无已发布章节时返回空数组。
@@ -178,7 +178,7 @@ CORS 默认只允许 `http` 或 `https` 的 `localhost` 与 `127.0.0.1`（可带
 {
   "project_id": "my_novel",
   "chapter_seq": 3,
-  "chapter_title": "第三章",
+  "chapter_title": "Returns",
   "percent": 40
 }
 ```
