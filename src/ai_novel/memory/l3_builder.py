@@ -20,6 +20,8 @@ logger = logging.getLogger(__name__)
 # About 140 words, well inside the model's 512 tokens. Chunks of 1,200 to 2,000 characters found
 # the right passage of a real chapter less often.
 _CHUNK_MAX_CHARS = 800
+# What index_chapter writes. Keyword documents (L3Index) share the table and never have a vector.
+_PARTITIONS = ("events", "claims", "summary", "prose")
 
 
 def _extract_chapter_seq(chapter_id: str) -> int | None:
@@ -154,7 +156,10 @@ class L3Builder:
 
     def missing_vectors(self, conn: psycopg.Connection[Any] | None = None) -> int:
         """Passages that searches skip because the embedding model changed after they were indexed."""
-        return self._store.count(partition=None, vectors_only=False, conn=conn) - self.count(conn=conn)
+        return sum(
+            self._store.count(partition=part, vectors_only=False, conn=conn) - self._store.count(partition=part, conn=conn)
+            for part in _PARTITIONS
+        )
 
     def rebuild_published(self, conn: psycopg.Connection[Any] | None = None) -> int:
         """Index the published chapters again and return how many there are."""
@@ -169,7 +174,8 @@ class L3Builder:
         conn: psycopg.Connection[Any] | None = None,
     ) -> None:
         with _write_conn(conn) as c:
-            self._store.clear(partition=None, conn=c)
+            for part in _PARTITIONS:
+                self._store.clear(partition=part, conn=c)
             for chapter_id, prose in chapters:
                 self.index_chapter(chapter_id, prose, conn=c)
 

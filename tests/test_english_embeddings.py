@@ -5,6 +5,7 @@ import logging
 import sys
 
 import numpy as np
+import psycopg
 import pytest
 from alembic import command as alembic_command
 
@@ -12,6 +13,7 @@ from ai_novel import cli
 from ai_novel.db.pg_pool import DEFAULT_VECTOR_DIM, PGPool
 from ai_novel.memory import embedding
 from ai_novel.memory.l3_builder import L3Builder
+from ai_novel.memory.l3_index import L3Index
 from ai_novel.memory.vector_store import VectorStore
 from tests._pg_helpers import create_chapter, create_project
 from tests.test_chapter_retry import N4, N8_PASS, N9_PASS, N10, RecordingLLM, draft, new_project
@@ -128,20 +130,22 @@ def test_failed_reindex_keeps_the_old_index(pg_pool, monkeypatch):
     assert _passages() == before != []
 
 
-def test_reindex_waits_for_no_one(pg_pool, pg_test_url, monkeypatch, capsys):
-    create_chapter("a", 1)
-    monkeypatch.setattr(cli.PGPool, "advisory_lock", classmethod(lambda cls, key: _Taken()))
-    assert _reindex(monkeypatch, pg_test_url, "a") == 1
+def test_reindex_leaves_a_book_that_is_being_written(pg_pool, pg_test_url, monkeypatch, capsys):
+    create_chapter("a", 1, content="Nora reads the ledger by the window.")
+    with psycopg.connect(pg_test_url, autocommit=True) as writer:
+        writer.execute("SELECT pg_advisory_lock(hashtextextended('project:a', 0))")
+        assert _reindex(monkeypatch, pg_test_url, "a") == 1
     assert "another cycle is running" in capsys.readouterr().err
+    assert _reindex(monkeypatch, pg_test_url, "a") == 0
     assert _reindex(monkeypatch, pg_test_url, "nobody") == 1
 
 
-class _Taken:
-    def __enter__(self):
-        return False
-
-    def __exit__(self, *exc):
-        return None
+def test_reindex_leaves_keyword_documents_alone(pg_pool):
+    create_chapter("a", 1, content="Nora reads the ledger by the window.")
+    L3Index("a").add_document("archive", "note-1", "an old keyword document")
+    assert L3Builder("a").missing_vectors() == 0
+    L3Builder("a").rebuild_published()
+    assert [row["partition"] for row in _passages()] == ["archive", "prose"]
 
 
 # ── what is encoded ───────────────────────────────────────────────────

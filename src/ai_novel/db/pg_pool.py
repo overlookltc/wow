@@ -450,6 +450,7 @@ class PGPool:
         if actual != expected:
             raise ValueError(
                 f"l3_chunks.embedding dimension mismatch: database has vector({actual}), "
-                f"expected vector({expected})."
+                f"expected vector({expected}). Run `alembic upgrade head`; if that changes nothing, "
+                "the embedding model has the wrong size."
             )
         return actual

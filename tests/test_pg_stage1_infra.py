@@ -357,7 +357,7 @@ def test_verify_vector_dimension(pg_pool):
     with pg_pool.connection() as conn:
         assert PGPool.verify_vector_dimension(384, conn=conn) == 384
 
-    with pytest.raises(ValueError, match="dimension mismatch.*vector\\(384\\).*vector\\(64\\)"):
+    with pytest.raises(ValueError, match="dimension mismatch.*vector\\(384\\).*vector\\(64\\).*alembic upgrade head"):
         PGPool.verify_vector_dimension(64)
 
     with pytest.raises(ValueError, match="expected_dim"):
