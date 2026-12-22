@@ -64,6 +64,23 @@ def test_lie_runs_its_course_over_three_chapters(pg_pool):
     assert "lies" not in _tasks(_write(orch, pid, 4), "Agent 7")[0]
 
 
+def test_everyday_fact_reaches_every_agent_before_the_clue(pg_pool):
+    orch, pid = _book([lie(clues=[{"chapter": 2, "detail": "O.K. in green.", "setup": {"chapter": 1, "detail": "Green chalk."}}])])
+    seen = []
+    for seq, checks in ((1, {"LIE_001:setup1": "missing"}), (2, None), (3, None)):
+        llm = _write(orch, pid, seq, checks=checks)
+        seen.append([sorted(_groups(llm, agent)) for agent in ("Agent 4", "Agent 5", "Agent 3", "Agent 6", "Agent 7", "Agent 8")])
+    for groups, chapter in zip((["setup", "tell"], ["setup", "standing"], ["clue", "standing"]), seen):
+        assert all(value == groups for value in chapter)
+    clue = _ledger(pid)[0]["clues"][0]
+    assert (clue["setup"]["shown_in"], clue["shown_in"]) == (2, 3)
+
+
+@pytest.mark.parametrize("agent", ["narrative-designer", "plot-architect", "dialog-specialist", "editor", "self-check", "beta-reader"])
+def test_every_agent_that_gets_lies_knows_what_a_setup_is(agent):
+    assert "`setup`" in get_prompt(agent)
+
+
 @pytest.mark.self_check
 def test_hidden_truth_never_reaches_the_agents_who_write(pg_pool):
     orch, pid = _book([lie()])

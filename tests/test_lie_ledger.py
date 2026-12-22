@@ -36,7 +36,7 @@ def names(ledger: list, seq: int) -> dict[str, list[str]]:
 def test_fair_lie_is_planned_with_an_id():
     [planned] = plan_lies([lie()], VOLUMES)
     assert planned["lie_id"] == "LIE_001" and planned["told_in"] is None and planned["exposed_in"] is None
-    assert planned["clues"] == [{"chapter": 2, "detail": "A 7:10 ticket stub.", "shown_in": None}]
+    assert planned["clues"] == [{"chapter": 2, "detail": "A 7:10 ticket stub.", "shown_in": None, "setup": None}]
 
 
 @pytest.mark.parametrize(
@@ -86,6 +86,42 @@ def test_reader_is_not_ahead_without_a_reason_for_the_sleuth_to_miss_it():
     assert not any(p["reader_first"] for p in planned)
 
 
+GREEN = "The specials are chalked up in green."
+
+
+def _with_setup(setup: object, **changes) -> dict:
+    return lie(clues=[{"chapter": 2, "detail": "O.K., in green, beside 7:10.", "setup": setup}], **changes)
+
+
+@pytest.mark.parametrize(
+    ("setup", "chapter"),
+    [
+        ({"chapter": 1, "detail": GREEN}, 1), ({"chapter": "chapter 1", "detail": GREEN}, 1),
+        ({"chapter": 2, "detail": GREEN}, 1), ({"chapter": 9, "detail": GREEN}, 1), ({"chapter": 0, "detail": GREEN}, 1),
+        ({"detail": GREEN}, 1), (GREEN, 1), ({"detail": "None of the tickets are blue."}, 1), ({"detail": "Empty jugs line the pier."}, 1),
+    ],
+)
+def test_everyday_fact_is_planned_before_its_clue(setup, chapter):
+    [planned] = plan_lies([_with_setup(setup)], VOLUMES)
+    detail = setup["detail"] if isinstance(setup, dict) else setup
+    assert planned["clues"][0]["setup"] == {"chapter": chapter, "detail": detail, "shown_in": None}
+
+
+def test_everyday_fact_may_come_before_the_lie_or_between_the_lie_and_the_clue():
+    clue = {"chapter": 5, "detail": "d", "setup": {"chapter": 1, "detail": GREEN}}
+    for chapter in (1, 4):
+        clue["setup"]["chapter"] = chapter
+        [planned] = plan_lies([lie(tell_chapter=3, clues=[clue], expose_chapter=6)], VOLUMES)
+        assert planned["clues"][0]["setup"]["chapter"] == chapter
+
+
+@pytest.mark.parametrize("setup", [None, "", {}, [], 3, "None", "n/a", {"chapter": 1}, {"chapter": 1, "detail": "<the everyday fact shown first, or empty>"},
+                                   {"chapter": 1, "detail": "None needed."}, {"chapter": 1, "detail": "Empty."}, {"chapter": 1, "detail": ["x"]}])
+def test_clue_without_a_usable_setup_is_kept(setup):
+    [planned] = plan_lies([_with_setup(setup)], VOLUMES)
+    assert planned["clues"][0]["setup"] is None and planned["clues"][0]["detail"].startswith("O.K.")
+
+
 # ── one chapter at a time ─────────────────────────────────────────────
 
 def test_lie_is_told_then_hinted_then_exposed():
@@ -120,6 +156,55 @@ def test_lie_without_an_earlier_clue_cannot_be_exposed():
     due = names(ledger, 3)
     assert due == {"clue": ["LIE_001:clue1"], "standing": ["I took the 5:40 boat."]}
     assert names(record_chapter(ledger, 3), 4) == {"expose": ["LIE_001:expose"]}
+
+
+def test_everyday_fact_is_shown_first_and_counts_toward_the_exposure():
+    ledger = plan_lies([_with_setup({"chapter": 1, "detail": GREEN})], VOLUMES)
+    assert names(ledger, 1) == {"tell": ["LIE_001:tell"], "setup": ["LIE_001:setup1"]}
+    ledger = record_chapter(ledger, 1, {"LIE_001:tell": "on_page", "LIE_001:setup1": "on_page"})
+    assert names(ledger, 2) == {"clue": ["LIE_001:clue1"], "standing": ["I took the 5:40 boat."]}
+    ledger = record_chapter(ledger, 2)
+    assert lies_for_planners(ledger, 3)["expose"][0]["clues_seen"] == [GREEN, "O.K., in green, beside 7:10."]
+    assert (ledger[0]["clues"][0]["setup"]["shown_in"], ledger[0]["clues"][0]["shown_in"]) == (1, 2)
+
+
+def test_clue_waits_for_the_fact_it_depends_on():
+    ledger = record_chapter(plan_lies([_with_setup({"chapter": 1, "detail": GREEN})], VOLUMES), 1, {"LIE_001:setup1": "missing"})
+    assert ledger[0]["told_in"] == 1
+    assert names(ledger, 2) == {"setup": ["LIE_001:setup1"], "standing": ["I took the 5:40 boat."]}
+    assert lies_for_planners(ledger, 2)["setup"][0]["late"] is True
+    ledger = record_chapter(ledger, 2)
+    assert names(ledger, 3) == {"clue": ["LIE_001:clue1"], "standing": ["I took the 5:40 boat."]}
+    assert names(record_chapter(ledger, 3), 4) == {"expose": ["LIE_001:expose"]}
+
+
+def test_everyday_fact_can_be_shown_chapters_before_the_lie():
+    clue = {"chapter": 4, "detail": "d", "setup": {"chapter": 1, "detail": GREEN}}
+    ledger = plan_lies([lie(tell_chapter=3, clues=[clue], expose_chapter=5)], VOLUMES)
+    assert names(ledger, 1) == {"setup": ["LIE_001:setup1"]}
+    ledger = record_chapter(ledger, 1)
+    assert names(ledger, 2) == {} and names(ledger, 3) == {"tell": ["LIE_001:tell"]}
+
+
+def test_everyday_fact_planned_for_a_later_chapter_is_not_shown_early():
+    clue = {"chapter": 5, "detail": "d", "setup": {"chapter": 3, "detail": GREEN}}
+    ledger = plan_lies([lie(clues=[clue], expose_chapter=6)], VOLUMES)
+    assert "setup" not in names(ledger, 1) and "setup" not in names(record_chapter(ledger, 1), 2)
+    assert names(record_chapter(ledger, 1), 3)["setup"] == ["LIE_001:setup1"]
+
+
+def test_clues_that_need_no_setup_do_not_wait_for_one_that_does():
+    clues = [{"chapter": 2, "detail": "a", "setup": {"chapter": 1, "detail": GREEN}}, {"chapter": 2, "detail": "b"}]
+    ledger = record_chapter(plan_lies([lie(clues=clues)], VOLUMES), 1, {"LIE_001:setup1": "missing"})
+    assert names(ledger, 2)["clue"] == ["LIE_001:clue2"] and names(ledger, 2)["setup"] == ["LIE_001:setup1"]
+    assert lies_for_planners(record_chapter(ledger, 2, {"LIE_001:setup1": "missing"}), 3)["expose"][0]["clues_seen"] == ["b"]
+
+
+def test_ledger_written_before_setups_existed_still_works():
+    [old] = plan_lies([lie()], VOLUMES)
+    del old["clues"][0]["setup"]
+    ledger = record_chapter([old], 1)
+    assert names(ledger, 2)["clue"] == ["LIE_001:clue1"]
 
 
 def test_missed_exposure_stays_due():
@@ -173,6 +258,12 @@ def test_writers_learn_the_truth_only_when_it_comes_out():
 def test_writer_is_not_told_which_lie_a_clue_breaks():
     ledger = record_chapter(plan_lies([lie()], VOLUMES), 1)
     assert lies_for_writers(lies_for_planners(ledger, 2))["clue"] == [{"detail": "A 7:10 ticket stub."}]
+
+
+def test_writer_sees_only_the_detail_of_an_everyday_fact():
+    planned = lies_for_planners(plan_lies([_with_setup({"chapter": 1, "detail": GREEN})], VOLUMES), 1)
+    assert planned["setup"][0]["truth"] == lie()["truth"]
+    assert lies_for_writers(planned)["setup"] == [{"detail": GREEN}]
 
 
 # ── claims in the chapter record ──────────────────────────────────────

@@ -9,11 +9,11 @@ import logging
 import math
 import re
 from collections import Counter
-from typing import Any
+from typing import Any, NamedTuple
 
 from pydantic import ValidationError
 
-from ai_novel.models import Lie, LieClue
+from ai_novel.models import Lie, LieClue, LieSetup
 from ai_novel.utils import is_placeholder
 
 logger = logging.getLogger(__name__)
@@ -21,6 +21,7 @@ logger = logging.getLogger(__name__)
 MAX_TELLS_PER_CHAPTER = 2
 # Readers are fooled together with the protagonist; they may suspect first in one lie out of four.
 READER_FIRST_ONE_IN = 4
+_NO_SETUP = re.compile(r"(none|null|n/?a|not (needed|required|applicable))\b(?! of\b)|empty\W*$", re.IGNORECASE)
 
 
 def _text(value: Any) -> str:
@@ -91,7 +92,7 @@ def _planned_lie(item: Any, last_chapter: int) -> tuple[Lie | None, str]:
         detail = _text(clue.get("detail")) if isinstance(clue, dict) else ""
         # Evidence on the page before or beside the claim would make the listener a fool.
         if detail and chapter is not None and tell < chapter < expose:
-            clues.append(LieClue(chapter=chapter, detail=detail))
+            clues.append(LieClue(chapter=chapter, detail=detail, setup=_planned_setup(clue.get("setup"), tell, chapter)))
     if not clues:
         return None, "no clue appears between the telling and the exposure"
     return Lie(
@@ -99,6 +100,15 @@ def _planned_lie(item: Any, last_chapter: int) -> tuple[Lie | None, str]:
         tell_chapter=tell, clues=clues, expose_chapter=expose,
         reader_first=_flag(item.get("reader_first")), misreading=_text(item.get("misreading")),
     ), ""
+
+
+def _planned_setup(raw: Any, tell: int, clue_chapter: int) -> LieSetup | None:
+    """The fact shown before the clue. One placed too late moves to the chapter where the lie is told."""
+    detail = _text(raw.get("detail") if isinstance(raw, dict) else raw)
+    if not detail or _NO_SETUP.match(detail):
+        return None
+    chapter = _chapter(raw.get("chapter")) if isinstance(raw, dict) else None
+    return LieSetup(chapter=tell if chapter is None or chapter >= clue_chapter else chapter, detail=detail)
 
 
 # ── one chapter ───────────────────────────────────────────────────────
@@ -111,54 +121,69 @@ def _load(entry: Any) -> Lie | None:
         return None
 
 
-def _due(lie: Lie, seq: int) -> tuple[bool, list[int], bool]:
-    """Whether the lie is told now, which of its clues appear now, and whether it is exposed now.
+class _Due(NamedTuple):
+    """The steps of one lie that belong in a chapter. Setups and clues are positions in ``lie.clues``."""
+    tell: bool = False
+    setups: list[int] = []
+    clues: list[int] = []
+    expose: bool = False
+
+
+def _due(lie: Lie, seq: int) -> _Due:
+    """Which steps of the lie belong in this chapter.
 
     Anything that missed its chapter stays due. A lie is exposed only once the reader has heard it
-    and has had at least one clue, each in an earlier chapter.
+    and has had at least one clue, each in an earlier chapter. A clue waits until the everyday fact
+    it depends on has been shown in an earlier chapter.
     """
     if lie.exposed_in is not None:
-        return False, [], False
+        return _Due()
+    if lie.told_in is not None and lie.expose_chapter <= seq and any(clue.shown_in is not None for clue in lie.clues):
+        return _Due(expose=True)
+    open_clues = [(n, clue) for n, clue in enumerate(lie.clues) if clue.shown_in is None]
+    setups = [n for n, clue in open_clues if clue.setup and clue.setup.shown_in is None and clue.setup.chapter <= seq]
     if lie.told_in is None:
-        return lie.tell_chapter <= seq, [], False
-    if lie.expose_chapter <= seq and any(clue.shown_in is not None for clue in lie.clues):
-        return False, [], True
-    clues = [n for n, clue in enumerate(lie.clues) if clue.shown_in is None and clue.chapter <= seq]
-    return False, clues, False
+        return _Due(tell=lie.tell_chapter <= seq, setups=setups)
+    ready = [n for n, clue in open_clues if clue.chapter <= seq and (clue.setup is None or clue.setup.shown_in is not None)]
+    return _Due(setups=setups, clues=ready)
 
 
-def _schedule(ledger: Any, seq: int) -> list[tuple[int, Lie, bool, list[int], bool]]:
+def _schedule(ledger: Any, seq: int) -> list[tuple[int, Lie, _Due]]:
     rows = []
     tells = 0
     for index, entry in enumerate(ledger if isinstance(ledger, list) else []):
         lie = _load(entry)
         if lie is None:
             continue
-        tell, clues, expose = _due(lie, seq)
-        if tell:
+        due = _due(lie, seq)
+        if due.tell:
             tells += 1
-            tell = tells <= MAX_TELLS_PER_CHAPTER
-        rows.append((index, lie, tell, clues, expose))
+            due = due._replace(tell=tells <= MAX_TELLS_PER_CHAPTER)
+        rows.append((index, lie, due))
     return rows
 
 
 def lies_for_planners(ledger: Any, chapter_seq: int) -> dict[str, list[dict[str, Any]]]:
     """This chapter's part of the ledger, truth included. Empty groups are left out."""
-    groups: dict[str, list[dict[str, Any]]] = {"tell": [], "clue": [], "expose": [], "standing": []}
-    for _, lie, tell, clues, expose in _schedule(ledger, chapter_seq):
+    groups: dict[str, list[dict[str, Any]]] = {"tell": [], "setup": [], "clue": [], "expose": [], "standing": []}
+    for _, lie, due in _schedule(ledger, chapter_seq):
         known = {"speaker": lie.speaker, "claim": lie.claim, "truth": lie.truth}
 
         def item(suffix: str, planned: int, **extra: Any) -> dict[str, Any]:
             late = {"late": True} if planned < chapter_seq else {}
             return {"item_id": f"{lie.lie_id}:{suffix}", **known, **extra, **late}
 
-        if tell:
+        if due.tell:
             groups["tell"].append(item("tell", lie.tell_chapter, motive=lie.motive))
-        for n in clues:
+        for n in due.setups:
+            setup = lie.clues[n].setup
+            groups["setup"].append(item(f"setup{n + 1}", setup.chapter, detail=setup.detail))
+        for n in due.clues:
             misreading = {"misreading": lie.misreading} if lie.reader_first else {}
             groups["clue"].append(item(f"clue{n + 1}", lie.clues[n].chapter, detail=lie.clues[n].detail, **misreading))
-        if expose:
-            seen = [clue.detail for clue in lie.clues if clue.shown_in is not None]
+        if due.expose:
+            shown = [clue for clue in lie.clues if clue.shown_in is not None]
+            seen = [step.detail for clue in shown for step in (clue.setup, clue) if step is not None]
             groups["expose"].append(item("expose", lie.expose_chapter, motive=lie.motive, clues_seen=seen))
         elif lie.told_in is not None and lie.exposed_in is None:
             groups["standing"].append({**known, "expose_chapter": lie.expose_chapter})
@@ -167,6 +192,7 @@ def lies_for_planners(ledger: Any, chapter_seq: int) -> dict[str, list[dict[str,
 
 _WRITER_FIELDS = {
     "tell": ("speaker", "claim"),
+    "setup": ("detail",),
     "clue": ("detail", "misreading"),
     "expose": ("speaker", "claim", "truth", "motive", "clues_seen"),
     "standing": ("speaker", "claim"),
@@ -224,13 +250,16 @@ def record_chapter(ledger: Any, chapter_seq: int, checks: Any = None) -> list[An
                            item_id, chapter_seq, reported[item_id.upper()])
         return used
 
-    for index, lie, tell, clues, expose in _schedule(ledger, chapter_seq):
-        if tell and on_page(lie, "tell"):
+    for index, lie, due in _schedule(ledger, chapter_seq):
+        if due.tell and on_page(lie, "tell"):
             lie.told_in = chapter_seq
-        for n in clues:
+        for n in due.setups:
+            if on_page(lie, f"setup{n + 1}"):
+                lie.clues[n].setup.shown_in = chapter_seq
+        for n in due.clues:
             if on_page(lie, f"clue{n + 1}"):
                 lie.clues[n].shown_in = chapter_seq
-        if expose and on_page(lie, "expose"):
+        if due.expose and on_page(lie, "expose"):
             lie.exposed_in = chapter_seq
         updated[index] = lie.model_dump()
     return updated

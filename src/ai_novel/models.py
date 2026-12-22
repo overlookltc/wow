@@ -288,10 +288,18 @@ class Seed(BaseModel):
     recovery: str | None = None
 
 
+class LieSetup(BaseModel):
+    """An everyday fact a reader has to know before a clue can mean anything to them."""
+    chapter: int
+    detail: str
+    shown_in: int | None = None
+
+
 class LieClue(BaseModel):
     chapter: int
     detail: str
     shown_in: int | None = None
+    setup: LieSetup | None = None
 
 
 class Lie(BaseModel):
