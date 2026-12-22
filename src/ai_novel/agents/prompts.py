@@ -594,7 +594,7 @@ Rules for the record:
 
 7. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact. When a mistake stands in two places in the record, give an edit for each.
 8. **Worn habits** (`habit_edits`): read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most six, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats or `lies` call for.
-9. **How things work**: machines, documents, and offices behave as they do in life. A photocopy comes out black and white and shows the marks of the original, though faint ones may be lost. A date-due stamp prints the day a book must come back, not the day it goes out. Leave a detail that the beats or `exact_facts` depend on.
+9. **How things work**: in a story set in our world, machines, documents, and offices behave as they do in life. A photocopy may lose a faint mark but does not straighten a crooked one, and it has no color unless the copier prints color. A date-due stamp prints the day a book must come back, not the day it goes out. Leave a detail that the beats or `exact_facts` depend on, and anything the story's own world explains.
 
 ## Leave Alone
 - Style, rhythm, and anything that is already right, apart from check 8.
