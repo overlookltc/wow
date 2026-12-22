@@ -24,7 +24,7 @@ def default_chapter_title(seq: int) -> str:
 # A period after one of these, or after an initial, does not end a sentence. "No." is left out:
 # in fiction it is far more often an answer than a number.
 _ABBREVIATION = re.compile(
-    r"(?:^|[\s(\"'“‘])(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|Prof|Rev|Capt|Lt|Sgt|Det|Gen|Col|Gov|Sen|vs|[ap]\.m|[A-Z])\.$"
+    r"(?:^|[\s(\"'“‘])(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|Prof|Rev|Capt|Lt|Sgt|Det|Gen|Col|Gov|Sen|Mt|Ft|vs|[ap]\.m|(?:[A-Z]\.)*[A-Z])\.$"
 )
 
 

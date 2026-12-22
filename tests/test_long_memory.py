@@ -87,6 +87,7 @@ def test_every_old_chapter_keeps_a_part_of_its_summary(pg_pool, chapters, length
         ("Unbrokenword" * 3, 10, "Unbrokenwo…"),
         ("Nora lands late. She asks for Mr. Hale and waits.", 34, "Nora lands late. She asks for Mr…"),
         ("Nora lands at 9 p.m. and calls J. Hale at 9.30 sharp.", 48, "Nora lands at 9 p.m. and calls J. Hale at 9.30…"),
+        ("Nora joins the U.S. Navy and sails past Mt. Hood in a storm.", 52, "Nora joins the U.S. Navy and sails past Mt. Hood in…"),
         ('"Is it him?" "No." She shuts the door on Dale.', 20, '"Is it him?" "No."'),
         ("“Go.” She waits for the café to close.", 8, "“Go.”"),
     ],
