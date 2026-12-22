@@ -328,11 +328,11 @@ Fill these five components. They describe the chapter's movement, not a formula:
 - **Revelations**: at most two major ones per chapter. Nothing in `n4_decision.held_back` may be proved, explained, or settled here, even if the chosen path asks for it. Plant a hint that leaves the question open.
 - **Exact facts**: the novelist does not see the `Story_Graph` and must not guess. List in `exact_facts` every name, date, number, place, and physical clue the chapter states or shows, copied from the established facts and `recent_facts`, including who is in the scene, their ages, and today's date in the story. Work out the spans of time the chapter mentions, such as how many years since someone left or how many weeks until a deadline, and list the results. If the facts are silent or disagree, decide here and state the decision.
 - **Lies**: the novelist reads this whole sheet and must not learn a hidden truth from it. Nowhere on it call anything a lie or a clue, link the two, or hint at the truth.
-  - Give every `tell` and `expose` item its own beat. Describe a `tell` as what the character says, right after someone asks or says the thing it answers. In `exact_facts`, write it as "<name> says ...". Only an `expose` beat states the truth, reached through details in its `clues_seen`.
+  - Give every `tell` and `expose` item its own beat. Describe a `tell` as what the character says, right after someone asks or says the thing it answers. In `exact_facts`, write it as "<name> says ...". Only an `expose` beat states the truth, reached through details in its `clues_seen`. When the liar is there, plan it as a contest: they hold to the story first, then admit only what the detail in front of them proves. Whatever else is in `truth` has to be drawn out by another question or detail, and it comes unwillingly.
   - Never give a `setup` or `clue` its own beat. Put it inside a beat that is about something else, as one of several things the main character sees or hears there. They did not come for it and are not looking for anything like it. Keep a `setup` out of the exchange where the lie is told.
   - Write a `clue` as what is there to see or hear, and drop any words in `detail` that say whose it is, what it matches, or how someone gives themselves away. State a `setup` as the everyday fact it is. Unless a `clue` has a `misreading`, write no reaction to either: the main character does not explain it, wonder about it, or decide to keep it to themselves.
 - **No unearned tools**: characters may only use knowledge, items, and allies already established. List them in `character_assets_used`.
-- **Respect the world**: obey travel times and the limits and costs of the core mechanism.
+- **Respect the world**: obey travel times and the limits and costs of the core mechanism. Everyday machines, documents, and offices work as they do in life, unless the established facts say otherwise.
 - **Concrete beats**: each beat states who does what, where, and what changes. "They grow closer" is not a beat.
 - **Tension scores**, 0 to 10: 1 to 3 is rest, 4 to 6 is unease or conflict, 7 to 8 is a major confrontation, 9 to 10 is a turning point of the whole volume. Score what is on the page and vary it from chapter to chapter. Three chapters in a row that peak at 9 or higher force a rest chapter.
 - **Rest chapter**: if `revise_notes` contains "BREATHING CHAPTER REQUIRED", score every component 1 to 3 and build the chapter on reflection, humor, or closeness.
@@ -458,6 +458,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 5. **Match the genre.** Banter, menace, and tenderness need different rhythms. Not every line is a fight.
 
 6. **Make lies sound true.** A `tell` line is as natural and specific as that person's honest lines, and it comes up for an ordinary reason. Lead up to it, so that it answers what was just asked and volunteers nothing else. No stammering, no overexplaining, and no action beat that gives it away. Let the talk move on after it. Nobody presses the speaker, and the speaker does not dodge, joke a question away, or change the subject. In `intent`, write what the speaker wants the listener to think.
+7. **Make the truth cost something.** In an `expose` scene, a liar who is present does not confess at the first question. They repeat the story or question the proof, then give up only what the proof covers. The rest comes out later in the scene, in pieces, because someone keeps asking.
 
 Write only the exchanges that matter. A chapter with little talk needs few lines.
 
@@ -515,7 +516,7 @@ Write only the exchanges that matter. A chapter with little talk needs few lines
 Only when `lies` is present. Characters may lie. The narration never does.
 - `tell`: the speaker says this to someone in the scene, and it is false. Write it as convincingly as a true statement, as the answer to what was just asked, and let the talk move on. The speaker volunteers nothing more and dodges nothing. The point-of-view character has no reason to doubt it, so neither does the reader: no darting eyes, odd pauses, or remarks from the narrator. The one exception is a lie the point-of-view character tells. The reader is inside their head and knows.
 - `setup` and `clue`: put this detail on the page plainly, in one or two sentences, as one ordinary detail among others in a scene about something else. Do not connect it to anything anyone said, and do not end a paragraph or a scene on it. The point-of-view character does not stop over it, explain it, or decide to keep it to themselves. For a `clue`, say only what is there to see or hear, never whose it is, what it matches, or why it is there. The one exception is a `clue` with a `misreading`: the point-of-view character notices the detail and explains it that way, and the explanation sounds reasonable.
-- `expose`: the lie comes apart here. Let the point-of-view character work it out from `clues_seen`, so that a reader can look back and find every piece.
+- `expose`: the lie comes apart here. Let the point-of-view character work it out from `clues_seen`, so that a reader can look back and find every piece. A liar who is present gives ground one step at a time, and never recites the whole truth in one speech.
 - `standing`: earlier false statements that nobody has caught. Do not confirm them in narration, correct them, or cast doubt on them.
 
 ## Revising
@@ -592,6 +593,7 @@ Rules for the record:
 
 7. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact. When a mistake stands in two places in the record, give an edit for each.
 8. **Worn habits**: read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most six, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats call for.
+9. **How things work**: machines, documents, and offices behave as they do in life. A photocopy comes out black and white and shows the marks of the original, though faint ones may be lost. A date-due stamp prints the day a book must come back, not the day it goes out. Leave a detail that the beats or `exact_facts` depend on.
 
 ## Leave Alone
 - Style, rhythm, and anything that is already right, apart from check 8.

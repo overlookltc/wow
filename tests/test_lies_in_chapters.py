@@ -81,6 +81,17 @@ def test_every_agent_that_gets_lies_knows_what_a_setup_is(agent):
     assert "`setup`" in get_prompt(agent)
 
 
+def test_agents_who_write_an_exposure_make_the_liar_give_ground_slowly():
+    for agent, rule in (("plot-architect", "hold to the story first"), ("dialog-specialist", "does not confess at the first question"),
+                        ("editor", "never recites the whole truth in one speech")):
+        assert rule in get_prompt(agent)
+
+
+def test_planner_and_self_check_mind_how_everyday_things_work():
+    assert "Everyday machines, documents, and offices work as they do in life" in get_prompt("plot-architect")
+    assert "machines, documents, and offices behave as they do in life" in get_prompt("self-check")
+
+
 @pytest.mark.self_check
 def test_hidden_truth_never_reaches_the_agents_who_write(pg_pool):
     orch, pid = _book([lie()])
