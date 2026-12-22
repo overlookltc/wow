@@ -87,6 +87,13 @@ def test_agents_who_write_an_exposure_make_the_liar_give_ground_slowly():
         assert rule in get_prompt(agent)
 
 
+def test_plan_gives_the_substance_of_speech_and_the_dialogue_its_words():
+    assert "never a line in quotation marks" in get_prompt("plot-architect")
+    assert "`claim` gives the substance of a lie, not its wording" in get_prompt("dialog-specialist")
+    assert "Keep its substance, in that person's own words" in get_prompt("editor")
+    assert "A `tell` is on the page when its substance is, in any words." in get_prompt("beta-reader")
+
+
 def test_planner_and_self_check_mind_how_everyday_things_work():
     assert "Everyday machines, documents, and offices work as they do in life" in get_prompt("plot-architect")
     assert "machines, documents, and offices behave as they do in life" in get_prompt("self-check")
