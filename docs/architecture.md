@@ -121,7 +121,7 @@ N8、N9 用 `revision_scope` 决定退回位置：`prose` 只退回 N7，在上�
 调度器通过两级 PG 并发原语取代旧版文件锁：
 
 1. `TimeSlottedScheduler._claim_pending_due()` 使用 `FOR UPDATE OF q SKIP LOCKED` 原子抢占单个到期的 `serializing` 项目。若该项目的锁正被占用（例如正在人工续写），同一轮会继续尝试下一个到期项目。
-2. 生成章节、修改项目配置、人工续写与删除项目均持有会话级 `PGPool.advisory_lock("project:<project_id>")`；`maintain --all` 持有 `PGPool.advisory_lock("maintenance:all")`。进程异常退出断开连接时，PostgreSQL 自动释放锁。
+2. 生成章节、修改项目配置、人工续写、重建索引与删除项目均持有会话级 `PGPool.advisory_lock("project:<project_id>")`；`maintain --all` 持有 `PGPool.advisory_lock("maintenance:all")`。进程异常退出断开连接时，PostgreSQL 自动释放锁。
 
 生成过程抛出异常时（如 LLM 接口报错、提交失败），该项目按连续失败次数推迟下一次自动重试：15 分钟、30 分钟、1 小时……最长 6 小时，期间调度器照常处理其他项目。次数与原因记录在 `publishing_queue`，可用 `ai-novel status` 查看；任意一章成功提交后清零，人工 `continue` 不受等待限制。质量门控未通过不走此逻辑，仍直接挂起项目。
 
@@ -151,10 +151,10 @@ CLI 启动时加载仓库根目录 `.env`。配置 `DEEPSEEK_API_KEY` 后默认�
 
 | 路径 | 职责 |
 | --- | --- |
-| `src/ai_novel/cli.py` | 命令行入口（含 `export` 按需导出 Markdown） |
+| `src/ai_novel/cli.py` | 命令行入口（含 `export` 按需导出 Markdown、`reindex` 重建向量索引） |
 | `src/ai_novel/db/` | `PGPool` 与无状态 PostgreSQL 仓库（`project_repo`、`chapter_repo`、`user_repo`、`interact_repo`、`queue_repo`） |
 | `src/ai_novel/orchestrator/` | 编排器、内存暂存初始化、分布式调度器与配置 |
-| `src/ai_novel/factory/` | 单章 LangGraph 与统一质量门控 |
+| `src/ai_novel/factory/` | 单章 LangGraph、统一质量门控与语言检查 |
 | `src/ai_novel/agents/` | 各节点提示词、调用封装与摘要解析 |
 | `src/ai_novel/memory/` | L1/L2/L3、`pgvector` 向量库、归档与检查点 |
 | `src/ai_novel/interact/` | 剧情抉择与角色投票服务 |

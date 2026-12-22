@@ -10,7 +10,7 @@
 - **旧版归档**（只修缺陷，不加新功能）：
   - `legacy/wow-postgresql-zh`：PostgreSQL 稳定版，归档起点 `6c5553a`（849 passed）。尚未打标签，待用真实 LLM 跑通一章后再打。
   - `legacy/sqlite` 与不可变标签 `v1.0-sqlite`：SQLite + FAISS 稳定版（Stage 8, 815 passed）。
-  - 运行旧版必须使用独立的工作目录与数据库，不得与 `master` 共用：`master` 后续的表结构迁移可能使旧版报错。
+  - 运行旧版必须使用独立的工作目录与数据库，不得与 `master` 共用：`master` 后续的表结构迁移可能使旧版报错。`master` 的默认库名是 `ai_novel_en`，旧版是 `ai_novel`。
   - **禁止**在 `master` 中复制旧目录或继续引入新的本地文件存储旁路。
 - **核心参考文档**：
   - `docs/architecture.md`：Agent 编排、L1/L2/L3 记忆分层与质量门控架构。
@@ -28,6 +28,7 @@
 3. **不可信输入边界（LLM 输出、外部配置与索引）**：
    - 解析 LLM JSON 必须拒绝 `NaN` / `Infinity` / `-Infinity`；质量门控（`factory/quality_gate.py`）必须用 `math.isfinite` 拦截非数值与 `bool`，不得静默放行。
    - 写入 Markdown / frontmatter 的标题必须过滤 `[\r\n]+` 防注入；解析关系/状态字符串需兼容半角与全角分隔符（模型输出不可信，不认全角写法会悄悄丢掉关系变化），并校验非空。
+   - 正文、章名、摘要和读者抉择在提交前必须经过语言检查（`factory/language_check.py`），不得把中日韩文字发布给读者或传给后续章节；正文里剧情需要的少量招牌、人名除外。
    - 配置数值（如超时、冷却时间）必须校验有限性与上下界；非核心缓存/索引损坏时须记录告警并安全降级，不得直接崩溃读路径。
 4. **鉴权顺序与并发安全**：
    - 需要用户身份的 API 路由必须**先执行 `require_user()` 鉴权**，再解析项目或查询业务数据，防止未认证探测。
@@ -44,6 +45,7 @@
 - 每次功能或缺陷改动必须同步补齐对应回归测试，保留 Stage 1–8 与 P1–P5 的历史边界断言，不得削弱既有校验。
 - 涉及存储契约的变更必须同步更新 `scripts/check_invariants.py` 的 AST 守卫规则。
 - 章节 Markdown 导出仅作为 CLI 按需导出功能保留，不得作为运行时数据源。
+- 规则只写在本文件；`CLAUDE.md` 导入本文件，只放 Claude Code 专用说明。`.claude/skills/` 是 `.agents/skills/` 的副本，修改时两处一起改。
 - 提交说明用英文，格式为 `type(scope): summary`，例如 `fix(cli): ...`。
 
 ## 4. 提交与推送前必跑门禁
@@ -65,7 +67,7 @@ TEST_DATABASE_URL=postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel_test .v
 
 额外要求：
 - 测试仅允许连接独立测试库 `TEST_DATABASE_URL`（如 `ai_novel_test`），禁止指向开发或生产库。
-- 测试会清空测试库：同一时间只能跑一套数据库测试，也不要在里面存放想保留的内容。
+- 测试会清空测试库：同一时间只能跑一套数据库测试，也不要在里面存放想保留的内容。不设 `TEST_DATABASE_URL` 时，pytest 也会连本机的 `ai_novel_test`，同样算一套。
 - 变更 Schema 时必须验证 `alembic upgrade head` 与回滚路径无报错。
 
 ## 5. 本地文件、花费与推送
