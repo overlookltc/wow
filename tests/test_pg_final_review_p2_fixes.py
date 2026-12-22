@@ -32,7 +32,7 @@ from tests.test_pg_stage5_orchestrator import (
     _valid_init_responses,
 )
 
-_PROSE = "# 雨夜\n\n" + "雨夜的档案库灯火通明，林渊翻开泛黄的卷宗。" * 8
+_PROSE = "# Rainy Night\n\n" + "Lin Yuan opened the yellowed file in the bright archive. " * 8
 
 
 class _AgentLLM:
@@ -44,7 +44,7 @@ class _AgentLLM:
         )
         self.answers = {
             "Agent 4": json.dumps({"seeds_to_plant": ["线索"], "branch_type": "conservative"}),
-            "Agent 5": json.dumps({"chapter_id": "CH_001", "chapter_title": "雨夜", "structural_role": "SETUP"}),
+            "Agent 5": json.dumps({"chapter_id": "CH_001", "chapter_title": "Rainy Night", "structural_role": "SETUP"}),
             "Agent 3": json.dumps({"consistency_score": 9, "veto_power_exercised": False, "vetoed_beats": []}),
             "Agent 6": json.dumps({"scenes": []}),
             "Agent 7": _PROSE,
@@ -93,8 +93,8 @@ def test_extract_json_rejects_non_finite_numbers(literal):
 @pytest.mark.parametrize(
     "overrides",
     [
-        {"Agent 7": _PROSE.replace("档案库", "档案\x00库")},
-        {"Agent 5": r'{"chapter_id": "CH_001", "chapter_title": "雨\u0000夜", "structural_role": "SETUP"}'},
+        {"Agent 7": _PROSE.replace("archive", "arch\x00ive")},
+        {"Agent 5": r'{"chapter_id": "CH_001", "chapter_title": "Rainy\u0000 Night", "structural_role": "SETUP"}'},
         {"Agent 3": r'{"consistency_score": 9, "character_states": {"林渊": {"mood": "\u0000警觉"}}}'},
         {"Agent 10": r'{"visual_style_dna": {"art_style": "noir\u0000"}}'},
     ],
@@ -106,8 +106,8 @@ def test_nul_in_llm_output_does_not_lose_the_chapter(pg_pool, overrides):
 
     assert result["status"] == "generated", result
     chapter = ChapterRepository().get(pid, 1)
-    assert chapter.title == "雨夜"
-    assert chapter.content.count("档案库") == 8
+    assert chapter.title == "Rainy Night"
+    assert chapter.content.count("archive") == 8
     assert "\x00" not in chapter.content
 
 

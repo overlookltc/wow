@@ -127,7 +127,7 @@ def test_chapter_factory_routes_invalid_n9_scores_away_from_n10(pg_pool):
         '{"chapter_id": "CH_001", "structural_role": "setup", "state_deltas": {}}',
         '{"consistency_score": 9}',
         '{"scenes": []}',
-        "正文内容。",
+        "The chapter text.",
         '{"verdict": "Pass", "scores": {"logic_consistency": 8}}',
         '{"overall_verdict": "Pass", "scores": {"logic_consistency": "3"}}',
         '{"cover_image_prompt": "x"}',

@@ -13,6 +13,7 @@ from ai_novel.db.pg_pool import PGPool
 from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.factory.chapter_factory import build_chapter_factory
+from ai_novel.factory.language_check import MAX_FOREIGN_CHARS, count_foreign, foreign_passages
 from ai_novel.factory.quality_gate import (
     N9_LOW_SCORE_LIMIT,
     has_invalid_scores,
@@ -87,6 +88,14 @@ def evaluate_attempt(result: dict[str, Any], thresholds: dict[str, Any] | None =
             "reviewer": "N7",
             "verdict": "Reject",
             "reasons": ["the chapter text is empty"],
+        }
+    if count_foreign(prose) > MAX_FOREIGN_CHARS:
+        return {
+            "passed": False,
+            "kind": "quality",
+            "reviewer": "the language check",
+            "verdict": "Reject",
+            "reasons": [f"Parts of the chapter are not in English: {'; '.join(foreign_passages(prose))}"],
         }
     n8 = result.get("n8_beta_report")
     if not isinstance(n8, dict):

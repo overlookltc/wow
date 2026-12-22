@@ -70,8 +70,8 @@ def test_veto_reason_lists_beats_and_correction():
 # ── graph routing ─────────────────────────────────────────────────────────
 
 def test_veto_sends_beats_back_to_n5_with_reason(pg_pool):
-    result, llm = run_graph([N4, N5, VETO, N5, OK, N6, "正文", PASS8, PASS9, N10])
-    assert result["n7_prose"] == "正文" and result["revise_loop_count"] == 1
+    result, llm = run_graph([N4, N5, VETO, N5, OK, N6, "prose", PASS8, PASS9, N10])
+    assert result["n7_prose"] == "prose" and result["revise_loop_count"] == 1
     second_n5_prompt = llm.prompts[3]
     assert "CharacterVeto" in second_n5_prompt and "主角背叛挚友" in second_n5_prompt
     assert "CharacterVeto" not in llm.prompts[1]
@@ -89,13 +89,13 @@ def test_unresolved_veto_ends_attempt_without_writing(pg_pool):
 
 def test_veto_shares_budget_with_n8_revise(pg_pool):
     # N8 Revise uses loop 1, the first veto loop 2; the second veto exceeds the budget.
-    result, llm = run_graph([N4, N5, OK, N6, "初稿", REVISE8, N5, VETO, N5, VETO, "不该被调用"])
+    result, llm = run_graph([N4, N5, OK, N6, "draft", REVISE8, N5, VETO, N5, VETO, "不该被调用"])
     assert len(llm.prompts) == 10
     assert evaluate_attempt(result)["reviewer"] == "N3"
 
 
 def test_fallback_audit_never_vetoes(pg_pool):
-    result, _ = run_graph([N4, N5, "无法解析", N6, "正文", PASS8, PASS9, N10])
+    result, _ = run_graph([N4, N5, "无法解析", N6, "prose", PASS8, PASS9, N10])
     assert result["fallbacks"] == {"N3": "unparseable output"}
     outcome = evaluate_attempt(result)
     assert outcome["passed"] is False
@@ -131,8 +131,8 @@ def test_veto_reason_feeds_next_attempt(pg_pool):
     pid = orch.init_project("veto retry novel")
     orch.confirm_project(pid)
     orch.llm = llm = RecordingLLM([N4, N5, VETO, N5, VETO, N5, VETO,
-                                   N4, N5, OK, N6, "正文", PASS8, PASS9, N10])
+                                   N4, N5, OK, N6, "prose", PASS8, PASS9, N10])
     result = orch.run_chapter_for_project(pid, 1)
-    assert result["n7_prose"] == "正文"
+    assert result["n7_prose"] == "prose"
     second_attempt_n4 = llm.prompts[7]
     assert "主角背叛挚友" in second_attempt_n4

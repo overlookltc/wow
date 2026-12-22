@@ -591,6 +591,8 @@ class ChapterState(BaseModel):
     # "prose": edit the last draft. "plan": go back to the beat sheet. Empty before any revision.
     revise_scope: str = ""
     revise_notes: list[str] = Field(default_factory=list)
+    # The current draft was sent back once because parts of it were not in English.
+    language_retry: bool = False
     # node -> reason, for nodes whose LLM output was unusable and fell back to defaults
     fallbacks: dict[str, str] = Field(default_factory=dict)
     final_chapter: Optional[dict[str, Any]] = None

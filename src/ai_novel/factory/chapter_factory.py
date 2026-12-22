@@ -1,3 +1,4 @@
+import logging
 from typing import Any, Sequence
 from langgraph.graph import StateGraph, START, END
 from ai_novel.models import ChapterState
@@ -9,6 +10,7 @@ from ai_novel.agents.nodes import (
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l3_builder import L3Builder
+from ai_novel.factory.language_check import MAX_FOREIGN_CHARS, count_foreign, foreign_passages
 from ai_novel.factory.quality_gate import (
     N9_LOW_SCORE_LIMIT,
     has_invalid_scores as _has_invalid_scores,
@@ -20,6 +22,8 @@ from ai_novel.factory.quality_gate import (
 )
 from langgraph.checkpoint.memory import MemorySaver
 
+
+logger = logging.getLogger(__name__)
 
 LLMType = Any
 # Loops back to N5 or N7 allowed within one attempt (reset on every attempt). N8/N9
@@ -86,12 +90,39 @@ def build_chapter_factory(
             result["revise_scope"] = next_scope(state, report)
         return result
 
+    def check_language(state: ChapterState) -> dict[str, Any]:
+        """Send a draft that is not all in English back to the writer, once per draft.
+
+        This has its own allowance, so it leaves the reviewers' revisions alone.
+        """
+        updates: dict[str, Any] = {"language_retry": False}
+        beat = state.n5_beat_sheet
+        if beat is not None and count_foreign(beat.chapter_title):
+            logger.warning("Chapter %s: the planned title is not in English; using the writer's", state.chapter_seq)
+            updates["n5_beat_sheet"] = beat.model_copy(update={"chapter_title": ""})
+        record = state.chapter_summary.model_dump() if state.chapter_summary else None
+        passages = foreign_passages([state.n7_prose, record])
+        if not passages:
+            return updates
+        logger.warning("Chapter %s is not all in English%s: %s", state.chapter_seq,
+                       " after a revision" if state.language_retry else "", passages)
+        if not state.language_retry:
+            note = (
+                "Language: the chapter and its record must be in English. Put these passages, and any others "
+                f"like them, into natural American English: {'; '.join(passages)}"
+            )
+            return {**updates, "language_retry": True, "revise_scope": "prose", "revise_notes": state.revise_notes + [note]}
+        if count_foreign(record) > MAX_FOREIGN_CHARS:
+            updates["chapter_summary"] = None  # rebuilt from the beats
+        return updates
+
     builder.add_node("n4", n4)
     builder.add_node("n5", n5)
     builder.add_node("n3", n3)
     builder.add_node("n6", n6)
     builder.add_node("n7", n7)
     builder.add_node("self_check", make_self_check(llm, l2_store, recent_chapters))
+    builder.add_node("check_language", check_language)
     builder.add_node("n8", n8)
     builder.add_node("n9", n9)
     builder.add_node("n10", n10)
@@ -112,7 +143,15 @@ def build_chapter_factory(
     builder.add_conditional_edges("n3", route_n3, {"n5": "n5", "n6": "n6", "end": END})
     builder.add_edge("n6", "n7")
     builder.add_edge("n7", "self_check")
-    builder.add_edge("self_check", "n8")
+    builder.add_edge("self_check", "check_language")
+
+    # A draft that is still not in English is not worth a review; the orchestrator retries.
+    def route_language(state: ChapterState) -> str:
+        if state.language_retry:
+            return "n7"
+        return "end" if count_foreign(state.n7_prose) > MAX_FOREIGN_CHARS else "n8"
+
+    builder.add_conditional_edges("check_language", route_language, {"n7": "n7", "n8": "n8", "end": END})
 
     # Routing: Pass moves on; a Revise within budget loops back to N7 when edits to the
     # draft are enough, or to N5 when the events must change; anything

@@ -96,7 +96,7 @@ def test_n8_pass_below_threshold_budget_exhaustion_ends_without_n9_n10(pg_pool):
     n5 = '{"chapter_id": "CH_001", "structural_role": "setup", "state_deltas": {}}'
     n3 = '{"consistency_score": 9}'
     n6 = '{"scenes": []}'
-    prose = "一章正文。"
+    prose = "A chapter."
     n8_low_pass = '{"verdict": "Pass", "scores": {"logic_consistency": 4}}'
     unit = [n5, n3, n6, prose, n8_low_pass]
     llm = ScriptedLLM([n4, *unit, *unit, *unit, '{"overall_verdict": "Pass"}', '{"cover_image_prompt": "x"}'])
