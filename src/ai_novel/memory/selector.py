@@ -12,7 +12,7 @@ _AGENT_L2_MAP: dict[str, list[str]] = {
     "dialog-specialist": ["Voice_Fingerprints", "Psycho_Matrix", "Character_Graph"],  # no Story_Graph: its lines reach the writer
     "editor": ["Prose_Style_Guide", "Voice_Fingerprints", "Visual_DNA", "World_Codex", "Genre_Engine"],
     "beta-reader": ["World_Codex", "Psycho_Matrix", "Character_Graph", "Story_Graph", "Thematic_Anchor", "POV_Registry", "Timeline_Engine", "QA_Thresholds"],
-    "book-critic": ["Thematic_Anchor", "Genre_Engine", "Character_Graph", "Story_Graph"],
+    "book-critic": ["Thematic_Anchor", "Genre_Engine", "Character_Graph"],  # no Story_Graph: its notes reach the writer
     "cover-designer": ["Genre_Engine", "World_Codex", "Psycho_Matrix", "Character_Graph", "Visual_DNA"],
 }
 

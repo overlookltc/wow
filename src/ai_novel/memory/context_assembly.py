@@ -113,17 +113,16 @@ def _format_genre_engine(payload: dict[str, Any]) -> str:
     return " | ".join(parts) if parts else str(payload)
 
 
-# The author's idea may give away the twist, and N9's notes are read by the novelist.
-_HIDDEN_KEYS = {("editor", "Genre_Engine"): "direction", ("book-critic", "Story_Graph"): "lie_ledger"}
+# The author's idea may give away the twist, and the novelist reads the critic's notes.
+_NOT_TOLD_THE_IDEA = {"editor", "book-critic"}
 
 
 def _format_l2_slice(name: str, payload: dict[str, Any], agent_id: str = "") -> str:
-    hidden = _HIDDEN_KEYS.get((agent_id, name))
-    if hidden in payload:
-        payload = {key: value for key, value in payload.items() if key != hidden}
     if name == "World_Codex":
         return f"    <{name}>{_format_world_codex(payload)}</{name}>"
     elif name == "Genre_Engine":
+        if agent_id in _NOT_TOLD_THE_IDEA:
+            payload = {key: value for key, value in payload.items() if key != "direction"}
         return f"    <{name}>{_format_genre_engine(payload)}</{name}>"
     else:
         return f"    <{name}>{payload}</{name}>"
@@ -225,7 +224,7 @@ def _legacy_l2(agent_id: str, l2_store: L2Store) -> str:
         "dialog-specialist": ["Voice_Fingerprints", "Psycho_Matrix"],
         "editor": ["Prose_Style_Guide", "Voice_Fingerprints", "Visual_DNA", "World_Codex", "Genre_Engine"],
         "beta-reader": ["World_Codex", "Psycho_Matrix", "Story_Graph", "Thematic_Anchor", "QA_Thresholds", "POV_Registry", "Timeline_Engine"],
-        "book-critic": ["Thematic_Anchor", "Genre_Engine", "Story_Graph"],
+        "book-critic": ["Thematic_Anchor", "Genre_Engine"],
         "cover-designer": ["Genre_Engine", "World_Codex", "Psycho_Matrix", "Visual_DNA"],
     }
     modules = mapping.get(agent_id, ["World_Codex"])

@@ -42,8 +42,8 @@ def test_facts_fixed_in_earlier_chapters_reach_the_planner_and_the_reviewer(pg_p
 
 # ── the author's direction ────────────────────────────────────────────
 
-@pytest.mark.parametrize(("agent", "sees_it"), [("editor", False), ("plot-architect", True), ("book-critic", True)])
-def test_authors_idea_is_kept_from_the_novelist(pg_pool, agent, sees_it):
+@pytest.mark.parametrize(("agent", "sees_it"), [("editor", False), ("plot-architect", True), ("book-critic", False)])
+def test_authors_idea_is_kept_from_the_novelist_and_the_critic(pg_pool, agent, sees_it):
     create_project("p1")
     l2 = L2Store("p1")
     l2.init_defaults("p1")

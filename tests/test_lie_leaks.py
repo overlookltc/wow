@@ -8,7 +8,9 @@ import pytest
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.agents.self_check import correct_chapter
 from ai_novel.factory.quality_gate import EARLY_REVEAL
+from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l1_buffer import L1Buffer
+from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers, plan_lies, record_chapter, without_truth
 from ai_novel.orchestrator.app import NovelOrchestrator
 from tests.test_chapter_retry import INIT, N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM, draft
@@ -35,11 +37,27 @@ def test_view_without_truth_survives_damaged_entries():
     assert without_truth({"arc": "a"}) == {"arc": "a"}
 
 
-def test_critic_is_not_told_who_lies(pg_pool):
+def test_critic_does_not_read_the_story_plan(pg_pool):
     orch, pid = _book([lie()])
+    store = L2Store(pid)
+    plan, anchor = store.read("Story_Graph"), store.read("Thematic_Anchor")
+    # The ledger is not the only part of the plan that names the truth.
+    plan.payload.update({
+        "arc": f"In the end: {TRUTH}",
+        "seeds": [f"Chapter 1: a stub. Payoff: {TRUTH}"],
+        "convergence_protocol": f"The trails meet: {TRUTH}",
+    })
+    plan.payload["volume_structure"][0]["summary"] = f"Chapter 3 shows that {TRUTH}"
+    anchor.payload["themes"] = ["Who may read the record?"]
+    store.write(plan)
+    store.write(anchor)
     llm = _write(orch, pid, 1)
-    critic = next(p for p in llm.prompts if "You are Agent 9" in p)
-    assert TRUTH not in critic and "lie_ledger" not in critic
+    written = next(p for p in llm.prompts if "You are Agent 9" in p)
+    without_index = assemble_context("book-critic", store, L1Buffer(pid), None, task_input={}, system_instruction="")
+    for critic in (written, without_index):
+        assert TRUTH not in critic and "lie_ledger" not in critic
+        assert "Who may read the record?" in critic
+    assert f"Payoff: {TRUTH}" in llm.prompts[0]
 
 
 @pytest.mark.parametrize("verdict", ["Revise", "Reject"])
