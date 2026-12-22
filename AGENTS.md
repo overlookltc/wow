@@ -27,7 +27,7 @@
    - 禁止在持久层和调度逻辑中使用裸 `datetime.now()`；所有时间戳必须显式使用 UTC（`datetime.now(timezone.utc)`），PG 表统一使用 `TIMESTAMPTZ`。
 3. **不可信输入边界（LLM 输出、外部配置与索引）**：
    - 解析 LLM JSON 必须拒绝 `NaN` / `Infinity` / `-Infinity`；质量门控（`factory/quality_gate.py`）必须用 `math.isfinite` 拦截非数值与 `bool`，不得静默放行。
-   - 写入 Markdown / frontmatter 的标题必须过滤 `[\r\n]+` 防注入；解析关系/状态字符串需兼容中英文分隔符并校验非空。
+   - 写入 Markdown / frontmatter 的标题必须过滤 `[\r\n]+` 防注入；解析关系/状态字符串需兼容半角与全角分隔符（模型输出不可信，不认全角写法会悄悄丢掉关系变化），并校验非空。
    - 配置数值（如超时、冷却时间）必须校验有限性与上下界；非核心缓存/索引损坏时须记录告警并安全降级，不得直接崩溃读路径。
 4. **鉴权顺序与并发安全**：
    - 需要用户身份的 API 路由必须**先执行 `require_user()` 鉴权**，再解析项目或查询业务数据，防止未认证探测。
