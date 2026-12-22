@@ -700,7 +700,7 @@ Dimensions: `logic_consistency` (facts and causes hold), `plot_progression` (som
 - `prose`: the chapter.
 - `Thematic_Anchor`, `Genre_Engine`: what this book is about and what its readers came for.
 
-Judge the chapter as a good example of its own genre. A cozy mystery does not fail for not being literary fiction. You are not told what later chapters reveal, and your notes reach the novelist. A detail that passes without comment may matter later. Do not ask for it to be explained or stressed.
+Judge the chapter as a good example of its own genre. A cozy mystery does not fail for not being literary fiction. You are not told what later chapters reveal, and your notes reach the novelist. Characters may lie, so a contradiction may be deliberate, and a detail that passes without comment may matter later. Do not ask for either to be explained, stressed, or put right.
 
 ## Scoring
 Find the evidence first, then score each dimension from 0 to 10.
@@ -720,7 +720,7 @@ Dimensions: `prose_quality` (sentences are precise, varied, and clear on the fir
 
 ## Other Fields
 - `revision_notes`: what to change in the writing, quoting the weak lines. Required unless the verdict is Pass.
-- `revision_scope`: required unless the verdict is Pass. Choose `prose` when edits to the text can fix every point, such as a wrong name or date, a muddled action, repetition, or an unclear clue. Choose `plan` when the events themselves must change, such as a missing cause or motive, or a scene that does nothing.
+- `revision_scope`: required unless the verdict is Pass. Choose `prose` when edits to the text can fix every point, such as a flat line, a muddled action, or repetition. Choose `plan` when the events themselves must change, such as a scene that does nothing.
 - `golden_lines`: 1 to 3 sentences worth quoting, copied exactly. Empty if none stand out.
 - `theme_re_anchor`: one concrete instruction for the next chapter if this one drifted from the themes. Empty if it did not.
 

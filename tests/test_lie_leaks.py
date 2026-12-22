@@ -89,6 +89,12 @@ def test_alert_does_not_carry_the_truth_to_the_writers(pg_pool, verdict):
         assert any("Cut the line about the harbor." in note for note in last["revise_notes"])
 
 
+def test_critic_who_is_not_told_the_plan_leaves_lies_and_clues_alone():
+    prompt = get_prompt("book-critic")
+    assert "Characters may lie, so a contradiction may be deliberate" in prompt
+    assert not any(reason in prompt for reason in ("unclear clue", "wrong name or date", "missing cause or motive"))
+
+
 def test_agents_whose_words_reach_the_novelist_are_told_so():
     for agent in ("character-psychologist-init", "narrative-designer", "character-psychologist", "plot-architect", "beta-reader", "book-critic"):
         assert "the novelist" in get_prompt(agent).lower()
