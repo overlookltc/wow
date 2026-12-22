@@ -6,7 +6,7 @@ services:
     environment:
       POSTGRES_USER: ${POSTGRES_USER:-ai_novel}
       POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:-ai_novel}
-      POSTGRES_DB: ${POSTGRES_DB:-ai_novel}
+      POSTGRES_DB: ${POSTGRES_DB:-ai_novel_en}
       POSTGRES_TEST_DB: ${POSTGRES_TEST_DB:-ai_novel_test}
     ports:
       - "${PG_PORT:-5432}:5432"
@@ -14,7 +14,7 @@ services:
       - pgdata:/var/lib/postgresql/data
       - ./docker/initdb:/docker-entrypoint-initdb.d:ro
     healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ai_novel} -d ${POSTGRES_DB:-ai_novel}"]
+      test: ["CMD-SHELL", "pg_isready -U ${POSTGRES_USER:-ai_novel} -d ${POSTGRES_DB:-ai_novel_en}"]
       interval: 5s
       timeout: 5s
       retries: 10

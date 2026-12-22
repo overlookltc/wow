@@ -34,7 +34,7 @@ url_line() {
 }
 
 database_url_line() {
-    url_line "DATABASE_URL" "postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel"
+    url_line "DATABASE_URL" "postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel_en"
 }
 
 echo "=== AI Novel DeepAgents - local pre-production setup ==="

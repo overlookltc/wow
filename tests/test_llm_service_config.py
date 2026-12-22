@@ -2,13 +2,16 @@
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
 
 import pytest
 
 from ai_novel import cli
+from ai_novel.db.pg_pool import parse_database_name
 from tests.test_pg_final_review_p3_fixes import _run_setup, _sourced
 
 
@@ -245,7 +248,7 @@ def test_file_for_another_service_without_an_address_only_gets_a_warning(tmp_pat
         ("'postgresql://u:p@db/novel' # local", "postgresql://u:p@db/novel"),
         ('"postgresql://u:p@db/novel#x" # local', "postgresql://u:p@db/novel#x"),
         ("postgresql://u:p#1@db/novel", "postgresql://u:p#1@db/novel"),
-        ("# fill in later", "postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel"),
+        ("# fill in later", "postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel_en"),
     ],
 )
 def test_comment_after_a_url_is_not_part_of_it(tmp_path, line, expected):
@@ -258,3 +261,14 @@ def test_setup_script_copies_the_output_limit(tmp_path):
     (tmp_path / ".env").write_text("DEEPSEEK_API_KEY=k\nDEEPSEEK_MAX_TOKENS=8000\n", encoding="utf-8")
     _run_setup(tmp_path)
     assert _sourced(tmp_path, "DEEPSEEK_MAX_TOKENS") == "8000"
+
+
+def test_default_database_is_the_same_everywhere_and_not_the_legacy_one(tmp_path):
+    root = Path(__file__).resolve().parents[1]
+    example = dict(re.findall(r"^(\w+)=(.*)$", (root / ".env.example").read_text(encoding="utf-8"), re.M))
+    _run_setup(tmp_path)
+    names = [parse_database_name(example["DATABASE_URL"]), parse_database_name(_sourced(tmp_path, "DATABASE_URL"))]
+    for docker_file in ("docker-compose.yml", "docker/initdb/01-init-dbs.sh"):
+        names += re.findall(r"POSTGRES_DB:-(\w+)", (root / docker_file).read_text(encoding="utf-8"))
+    assert len(names) == 5 and set(names) == {"ai_novel_en"}
+    assert parse_database_name(example["TEST_DATABASE_URL"]) == "ai_novel_test"

@@ -32,6 +32,14 @@ set -a && source .env && set +a
 alembic upgrade head
 ```
 
+Docker creates the database `ai_novel_en` only when its volume is new. With an older volume, create it once:
+
+```bash
+docker compose exec postgres createdb -U ai_novel ai_novel_en
+```
+
+The legacy Chinese version uses a database called `ai_novel`. Never point both versions at the same one: migrations made here can break the old version.
+
 `pip install` picks the newest versions that satisfy `pyproject.toml`. On a server, install the tested versions from `uv.lock` instead (on Linux this uses the CPU build of PyTorch):
 
 ```bash
@@ -47,7 +55,7 @@ Without `DEEPSEEK_API_KEY`, generation commands refuse to write chapter text. Se
 
 | Variable | Role |
 | --- | --- |
-| `DATABASE_URL` | PostgreSQL connection URL (for example `postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel`) |
+| `DATABASE_URL` | PostgreSQL connection URL (for example `postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel_en`) |
 | `TEST_DATABASE_URL` | Isolated PostgreSQL URL for pytest (database name must contain `test`) |
 | `DB_POOL_MIN_SIZE` | Minimum `psycopg_pool` connections. Default `2` |
 | `DB_POOL_MAX_SIZE` | Maximum `psycopg_pool` connections, at least `2`. Default `20` |

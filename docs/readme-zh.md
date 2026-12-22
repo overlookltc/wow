@@ -32,6 +32,14 @@ set -a && source .env && set +a
 alembic upgrade head
 ```
 
+Docker 只在数据卷是新建的时候创建数据库 `ai_novel_en`。沿用旧数据卷时，手动创建一次：
+
+```bash
+docker compose exec postgres createdb -U ai_novel ai_novel_en
+```
+
+中文旧版使用名为 `ai_novel` 的数据库。两个版本不要连同一个库：这里的迁移可能使旧版报错。
+
 `pip install` 会安装符合 `pyproject.toml` 的最新版本。正式服务器请改用 `uv.lock` 安装测试过的版本（Linux 上使用 CPU 版 PyTorch）：
 
 ```bash
@@ -47,7 +55,7 @@ uv sync --frozen
 
 | 变量 | 作用 |
 | --- | --- |
-| `DATABASE_URL` | PostgreSQL 连接串（例如 `postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel`） |
+| `DATABASE_URL` | PostgreSQL 连接串（例如 `postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel_en`） |
 | `TEST_DATABASE_URL` | 独立测试库连接串（库名必须包含 `test`） |
 | `DB_POOL_MIN_SIZE` | 连接池最小连接数，默认 `2` |
 | `DB_POOL_MAX_SIZE` | 连接池最大连接数，至少为 `2`，默认 `20` |
