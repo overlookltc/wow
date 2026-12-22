@@ -556,7 +556,6 @@ class EnhancedDirection(BaseModel):
                 base["preferred_structure_mode"] = self.structure_mode
             if self.ending_type:
                 base["preferred_ending_type"] = self.ending_type
-        elif agent_id == "character-psychologist-init":
             if self.protagonist_concept:
                 base["protagonist_hint"] = self.protagonist_concept
             if self.protagonist_flaw:
@@ -569,6 +568,12 @@ class EnhancedDirection(BaseModel):
                 base["core_relationship"] = self.core_relationship
             if self.character_suggestions:
                 base["character_roles"] = json.dumps(self.character_suggestions, ensure_ascii=False)
+        elif agent_id == "character-psychologist-init":
+            # The other choices may hold secrets. The Narrative Designer turns them into public cast notes.
+            if self.protagonist_concept:
+                base["protagonist_hint"] = self.protagonist_concept
+            if self.protagonist_flaw:
+                base["protagonist_flaw"] = self.protagonist_flaw
         return base
 
 

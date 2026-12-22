@@ -11,7 +11,8 @@ from ai_novel.factory.quality_gate import EARLY_REVEAL
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l2_store import L2Store
-from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers, plan_lies, record_chapter, without_truth
+from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers, plan_lies, record_chapter
+from ai_novel.models import EnhancedDirection
 from ai_novel.orchestrator.app import NovelOrchestrator
 from tests.test_chapter_retry import INIT, N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM, draft
 from tests.test_english_prompt_pipeline import _task, _tasks
@@ -21,20 +22,64 @@ from tests.test_lies_in_chapters import TRUTH, _book, _ledger, _write
 
 # ── who learns the truth ──────────────────────────────────────────────
 
-def test_cast_is_created_without_the_truth(pg_pool):
-    story = {**json.loads(INIT[2]), "lies": [lie()]}
+def _found(notes: object, direction: str | EnhancedDirection = "lie novel") -> tuple[RecordingLLM, str]:
+    """Found a book whose whole plan names the truth, with the planner's ``notes`` on the cast."""
+    story = {
+        "arc": f"In the end: {TRUTH}", "themes": ["Who may read the record?"], "convergence_protocol": TRUTH,
+        "volume_structure": [{"volume": 1, "chapters": 10, "summary": f"Chapter 3 shows that {TRUTH}"}],
+        "seeds": [f"A stub. Payoff: {TRUTH}"], "lies": [lie()], "cast_notes": notes,
+    }
     llm = RecordingLLM([INIT[0], INIT[1], json.dumps(story), INIT[3]])
-    NovelOrchestrator(llm).init_project("lie novel")
-    cast = llm.prompts[3]
-    assert _task(cast)["story_graph"]["lie_ledger"] == [{"speaker": lie()["speaker"], "claim": lie()["claim"]}]
-    assert TRUTH not in cast and lie()["motive"] not in cast and lie()["clues"][0]["detail"] not in cast
+    return llm, NovelOrchestrator(llm).init_project(direction)
 
 
-def test_view_without_truth_survives_damaged_entries():
-    story = {"arc": "a", "lie_ledger": ["junk", *plan_lies([lie()], VOLUMES), None]}
-    assert without_truth(story) == {"arc": "a", "lie_ledger": [{"speaker": lie()["speaker"], "claim": lie()["claim"]}]}
-    assert without_truth({"arc": "a", "lie_ledger": []}) == {"arc": "a", "lie_ledger": []}
-    assert without_truth({"arc": "a"}) == {"arc": "a"}
+def test_cast_is_created_from_what_everyone_knows(pg_pool):
+    willa = {"name": "Willa", "age": 34, "public_role": "Keeps the harbor log.", "ties": "Buys bread from Owen."}
+    llm, pid = _found([{**willa, "secret": TRUTH}, "junk"], f"A ferry mystery. The twist: {TRUTH}")
+    planner, cast = llm.prompts[2:4]
+    assert TRUTH in planner
+    assert not any(hidden in cast for hidden in (TRUTH, lie()["claim"], lie()["motive"], lie()["clues"][0]["detail"]))
+    assert _task(cast) == {
+        "cast_notes": [willa, {"name": lie()["speaker"]}], "themes": ["Who may read the record?"],
+        "world_codex": _task(cast)["world_codex"], "genre_engine": {**json.loads(INIT[0])},
+    }
+    assert _task(cast)["world_codex"]["setting"] == "S"
+    store = L2Store(pid)
+    assert TRUTH in store.read_payload("Genre_Engine")["direction"]
+    assert store.read_payload("Story_Graph")["cast_notes"] == _task(cast)["cast_notes"]
+
+
+@pytest.mark.parametrize("notes", [None, "x", {}, [], [3], [{"name": "<name>"}], [{"ties": "t"}], [{"name": ["Owen"]}]])
+def test_unusable_cast_notes_still_name_every_liar(pg_pool, caplog, notes):
+    llm, _ = _found(notes)
+    assert _task(llm.prompts[3])["cast_notes"] == [{"name": lie()["speaker"]}]
+    assert TRUTH not in llm.prompts[3] and "no usable cast notes" in caplog.text
+
+
+def test_liar_in_the_notes_is_not_listed_twice(pg_pool):
+    llm, _ = _found([{"name": f" {lie()['speaker'].upper()} ", "ties": "t"}])
+    assert len(_task(llm.prompts[3])["cast_notes"]) == 1
+
+
+def test_authors_choices_for_the_cast_reach_the_planner_who_keeps_the_secrets(pg_pool):
+    hints = {"antagonist_hint": "the priest did it", "core_relationship": "secretly siblings", "supporting_count": "4"}
+    direction = EnhancedDirection(
+        story_seed="lie novel", protagonist_concept="a harbor clerk", protagonist_flaw="proud", antagonist_concept=hints["antagonist_hint"],
+        core_relationship=hints["core_relationship"], supporting_count=4, character_suggestions=[{"type": "mentor"}],
+    )
+    llm, _ = _found([], direction)
+    planner, cast = map(_task, llm.prompts[2:4])
+    shared = {"protagonist_hint": "a harbor clerk", "protagonist_flaw": "proud"}
+    assert {**hints, **shared, "character_roles": '[{"type": "mentor"}]'}.items() <= planner.items()
+    assert shared.items() <= cast.items() and not {*hints, "character_roles", "direction"} & cast.keys()
+    assert "the priest did it" not in llm.prompts[3]
+
+
+def test_planner_is_told_that_cast_notes_are_public():
+    assert "Never write or hint at a secret" in get_prompt("narrative-designer-init")
+    cast = get_prompt("character-psychologist-init")
+    assert "Make nobody look guilty, and clear nobody." in cast and "Do not invent a secret, a lie, an alibi" in cast
+    assert "Set every memory away from that event" in cast
 
 
 def test_critic_does_not_read_the_story_plan(pg_pool):

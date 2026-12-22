@@ -17,10 +17,10 @@ import psycopg
 
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.memory.context_assembly import assemble_context
-from ai_novel.memory.lie_ledger import plan_lies, without_truth
+from ai_novel.memory.lie_ledger import plan_lies
 from ai_novel.memory.l2_store import L2Store, _DEFAULT_MODULE_SPECS
 from ai_novel.models import AMSDocument, EnhancedDirection, ProjectManifest
-from ai_novel.utils import extract_json, validate_path_segment
+from ai_novel.utils import extract_json, is_placeholder, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -262,6 +262,7 @@ class InitPhaseRunner:
         _ensure_type(data, "volume_structure", list, [])
         _ensure_type(data, "seeds", list, [])
         data["lie_ledger"] = plan_lies(data.pop("lies", None), data["volume_structure"])
+        data["cast_notes"] = _public_cast_notes(data.get("cast_notes"), data["lie_ledger"])
         self._write_l2_payload("Story_Graph", data)
         return data
 
@@ -272,11 +273,14 @@ class InitPhaseRunner:
         world_codex: dict[str, Any],
         genre_engine: dict[str, Any],
     ) -> dict[str, Any]:
+        """Create the cast from what everyone knows. The novelist reads the profiles, and the plan and the idea hold secrets."""
         _, task_input = self._init_task_input("character-psychologist-init", direction)
+        del task_input["direction"]
         task_input.update({
-            "story_graph": without_truth(story_graph),
+            "cast_notes": story_graph["cast_notes"],
+            "themes": story_graph["themes"],
             "world_codex": world_codex,
-            "genre_engine": genre_engine,
+            "genre_engine": {key: value for key, value in genre_engine.items() if key != "direction"},
         })
         ctx = assemble_context(
             "character-psychologist-init",
@@ -582,6 +586,35 @@ class InitPhaseRunner:
             "information_density_min": 6,
             "thematic_alignment_min": 6,
         })
+
+
+_CAST_NOTE_FIELDS = ("name", "age", "public_role", "ties")
+
+
+def _public_cast_notes(raw: Any, lie_ledger: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The planner's notes on the cast, limited to the public fields, with every liar in the list."""
+    notes: list[dict[str, Any]] = []
+    for item in raw if isinstance(raw, list) else []:
+        if not isinstance(item, dict):
+            continue
+        note = {key: item[key] for key in _CAST_NOTE_FIELDS if _usable_note(item.get(key))}
+        if isinstance(note.get("name"), str):
+            notes.append(note)
+    if not notes:
+        logger.warning("the story plan has no usable cast notes; the cast is created without them")
+    known = {note["name"].strip().casefold() for note in notes}
+    for lie in lie_ledger:
+        speaker = lie["speaker"]
+        if speaker.casefold() not in known:
+            known.add(speaker.casefold())
+            notes.append({"name": speaker})
+    return notes
+
+
+def _usable_note(value: Any) -> bool:
+    if isinstance(value, str):
+        return bool(value.strip()) and not is_placeholder(value)
+    return isinstance(value, (int, float, list, dict)) and bool(value) and value is not True
 
 
 def _ensure_type(mapping: dict[str, Any], key: str, expected: type, fallback: Any) -> None:

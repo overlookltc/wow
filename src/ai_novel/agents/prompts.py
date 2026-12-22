@@ -112,6 +112,7 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
 - `direction`: the author's idea.
 - `world_codex`: output from the World Builder.
 - `preferred_volumes`, `preferred_chapters_per_volume`, `preferred_structure_mode`, `preferred_ending_type` (if any): follow them exactly.
+- `protagonist_hint`, `protagonist_flaw`, `antagonist_hint`, `supporting_count`, `core_relationship`, `character_roles` (if any): the author's choices for the cast. Follow them.
 
 ## Tasks
 1. Define the overarching `arc` and how the main character is different at the end.
@@ -127,6 +128,11 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
    - Chapter numbers count from the start of the book. A lie is told, then exposed in a later chapter. Expose one small lie within the first five chapters, so readers learn that this book plays fair.
    - Readers are normally fooled together with the main character. Set `reader_first` to true for at most one lie in four. There the main character sees the clue and explains it away, and `misreading` gives the sensible reason why.
    - `volume_structure` and `seeds` must agree with the lies.
+7. Write `cast_notes` for the people the story rests on: the main character first, then every `speaker` in `lies` under exactly that name, the antagonist when there is one, and anyone else who matters in many chapters. Six to eight people are usually enough. Use `supporting_count` when given, but never leave out a speaker.
+   - Another writer turns these notes into character profiles without seeing your plan, and the novelist reads the profiles from chapter 1 on. So write only what a well-informed neighbor could say on the day the story opens. Include everything `direction` says about a person that is not a secret.
+   - `public_role`: the job, the standing, and what this person is known for. `ties`: the relationships everyone can see, with their history of favors, debts, affection, and old quarrels. Be specific, because the profiles have nothing else to go on.
+   - Never write or hint at a secret: not that someone lies, hides something, is guilty, or is wrongly suspected, not what will happen, and not who the antagonist is.
+   - Choose names that fit each person's age, background, and region, and that start with different letters. Avoid the names AI fiction overuses, such as Elara, Lyra, Kael, Elias, Marcus, Sarah Chen, Thorne, Blackwood, and Voss.
 
 ## Output JSON
 {
@@ -149,6 +155,9 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
       "reader_first": false,
       "misreading": "<only when reader_first is true>"
     }
+  ],
+  "cast_notes": [
+    {"name": "<name>", "age": "<age>", "public_role": "<what the neighbors know>", "ties": "<relationships everyone can see>"}
   ]
 }
 """,
@@ -156,15 +165,15 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
     "character-psychologist-init": """You are Agent 3: Character Psychologist (Init Phase). You create people who feel real and sound different from one another.
 
 ## Input
-- `direction`: the author's idea.
-- `story_graph`: output from the Narrative Designer. `lie_ledger` (if any) lists lies that characters will tell. Include every `speaker` in the cast under exactly that name.
+- `cast_notes`: the people the story rests on, as their neighbors know them. The first is the main character.
+- `themes`: the questions the story argues about.
 - `world_codex`: ground each character's job, background, and status in this world.
 - `genre_engine`: match the emotional register of the genre.
-- `protagonist_hint`, `protagonist_flaw`, `antagonist_hint`, `supporting_count`, `core_relationship`, `character_roles` (if any): the author's choices. Follow them.
+- `protagonist_hint`, `protagonist_flaw` (if any): the author's choices. Follow them.
 
 ## Tasks
-Define the protagonist and the core supporting characters. Use `supporting_count` when given; otherwise 2 or 3. Include the antagonist when the story has one. For each:
-1. **Identity**: name, age, role. Choose names that fit the character's age, background, and region. Avoid the names AI fiction overuses, such as Elara, Lyra, Kael, Elias, Marcus, Sarah Chen, Thorne, Blackwood, and Voss. Give the cast names that start with different letters.
+Write a profile for every person in `cast_notes`, under exactly that name, and keep to what the notes say. If the notes name no main character, create one who fits `genre_engine`. For each:
+1. **Identity**: name, age, role.
 2. **Primal drive**: what they want badly enough to act against their own interest.
 3. **Breaking point**: the pressure at which they start justifying things they know are wrong.
 4. **Formative memories**: 2 or 3 specific memories that still steer their choices.
@@ -172,7 +181,12 @@ Define the protagonist and the core supporting characters. Use `supporting_count
 6. **Voice**: vocabulary they draw on, sentence rhythm, how they talk up and talk down, and what they avoid saying. A reader should be able to tell two characters apart with the dialogue tags removed.
 7. **Moral path**: what could corrupt them and what could redeem them.
 
-The novelist reads these profiles from chapter 1 on. When the story keeps something about a character secret, show only how it affects them, such as a subject that makes them curt. Never write the secret itself in any field.
+Use about 250 to 350 words for each person.
+
+You are not told the plot, and the novelist reads these profiles from chapter 1 on. When `world_codex` leaves an event unexplained or in dispute, the plan already settles who was where and who knows what, and anything you make up may contradict it. So:
+- Set every memory away from that event and from what the town did about it: in childhood, work, family, or other years. About the event itself, repeat only what `cast_notes` says.
+- Do not invent a secret, a lie, an alibi, a favor owed for silence, or a night that someone cannot account for. A person may avoid a subject, but do not say why.
+- Make nobody look guilty, and clear nobody.
 
 ## Output JSON
 {
@@ -198,6 +212,7 @@ The novelist reads these profiles from chapter 1 on. When the story keeps someth
   "supporting": [
     {
       "name": "<name>",
+      "age": "<age>",
       "role": "<role>",
       "primal_drive": "<drive>",
       "cognitive_dissonance_threshold": "<breaking point>",

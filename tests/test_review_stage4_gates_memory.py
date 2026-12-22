@@ -460,7 +460,7 @@ def test_beatsheet_plot_choice_none_and_supporting_count_zero():
     base = {"direction": "story"}
     assert EnhancedDirection(story_seed="story").to_enriched_task_input("character-psychologist-init") == base
     with_zero = EnhancedDirection(story_seed="story", supporting_count=0).to_enriched_task_input(
-        "character-psychologist-init"
+        "narrative-designer-init"
     )
     assert with_zero.get("supporting_count") == "0"
 

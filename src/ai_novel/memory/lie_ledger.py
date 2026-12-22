@@ -229,15 +229,6 @@ def lies_for_writers(planned: dict[str, list[dict[str, Any]]]) -> dict[str, list
     }
 
 
-def without_truth(story_graph: dict[str, Any]) -> dict[str, Any]:
-    """The story plan for an agent whose own words reach the page: who will lie and what they say."""
-    ledger = story_graph.get("lie_ledger")
-    if not ledger:
-        return story_graph
-    lies = [lie for lie in map(_load, ledger if isinstance(ledger, list) else []) if lie is not None]
-    return {**story_graph, "lie_ledger": [{"speaker": lie.speaker, "claim": lie.claim} for lie in lies]}
-
-
 def _reported(checks: Any) -> dict[str, Any]:
     """The reviewer's findings by item id, from an object or a list of objects."""
     if isinstance(checks, list):
