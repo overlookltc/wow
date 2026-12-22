@@ -7,7 +7,7 @@ from fastapi.testclient import TestClient
 from ai_novel.api.server import app
 
 
-def test_missing_novel_current_routes_do_not_create_databases():
+def test_missing_novel_current_routes_do_not_create_databases(pg_pool):
     workspace = Path(os.environ["AI_NOVEL_WORKSPACE"])
     client = TestClient(app)
 

@@ -4,7 +4,7 @@ from unittest.mock import patch
 from ai_novel.cli import main
 
 
-def test_cooldown_without_project_does_not_print_none(tmp_path, monkeypatch, capsys):
+def test_cooldown_without_project_does_not_print_none(pg_pool, tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("AI_NOVEL_WORKSPACE", str(tmp_path / "workspace"))
     with patch(
         "ai_novel.orchestrator.app.NovelOrchestrator.run_single_cycle",
