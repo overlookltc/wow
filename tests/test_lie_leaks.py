@@ -40,7 +40,7 @@ def test_view_without_truth_survives_damaged_entries():
 def test_critic_does_not_read_the_story_plan(pg_pool):
     orch, pid = _book([lie()])
     store = L2Store(pid)
-    plan, anchor = store.read("Story_Graph"), store.read("Thematic_Anchor")
+    plan, anchor, genre = (store.read(name) for name in ("Story_Graph", "Thematic_Anchor", "Genre_Engine"))
     # The ledger is not the only part of the plan that names the truth.
     plan.payload.update({
         "arc": f"In the end: {TRUTH}",
@@ -49,8 +49,9 @@ def test_critic_does_not_read_the_story_plan(pg_pool):
     })
     plan.payload["volume_structure"][0]["summary"] = f"Chapter 3 shows that {TRUTH}"
     anchor.payload["themes"] = ["Who may read the record?"]
-    store.write(plan)
-    store.write(anchor)
+    genre.payload["direction"] = f"A ferry mystery. The twist: {TRUTH}"
+    for doc in (plan, anchor, genre):
+        store.write(doc)
     llm = _write(orch, pid, 1)
     written = next(p for p in llm.prompts if "You are Agent 9" in p)
     without_index = assemble_context("book-critic", store, L1Buffer(pid), None, task_input={}, system_instruction="")
@@ -58,6 +59,17 @@ def test_critic_does_not_read_the_story_plan(pg_pool):
         assert TRUTH not in critic and "lie_ledger" not in critic
         assert "Who may read the record?" in critic
     assert f"Payoff: {TRUTH}" in llm.prompts[0]
+
+
+def test_critic_does_not_read_what_the_beta_reader_knows(pg_pool):
+    """An alert that stands after a revision goes with a Pass, so the critic comes next."""
+    knows = {**json.loads(N8_PASS), "evidence": {"plot": f"Nobody can tell yet that {TRUTH}"},
+             "persona_reviews": {"skimmer": TRUTH}, "early_reveal_alert": f"The narration says that {TRUTH}"}
+    orch, pid = _book([lie()])
+    orch.llm = llm = RecordingLLM([N4, *draft("v1"), json.dumps(knows), *draft("v2"), json.dumps(knows), N9_PASS, N10])
+    orch.run_chapter_for_project(pid, 1)
+    [critic] = [p for p in llm.prompts if "You are Agent 9" in p]
+    assert TRUTH not in critic
 
 
 @pytest.mark.parametrize("verdict", ["Revise", "Reject"])

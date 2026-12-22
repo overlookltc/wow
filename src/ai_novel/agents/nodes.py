@@ -573,10 +573,7 @@ def make_n9_critic(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
             l2_store,
             l1_buffer,
             l3_builder,
-            task_input={
-                "prose": state.n7_prose,
-                "beta_report": state.n8_beta_report,
-            },
+            task_input={"prose": state.n7_prose},  # no beta report: it may tell the truth, and these notes reach the writer
             system_instruction=get_prompt("book-critic"),
         )
         report = _run_review(llm, ctx, "overall_verdict", "BookCritic(N9)")

@@ -1,7 +1,8 @@
 """Planned lies: who says what is false, which clues break it, and when the truth comes out.
 
-The ledger lives in ``Story_Graph["lie_ledger"]``. Planners and reviewers see all of it. The
-agents that write the page only learn that a line is false, so they cannot give the truth away.
+The ledger lives in ``Story_Graph["lie_ledger"]``. Planners and the beta reader see all of it.
+The agents that write the page only learn that a line is false, so they cannot give the truth
+away. The critic, whose notes they read, sees none of it.
 """
 from __future__ import annotations
 
