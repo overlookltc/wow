@@ -58,8 +58,8 @@ def test_status_table_aggregates_votes_and_memory_size_in_pg(pg_pool):
     ))
 
     table = TimeSlottedScheduler().get_status_table()
-    assert "2票" in table
-    assert "3票" not in table
+    assert "2 votes" in table
+    assert "3 votes" not in table
     assert L2Store.directory_size_bytes("p1") >= 2048
 
 

@@ -43,7 +43,7 @@ class GraphValidator:
                 "to_char": edge.to_id,
                 "delta_from": delta_from,
                 "delta_to": delta_to,
-                "reason": f"关系骤变 from_perspective: {old_from:.2f}→{new_from_perspective:.2f} to_perspective: {old_to:.2f}→{new_to_perspective:.2f}",
+                "reason": f"Sudden relationship change: from_perspective {old_from:.2f}→{new_from_perspective:.2f}, to_perspective {old_to:.2f}→{new_to_perspective:.2f}",
             }
         return {"alert": False}
 
@@ -80,6 +80,6 @@ class GraphValidator:
                     "arc_phase": n.arc.current_phase,
                     "progress": n.arc.progress_percent,
                     "chapters_since": n.lifecycle.chapters_since_last,
-                    "issue": f"弧光停滞：{n.lifecycle.chapters_since_last}章无进展",
+                    "issue": f"Character arc stalled: no progress for {n.lifecycle.chapters_since_last} chapters",
                 })
         return issues

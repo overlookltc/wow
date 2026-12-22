@@ -34,7 +34,7 @@ def derive_chapter_summary(
     if not isinstance(structural_role, str):
         structural_role = ""
 
-    summary_text = "；".join(str(b) for b in key_beats[:6]) if key_beats else ""
+    summary_text = " ".join(_as_sentence(str(b)) for b in key_beats[:6] if str(b).strip())
 
     limited_beats = key_beats[:5]
     events: list[KeyEvent] = []
@@ -76,6 +76,13 @@ def derive_chapter_summary(
         state_changes=StateChanges(character_deltas=deltas),
         new_elements=new_elements,
     )
+
+
+def _as_sentence(beat: str) -> str:
+    """End the beat with a period, so later compression can cut between beats."""
+    text = beat.strip()
+    ended = text.rstrip("\"'”’)").endswith((".", "!", "?", "…"))
+    return text if ended else f"{text}."
 
 
 def _text(value: Any) -> str:

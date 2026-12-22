@@ -209,20 +209,23 @@ class POVRegistry:
 
         issues = []
         if protag_ratio < rules.protagonist_min_ratio:
-            issues.append(f"主角POV占比{protag_ratio:.0%}低于下限{rules.protagonist_min_ratio:.0%}")
+            issues.append(
+                f"Protagonist POV share {protag_ratio:.0%} is below the minimum {rules.protagonist_min_ratio:.0%}"
+            )
         if consecutive >= rules.max_consecutive_non_protag:
             issues.append(
-                f"连续非主角POV {consecutive} 章达到上限 {rules.max_consecutive_non_protag}"
+                f"{consecutive} consecutive non-protagonist POV chapters reach the limit of {rules.max_consecutive_non_protag}"
             )
         if active_povs > rules.max_active_povs:
-            issues.append(f"近期活跃POV数 {active_povs} 超过上限 {rules.max_active_povs}")
+            issues.append(f"{active_povs} recently active POVs exceed the limit of {rules.max_active_povs}")
         if trailing_same > rules.per_char_max_consecutive:
             issues.append(
-                f"末尾连续同一非主角POV({trailing_pov}) {trailing_same} 章超过上限 {rules.per_char_max_consecutive}"
+                f"The last {trailing_same} chapters share the non-protagonist POV {trailing_pov}, "
+                f"over the limit of {rules.per_char_max_consecutive}"
             )
         if new_povs_in_cooldown > 1:
             issues.append(
-                f"最近 {rules.new_pov_cooldown} 章内引入 {new_povs_in_cooldown} 个新POV，超过上限1"
+                f"{new_povs_in_cooldown} new POVs introduced in the last {rules.new_pov_cooldown} chapters exceed the limit of 1"
             )
 
         hard_constraint = (

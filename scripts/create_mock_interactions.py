@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-为已有 PostgreSQL 项目创建模拟的互动数据（剧情抉择、角色投票）。
+Create mock reader interactions (a plot choice and a character poll) for an existing project.
 """
 import os
 import sys
@@ -27,16 +27,16 @@ def _get_database_url() -> str:
 def create_mock_plot_choice(project_id: str) -> None:
     interact = InteractService()
     options = [
-        PlotOption(option_id="opt_a", label="选择一", title="推门而入", description="她撑开旧伞，走进雨中...", hint="→ 故事将进入「重逢」篇章"),
-        PlotOption(option_id="opt_b", label="选择二", title="留在原地", description="她缓缓关上门，把伞放回原处...", hint="→ 故事将进入「释然」篇章"),
-        PlotOption(option_id="opt_c", label="选择三", title="写一封回信", description="她没有出门，而是坐回书桌前...", hint="→ 故事将进入「独白」篇章"),
+        PlotOption(option_id="opt_a", label="Choice A", title="Open the door", description="She puts up the old umbrella and steps out into the rain...", hint="→ Leads to the reunion"),
+        PlotOption(option_id="opt_b", label="Choice B", title="Stay inside", description="She eases the door shut and puts the umbrella back in its stand...", hint="→ Leads to letting go"),
+        PlotOption(option_id="opt_c", label="Choice C", title="Write back", description="She doesn't go out. She sits down at the desk again...", hint="→ Leads to her side of the story"),
     ]
     interact.create_plot_choice(
         project_id=project_id,
         chapter_seq=12,
-        chapter_title="雨夜的回信",
-        question="她是否该打开那扇门？",
-        description="林晚舟手握旧伞，站在雨夜的门口...",
+        chapter_title="A Letter in the Rain",
+        question="Should she open the door?",
+        description="Claire Whitman stands at the front door, the old umbrella in her hand...",
         options=options,
         deadline_days=7,
     )
@@ -46,15 +46,15 @@ def create_mock_plot_choice(project_id: str) -> None:
 def create_mock_character_poll(project_id: str) -> None:
     interact = InteractService()
     candidates = [
-        CharacterCandidate(candidate_id="cand_1", name="林晚舟", role="寻找者 · 主视角", quote="我不是在找她，我是在找那个愿意等待的自己。", avatar_gradient=["#8B7355", "#A0937B"]),
-        CharacterCandidate(candidate_id="cand_2", name="苏迟", role="消失的人 · 被等待的谜", quote="门外有一把旧伞。如果你愿意，就拿着它来找我。", avatar_gradient=["#6B7B6B", "#8A9A8A"]),
-        CharacterCandidate(candidate_id="cand_3", name="陈落", role="旁观者 · 第三只眼", quote="有些真相，只有不在场的人才看得清。", avatar_gradient=["#7B6B8B", "#9A8A9A"]),
+        CharacterCandidate(candidate_id="cand_1", name="Claire Whitman", role="The one who searches", quote="I'm not looking for her. I'm looking for the woman I was when I could still wait.", avatar_gradient=["#8B7355", "#A0937B"]),
+        CharacterCandidate(candidate_id="cand_2", name="June Avery", role="The one who vanished", quote="There's an old umbrella by the door. Take it, if you want to come find me.", avatar_gradient=["#6B7B6B", "#8A9A8A"]),
+        CharacterCandidate(candidate_id="cand_3", name="Sam Doyle", role="The one who watches", quote="Some things you only see clearly if you weren't there.", avatar_gradient=["#7B6B8B", "#9A8A9A"]),
     ]
     week_label = datetime.now(timezone.utc).strftime("%Y-W%W")
     interact.create_character_poll(
         project_id=project_id,
         week_label=week_label,
-        question="谁的命运最让你牵挂？",
+        question="Whose fate matters most to you?",
         candidates=candidates,
     )
     print("Created mock character poll")

@@ -751,9 +751,9 @@ class TimeSlottedScheduler:
 
     def get_status_table(self, verbose: bool = False) -> str:
         """Generate a human-readable status table using a single PG connection."""
-        sep = "─" * 110
-        header = f" {'项目':<12} {'状态':<6}  {'窗口':<12} {'进度':<6} {'总章/字':<10} {'互动':<8} {'记忆':<8} {'上次运行':<16}"
-        lines = [header, sep]
+        layout = " {:<24}  {:<11}  {:<11}  {:<5}  {:<12}  {:<9}  {:<7}  {:<16}"  # header and rows share it
+        header = layout.format("Project", "Status", "Window", "Today", "Ch/Words", "Activity", "Memory", "Last run")
+        lines = [header, "─" * len(header)]
 
         today = _coerce_day(self.local_day(), datetime.now(timezone.utc).date())
         with PGPool.connection() as conn:
@@ -795,10 +795,10 @@ class TimeSlottedScheduler:
                 total_chapters = int(progress.get("current_chapter", 0) or 0)
                 total_words = int(progress.get("total_published_words", 0) or 0)
                 words_k = f"{total_words / 1000:.1f}K" if total_words >= 1000 else str(total_words)
-                chapters_str = f"{total_chapters}章/{words_k}"
+                chapters_str = f"{total_chapters}/{words_k}"
 
                 vote_count = int(row["vote_count"] or 0)
-                interactions = f"{vote_count}票" if vote_count > 0 else "-"
+                interactions = f"{vote_count} vote{'' if vote_count == 1 else 's'}" if vote_count > 0 else "-"
 
                 try:
                     size = L2Store.directory_size_bytes(pid, conn=conn)
@@ -812,16 +812,18 @@ class TimeSlottedScheduler:
                 else:
                     last_run = "-"
 
-                status_cn = {
-                    "init": "待确认",
-                    "serializing": "连载中",
-                    "suspended": "已熔断",
-                    "completed": "已完结",
+                status_label = {
+                    "init": "Unconfirmed",
+                    "serializing": "Serializing",
+                    "suspended": "Suspended",
+                    "completed": "Completed",
                 }.get(status, status)
 
-                title = (row["title"] or pid)[:12]
+                title = (row["title"] or pid)[:24]
                 lines.append(
-                    f" {title:<12}  {status_cn:<6}  {window:<12}  {progress_str:<6}  {chapters_str:<10}  {interactions:<8}  {memory_str:<8}  {last_run:<16}"
+                    layout.format(
+                        title, status_label, window, progress_str, chapters_str, interactions, memory_str, last_run
+                    )
                 )
                 if verbose:
                     lines.append(f"   PID: {pid}")

@@ -103,11 +103,11 @@ class CharacterGraph:
                 continue
             reasons: list[str] = []
             if n.lifecycle.chapters_since_last >= _DORMANCY_THRESHOLD and n.tier in ("S", "A"):
-                reasons.append(f"已{n.lifecycle.chapters_since_last}章未出场")
+                reasons.append(f"has not appeared for {n.lifecycle.chapters_since_last} chapters")
             if n.tier == "C" and len(self.get_edges_for(n.char_id)) == 0:
-                reasons.append("C级角色无任何关系边，建议退场")
+                reasons.append("tier C character with no relationships; consider retiring them")
             if n.arc.progress_percent >= 100 and n.arc.current_phase >= 5:
-                reasons.append("弧光完成，建议标记为已完成")
+                reasons.append("character arc is finished; consider marking it complete")
             if reasons:
                 results.append({"char_id": n.char_id, "name": n.name, "reasons": reasons})
         return results

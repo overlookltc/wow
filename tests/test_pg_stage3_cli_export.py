@@ -186,12 +186,12 @@ def test_cli_status_confirm_config_and_delete(pg_pool, monkeypatch, capsys):
     # Interactive cancel does not delete p1.
     monkeypatch.setattr("builtins.input", lambda _prompt: "no")
     assert _run_cli(monkeypatch, ["delete", "p1"]) == 0
-    assert "已取消" in capsys.readouterr().out
+    assert "Canceled." in capsys.readouterr().out
     assert ProjectRepository().get("p1") is not None
 
     # Force delete cascades chapters and queue row.
     assert _run_cli(monkeypatch, ["delete", "p1", "--force"]) == 0
-    assert "已删除项目" in capsys.readouterr().out
+    assert "Deleted project: 新书名 (p1)" in capsys.readouterr().out
     assert ProjectRepository().get("p1") is None
     assert ChapterRepository().list_chapters("p1", published_only=False) == []
     assert QueueRepository().get("p1") is None

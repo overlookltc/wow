@@ -107,7 +107,7 @@ class TestPOVBalanceHandoffFixes:
             pr.assign_chapter(f"CH_{i:03d}", "CHAR_A")
         result = pr.balance_check()
         assert result["consecutive_non_protag"] == 8
-        assert any("连续非主角POV" in issue for issue in result["issues"])
+        assert any("8 consecutive non-protagonist POV chapters" in issue for issue in result["issues"])
         assert result["hard_constraint_triggered"] is True
         assert result["within_limits"] is False
 
@@ -118,7 +118,7 @@ class TestPOVBalanceHandoffFixes:
             pr.assign_chapter(f"CH_{i:03d}", f"CHAR_{i}")
         result = pr.balance_check()
         assert result["active_povs"] == 13
-        assert any("活跃POV" in issue for issue in result["issues"])
+        assert any("13 recently active POVs" in issue for issue in result["issues"])
 
     def test_per_char_max_consecutive(self, pg_pool):
         create_project("p_pov")
@@ -129,7 +129,7 @@ class TestPOVBalanceHandoffFixes:
             pr.assign_chapter(f"CH_{i:03d}", "CHAR_A")
         result = pr.balance_check()
         assert result["per_char_consecutive"] == 5
-        assert any("同一非主角POV" in issue for issue in result["issues"])
+        assert any("last 5 chapters share the non-protagonist POV CHAR_A" in issue for issue in result["issues"])
         assert result["hard_constraint_triggered"] is False
 
     def test_new_pov_cooldown(self, pg_pool):
@@ -141,7 +141,7 @@ class TestPOVBalanceHandoffFixes:
         pr.assign_chapter("CH_007", "CHAR_B")
         result = pr.balance_check()
         assert result["new_povs_in_cooldown"] == 2
-        assert any("新POV" in issue for issue in result["issues"])
+        assert any("2 new POVs introduced" in issue for issue in result["issues"])
 
 
 def test_archive_summary_aggregates_cumulative_cold_entries(pg_pool):

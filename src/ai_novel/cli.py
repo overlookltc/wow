@@ -263,7 +263,7 @@ def _invalid_interactive_choice(choice: str, count: int) -> None:
 
 def _interactive_select_pg_novel(
     projects: list[ProjectManifest],
-    prompt: str = "选择小说",
+    prompt: str = "Choose a novel",
 ) -> str | None:
     if not projects:
         print("No novels found.")
@@ -272,9 +272,9 @@ def _interactive_select_pg_novel(
     for i, proj in enumerate(projects, 1):
         ch = proj.progress.get("current_chapter", 0)
         print(f"  [{i}] {(proj.title or proj.project_id)[:50]}")
-        print(f"       {proj.status} | {ch} 章")
+        print(f"       {proj.status} | {ch} chapter{'' if ch == 1 else 's'}")
     print()
-    choice = input("  输入序号 (q 退出): ").strip()
+    choice = input("  Enter a number (q to quit): ").strip()
     if choice.lower() == "q":
         return None
     _invalid_interactive_choice(choice, len(projects))
@@ -517,7 +517,7 @@ def _main():
             if args.pid is not None:
                 pid = _resolve_pg_project_selector(args.pid, projects)
             else:
-                selected = _interactive_select_pg_novel(projects, "选择要确认的小说")
+                selected = _interactive_select_pg_novel(projects, "Choose a novel to confirm")
                 if not selected:
                     return
                 pid = selected
@@ -553,7 +553,7 @@ def _main():
             if args.pid is not None:
                 pid = _resolve_pg_project_selector(args.pid, projects)
             else:
-                selected = _interactive_select_pg_novel(projects, "选择要配置的小说")
+                selected = _interactive_select_pg_novel(projects, "Choose a novel to configure")
                 if not selected:
                     return
                 pid = selected
@@ -568,10 +568,10 @@ def _main():
 
             if window is None and max_ch is None and title is None:
                 print()
-                w = input("  时间窗口 (HH:MM-HH:MM, 留空不变, none 移除): ").strip()
+                w = input("  Time window (HH:MM-HH:MM, blank to keep, none to remove): ").strip()
                 if w:
                     window = "" if w.lower() == "none" else w
-                m = input("  每日章数 (留空不变): ").strip()
+                m = input("  Chapters per day (blank to keep): ").strip()
                 if m:
                     try:
                         max_ch = int(m)
@@ -581,7 +581,7 @@ def _main():
                             file=sys.stderr,
                         )
                         sys.exit(1)
-                t = input("  书名 (留空不变): ").strip()
+                t = input("  Title (blank to keep): ").strip()
                 if t:
                     title = t
                 print()
@@ -679,7 +679,7 @@ def _main():
             if args.pid is not None:
                 pid = _resolve_pg_project_selector(args.pid, serializing)
             else:
-                selected = _interactive_select_pg_novel(serializing, "可续写的小说")
+                selected = _interactive_select_pg_novel(serializing, "Choose a novel to continue")
                 if not selected:
                     return
                 pid = selected
@@ -722,7 +722,7 @@ def _main():
             if args.pid is not None:
                 pid = _resolve_pg_project_selector(args.pid, projects)
             else:
-                selected = _interactive_select_pg_novel(projects, "可删除的小说")
+                selected = _interactive_select_pg_novel(projects, "Choose a novel to delete")
                 if not selected:
                     return
                 pid = selected
@@ -736,12 +736,15 @@ def _main():
             total_words = ch_repo.count_words(project.project_id, published_only=False)
 
             if not args.force:
-                print(f"\n  ═══ 确认删除: {project.title} ({project.project_id}) ═══")
-                print(f"  包含: {len(chapters)} 章记录 ({total_words} 字) 及关联记忆、互动、队列数据")
-                print("\n  ⚠️  此操作不可撤销！")
-                confirm = input("\n  输入 \"DELETE\" 确认: ").strip()
+                print(f"\n  ═══ Delete {project.title} ({project.project_id})? ═══")
+                print(
+                    f"  Chapter records: {len(chapters)} ({total_words} words), "
+                    "plus all related memory, reader interactions, and queue data"
+                )
+                print("\n  ⚠️  This cannot be undone!")
+                confirm = input("\n  Type \"DELETE\" to confirm: ").strip()
                 if confirm != "DELETE":
-                    print("  已取消。")
+                    print("  Canceled.")
                     return
 
             with PGPool.advisory_lock(f"project:{project.project_id}") as acquired:
@@ -752,7 +755,7 @@ def _main():
             if not deleted:
                 print(f"Error: Project '{project.project_id}' not found.", file=sys.stderr)
                 sys.exit(1)
-            print(f"  ✓ 已删除项目: {project.title} ({project.project_id})")
+            print(f"  ✓ Deleted project: {project.title} ({project.project_id})")
 
     # ── export (PG read-only Markdown export) ───────────────────────
     elif cmd == "export":
@@ -787,7 +790,7 @@ def _main():
             if args.pid is not None:
                 pid = _resolve_pg_project_selector(args.pid, projects)
             else:
-                selected = _interactive_select_pg_novel(projects, "选择要维护的小说")
+                selected = _interactive_select_pg_novel(projects, "Choose a novel to maintain")
                 if not selected:
                     return
                 pid = selected
@@ -941,7 +944,7 @@ def _main():
                 if args.pid is not None:
                     pid = _resolve_pg_project_selector(args.pid, projects)
                 else:
-                    selected = _interactive_select_pg_novel(projects, "选择要创建角色投票的小说")
+                    selected = _interactive_select_pg_novel(projects, "Choose a novel for the character poll")
                     if not selected:
                         return
                     pid = selected
