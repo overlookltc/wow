@@ -95,26 +95,19 @@ def build_chapter_factory(
 
         This has its own allowance, so it leaves the reviewers' revisions alone.
         """
-        updates: dict[str, Any] = {"language_retry": False}
-        beat = state.n5_beat_sheet
-        if beat is not None and count_foreign(beat.chapter_title):
-            logger.warning("Chapter %s: the planned title is not in English; using the writer's", state.chapter_seq)
-            updates["n5_beat_sheet"] = beat.model_copy(update={"chapter_title": ""})
         record = state.chapter_summary.model_dump() if state.chapter_summary else None
         passages = foreign_passages([state.n7_prose, record])
         if not passages:
-            return updates
+            return {"language_retry": False}
         logger.warning("Chapter %s is not all in English%s: %s", state.chapter_seq,
                        " after a revision" if state.language_retry else "", passages)
-        if not state.language_retry:
-            note = (
-                "Language: the chapter and its record must be in English. Put these passages, and any others "
-                f"like them, into natural American English: {'; '.join(passages)}"
-            )
-            return {**updates, "language_retry": True, "revise_scope": "prose", "revise_notes": state.revise_notes + [note]}
-        if count_foreign(record) > MAX_FOREIGN_CHARS:
-            updates["chapter_summary"] = None  # rebuilt from the beats
-        return updates
+        if state.language_retry:
+            return {"language_retry": False}
+        note = (
+            "Language: the chapter and its record must be in English. Put these passages, and any others "
+            f"like them, into natural American English: {'; '.join(passages)}"
+        )
+        return {"language_retry": True, "revise_scope": "prose", "revise_notes": state.revise_notes + [note]}
 
     builder.add_node("n4", n4)
     builder.add_node("n5", n5)

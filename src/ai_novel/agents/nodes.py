@@ -487,11 +487,13 @@ def _ask_self_check(llm: LLMType, prompt: str) -> str:
 def make_self_check(llm: LLMType, l2_store: L2Store, recent_chapters: Sequence[str] = ()):
     """Let the writer correct slips in a new draft before the Beta Reader sees it.
 
-    Edits to an approved story (scope "prose") are skipped: they are already corrections.
+    Edits to an approved story (scope "prose") are skipped: they are already corrections. A draft
+    that was put into English is new text, so it is checked.
     The step is optional, so any failure keeps the draft as written.
     """
     def self_check(state: ChapterState) -> dict[str, Any]:
-        if state.revise_scope == "prose" or not state.n7_prose.strip():
+        corrected = state.revise_scope == "prose" and not state.language_retry
+        if corrected or not state.n7_prose.strip():
             return {}
         task = {
             "chapter_brief": _chapter_brief(state, l2_store),

@@ -13,7 +13,7 @@ from ai_novel.db.pg_pool import PGPool
 from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.db.queue_repo import QueueRepository
 from ai_novel.factory.chapter_factory import build_chapter_factory
-from ai_novel.factory.language_check import MAX_FOREIGN_CHARS, count_foreign, foreign_passages
+from ai_novel.factory.language_check import MAX_FOREIGN_CHARS, count_foreign, foreign_passages, in_english
 from ai_novel.factory.quality_gate import (
     N9_LOW_SCORE_LIMIT,
     has_invalid_scores,
@@ -556,7 +556,7 @@ class NovelOrchestrator:
                     current = self._lock_unpublished_chapter(conn, safe_id, chapter_seq)
                     if current.status == "suspended":
                         self._projects.update_status(safe_id, "serializing", conn=conn)
-                return result
+                return in_english(result)
             failures.append(
                 {"attempt": attempt + 1, **{k: v for k, v in outcome.items() if k != "passed"}}
             )
