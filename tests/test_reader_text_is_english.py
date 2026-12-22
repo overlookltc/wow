@@ -13,11 +13,11 @@ from ai_novel.db.chapter_repo import ChapterRepository
 from ai_novel.db.project_repo import ProjectRepository
 from ai_novel.interact.service import InteractService
 from ai_novel.memory.chapter_summary_deriver import derive_chapter_summary
-from ai_novel.memory.l1_compressor import _shorten
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.models import BeatSheet, ChapterSummary
 from ai_novel.orchestrator.scheduler import TimeSlottedScheduler
 from ai_novel.user.models import User
+from ai_novel.utils import shorten
 from tests._pg_helpers import create_chapter, create_project
 from tests.test_chapter_retry import new_project
 
@@ -145,4 +145,4 @@ def test_summary_from_beats_reads_as_sentences():
     beats = ["Nora finds the key", "Dale lies. ", 'Ruth says "No."', " ", "Who called?"]
     summary = derive_chapter_summary({"key_beats": beats}, None, "CH_001").summary_200
     assert summary == 'Nora finds the key. Dale lies. Ruth says "No." Who called?'
-    assert _shorten(summary, 35) == "Nora finds the key. Dale lies."
+    assert shorten(summary, 35) == "Nora finds the key. Dale lies."

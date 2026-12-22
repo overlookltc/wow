@@ -7,8 +7,13 @@ from ai_novel.models import (
     CharacterDelta,
     StateChanges,
 )
+from ai_novel.utils import shorten
 
 logger = logging.getLogger(__name__)
+
+# About as long as the summaries and event outcomes the novelist writes itself.
+_SUMMARY_CHARS = 1000
+_OUTCOME_CHARS = 300
 
 _EVENT_TYPE_MAP = {
     "SETUP": "discovery",
@@ -42,7 +47,7 @@ def derive_chapter_summary(
         events.append(KeyEvent(
             event_type=_infer_event_type(structural_role, i, len(limited_beats)),
             characters_involved=_extract_chars(beat_sheet),
-            outcome=str(beat)[:200],
+            outcome=shorten(str(beat), _OUTCOME_CHARS),
         ))
 
     deltas: list[CharacterDelta] = []
@@ -71,7 +76,7 @@ def derive_chapter_summary(
     return ChapterSummary(
         chapter_id=chapter_id,
         title=chapter_title,
-        summary_200=summary_text[:200],
+        summary_200=shorten(summary_text, _SUMMARY_CHARS),
         key_events=events,
         state_changes=StateChanges(character_deltas=deltas),
         new_elements=new_elements,

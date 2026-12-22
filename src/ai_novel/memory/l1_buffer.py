@@ -20,7 +20,10 @@ _WINDOW_COLUMNS = frozenset({"beat_sheet_history", "event_nodes", "recent_prose"
 
 
 def closing_excerpt(prose: str, max_chars: int = 2500) -> str:
-    """The end of a chapter, cut at a paragraph or sentence start, for the next one to follow."""
+    """The end of a chapter, cut at a paragraph or sentence start, for the next one to follow.
+
+    2,500 characters are about 420 words, a fifth of a chapter.
+    """
     text = prose.rstrip()
     if len(text) <= max_chars:
         return text

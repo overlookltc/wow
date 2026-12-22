@@ -21,6 +21,32 @@ def default_chapter_title(seq: int) -> str:
     return f"Chapter {seq}"
 
 
+# A period after one of these, or after an initial, does not end a sentence. "No." is left out:
+# in fiction it is far more often an answer than a number.
+_ABBREVIATION = re.compile(
+    r"(?:^|[\s(\"'“‘])(?:Mr|Mrs|Ms|Dr|St|Jr|Sr|Prof|Rev|Capt|Lt|Sgt|Det|Gen|Col|Gov|Sen|vs|[ap]\.m|[A-Z])\.$"
+)
+
+
+def sentence_ends(text: str) -> list[int]:
+    """Where each sentence stops, including its closing quotes."""
+    return [
+        match.end()
+        for match in re.finditer(r"[.!?…]+[\"'”’)]*(?=\s|$)", text)
+        if match.group()[0] != "." or not _ABBREVIATION.search(text[max(0, match.start() - 8):match.start() + 1])
+    ]
+
+
+def shorten(text: str, limit: int) -> str:
+    """Cut at the end of a sentence if one falls in the second half, otherwise between words."""
+    if len(text) <= limit:
+        return text
+    end = max((end for end in sentence_ends(text) if end <= limit), default=0)
+    if end > limit // 2:
+        return text[:end]
+    return text[:limit].rsplit(" ", 1)[0].rstrip(",;:.") + "…"
+
+
 def is_placeholder(text: str) -> bool:
     """True for a value such as "<name>" that a model copied from its prompt."""
     return re.fullmatch(r"<[^<>]*>", text.strip()) is not None

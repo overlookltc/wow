@@ -6,23 +6,13 @@ from typing import Any
 import psycopg
 
 from ai_novel.memory.l1_buffer import L1Buffer
-from ai_novel.utils import validate_path_segment
+from ai_novel.utils import shorten, validate_path_segment
 
 
-# Older chapters share this much text, so every chapter keeps a part of its summary.
+# Older chapters share this much text (about 1,000 words), so every chapter keeps a part of its
+# summary: some 33 words each at 30 chapters, and never less than about 13.
 AGGREGATE_CHARS = 6000
 MIN_CHAPTER_CHARS = 80
-
-
-def _shorten(text: str, limit: int) -> str:
-    """Cut at the end of a sentence if one falls in the second half, otherwise between words."""
-    if len(text) <= limit:
-        return text
-    cut = text[:limit]
-    sentence = max(cut.rfind(mark) for mark in (". ", "! ", "? "))
-    if sentence >= limit // 2:
-        return cut[: sentence + 1]
-    return cut.rsplit(" ", 1)[0].rstrip(",;:") + "…"
 
 
 class L1Compressor:
@@ -113,7 +103,7 @@ class L1Compressor:
         last_ch: str | None = None
         for e in entries:
             cid = str(e.get("chapter_id", ""))
-            texts.append(_shorten(str(e.get("summary_200") or ""), share))
+            texts.append(shorten(str(e.get("summary_200") or ""), share))
             if first_ch is None:
                 first_ch = cid
             last_ch = cid

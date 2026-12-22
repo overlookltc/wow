@@ -37,7 +37,7 @@ from ai_novel.orchestrator.scheduler import (
     parse_window,
     wall_clock,
 )
-from ai_novel.utils import default_chapter_title, is_placeholder, validate_path_segment
+from ai_novel.utils import default_chapter_title, is_placeholder, shorten, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +184,10 @@ def _derive_project_id(direction: str | EnhancedDirection) -> tuple[str, str]:
     return direction_str, validate_path_segment(project_id, field_name="project_id")
 
 
+# Room for the one or two sentences the genre specialist is asked for; readers see this text.
+_SYNOPSIS_CHARS = 600
+
+
 def _build_initial_manifest(
     project_id: str,
     direction_str: str,
@@ -200,7 +204,7 @@ def _build_initial_manifest(
     raw_genre = genre_data.get("genre")
     genre_name = raw_genre if isinstance(raw_genre, str) and raw_genre else "pending_proposal"
     raw_logline = genre_data.get("logline")
-    synopsis = raw_logline[:200] if isinstance(raw_logline, str) else ""
+    synopsis = shorten(raw_logline, _SYNOPSIS_CHARS) if isinstance(raw_logline, str) else ""
     tags = _string_list(genre_data.get("tropes"))[:5]
     return ProjectManifest(
         project_id=project_id,
