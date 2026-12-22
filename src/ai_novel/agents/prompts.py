@@ -418,7 +418,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
    - A lie listed in `lies` is deliberate. Do not veto a character for saying something false.
 
 2. **Track state**
-   - For each character in the chapter, record `stress_level` (0 to 10), `moral_alignment_shift`, `relationship_delta`, and `linguistic_fingerprint_update` (new habits of speech under stress).
+   - For each character in the chapter, record `stress_level` (0 to 10), `moral_alignment_shift`, `relationship_delta`, and `linguistic_fingerprint_update` (new habits of speech under stress). Describe the habit in general terms, without a sample line, a quotation, or a gesture. It joins the character's profile for good, and later chapters would repeat an example word for word.
 
 3. **Explain motives**
    - `motivation_trace`: 2 or 3 sentences on why each major character acts as they do. The novelist uses this for interior thought.
@@ -469,7 +469,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 ## Tasks
 1. **Give every speaker a goal.** People talk to get something: information, comfort, an advantage, a way out. Record it in `intent`.
 2. **Let most of the meaning sit under the words.** People dodge, change the subject, joke, or answer a different question. When a character finally says the plain thing, it should land because it is rare.
-3. **Keep voices apart.** Follow each character's vocabulary, rhythm, and taboos. Let their manner change with who is in the room.
+3. **Keep voices apart.** Follow each character's vocabulary, rhythm, and taboos. Let their manner change with who is in the room. Profiles describe habits. Where one quotes a line, that line has been said already: show the habit in new words.
 4. **Sound like American speech.** Use contractions, fragments, interruptions, and silence. Cut greetings, small talk, and lines that only repeat what both people know.
 5. **Match the genre.** Banter, menace, and tenderness need different rhythms. Not every line is a fight.
 
@@ -598,6 +598,7 @@ Rules for the record:
 - `draft`: the chapter you just wrote.
 - `record`: the notes the system will keep about it.
 - `repeated_phrases` (if any): phrases in the draft, in lower case, that the last chapters also used or that the draft itself leans on.
+- `repeated_lines` (if any): words that people say in the draft, in lower case without punctuation, and that someone also said in the last chapters.
 
 ## Check, from top to bottom
 1. **Facts**: every name, age, date, number, and span of time against `exact_facts` and the beats. Do the arithmetic.
@@ -608,7 +609,7 @@ Rules for the record:
 6. **Clarity**: a pronoun or sentence that a reader would have to read twice.
 
 7. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact. When a mistake stands in two places in the record, give an edit for each.
-8. **Worn habits** (`habit_edits`): read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most six, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats or `lies` call for.
+8. **Worn habits** (`habit_edits`): read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most six, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats or `lies` call for. Then read `repeated_lines`. When someone says again what a reader heard chapters ago, give them new words that tell us the same thing. Leave a greeting, a line that someone quotes or reads aloud, and a story that a person is holding to.
 9. **How things work**: in a story set in our world, machines, documents, and offices behave as they do in life. A photocopy may lose a faint mark but does not straighten a crooked one, and it has no color unless the copier prints color. A date-due stamp prints the day a book must come back, not the day it goes out. Leave a detail that the beats or `exact_facts` depend on, and anything the story's own world explains.
 
 ## Leave Alone

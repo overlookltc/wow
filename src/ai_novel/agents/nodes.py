@@ -10,7 +10,7 @@ from ai_novel.factory.quality_gate import open_alert, review_alerts
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers
-from ai_novel.memory.repeated_phrases import repeated_phrases, worn_phrases
+from ai_novel.memory.repeated_phrases import repeated_lines, repeated_phrases, worn_phrases
 from ai_novel.memory.seed_manager import locate_volume
 from ai_novel.models import BeatSheet, ChapterState, ChapterSummary
 from ai_novel.utils import extract_json, strip_unstorable_chars
@@ -503,6 +503,9 @@ def make_self_check(llm: LLMType, l2_store: L2Store, recent_chapters: Sequence[s
         repeated = repeated_phrases(state.n7_prose, recent_chapters)
         if repeated:
             task["repeated_phrases"] = repeated
+        lines = repeated_lines(state.n7_prose, recent_chapters)
+        if lines:
+            task["repeated_lines"] = lines
         record = state.chapter_summary.model_dump() if state.chapter_summary else None
         prompt = (
             f"{get_prompt('self-check')}\n\n<plan>\n"

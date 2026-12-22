@@ -2,6 +2,7 @@
 
 Each chapter is written without sight of the earlier ones, so a gesture that suits a character
 comes back again and again. Counting the words shows it without asking the model.
+Speech is compared on its own: a line that someone says twice, chapters apart, reads as a slip.
 """
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ MAX_PHRASES = 30
 MIN_WORDS, MAX_WORDS = 4, 12
 # Used this often inside one chapter, a phrase is worn even if no other chapter has it.
 WORN_IN_ONE = 3
+MAX_LINES = 10
 
 _WORD = re.compile(r"\w+(?:['’]\w+)*")
 _HEADING = re.compile(r"^#.*$", re.MULTILINE)
@@ -69,6 +71,31 @@ def _ranked(total: Counter[tuple[str, ...]], chapters: Counter[tuple[str, ...]])
                     longest[piece] = max(longest.get(piece, 0), total[phrase])
     kept.sort(key=lambda phrase: (-chapters[phrase], -total[phrase], -len(phrase), phrase))
     return [" ".join(phrase) for phrase in kept[:MAX_PHRASES]]
+
+
+def _spoken(text: str) -> Iterator[tuple[str, ...]]:
+    for speech in _SPEECH.findall(_HEADING.sub("", text)):
+        yield tuple(_plain(word) for word in _WORD.findall(speech))
+
+
+def repeated_lines(draft: str, chapters: Sequence[str]) -> list[str]:
+    """Words that people say in the draft and that someone said in a recent chapter, longest first.
+
+    Punctuation is left out, because a line that comes back is often broken up differently.
+    """
+    said = {line[at:at + MIN_WORDS] for text in chapters for line in _spoken(text) for at in range(len(line) - MIN_WORDS + 1)}
+    found: dict[tuple[str, ...], None] = {}
+    for line in _spoken(draft):
+        at = 0
+        while at + MIN_WORDS <= len(line):
+            end = at
+            while line[end:end + MIN_WORDS] in said:
+                end += 1
+            run = line[at:end + MIN_WORDS - 1]
+            if end > at and sum(word not in _COMMON for word in run) >= 2:
+                found[run] = None
+            at = max(end, at + 1)
+    return [" ".join(run) for run in sorted(found, key=len, reverse=True)[:MAX_LINES]]
 
 
 def worn_phrases(chapters: Sequence[str]) -> list[str]:

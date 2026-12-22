@@ -6,7 +6,7 @@ import json
 import pytest
 
 from ai_novel.agents.prompts import get_prompt
-from ai_novel.memory.repeated_phrases import MAX_PHRASES, repeated_phrases, worn_phrases
+from ai_novel.memory.repeated_phrases import MAX_LINES, MAX_PHRASES, repeated_lines, repeated_phrases, worn_phrases
 from tests.test_chapter_retry import N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM
 from tests.test_english_prompt_pipeline import _tasks
 from tests.test_lies_in_chapters import _book
@@ -94,6 +94,34 @@ def test_first_chapter_has_nothing_to_compare_with():
     assert worn_phrases([]) == [] and repeated_phrases(f"{DOOR} {KEY}", []) == []
 
 
+# ── what people say ───────────────────────────────────────────────────
+
+@pytest.mark.parametrize(
+    "draft, expected",
+    [
+        ('"The next box. Forty cards. The spring batch, actually."', ["the spring batch actually"]),
+        ("“Well, the spring batch — actually!” she said.", ["the spring batch actually"]),
+        ('"These are the cards, thirty, forty: the spring batch, actually, if you like."', ["these are the cards thirty forty the spring batch actually"]),
+        ("These are the cards, she thought. The spring batch, actually.", []),
+        ('"The spring batch," she said. "Actually."', []),
+        ('"Spring batch, actually."', []),
+        ('"That is what it was for."', []),
+        ("", []),
+    ],
+    ids=["other words around it", "other marks", "longest run", "narration", "split between speeches", "short", "function words", "empty"],
+)
+def test_a_line_that_someone_says_again_is_found(draft, expected):
+    earlier = '# Chapter 1: T\n\n"These are the cards. Thirty, forty — the spring batch, actually." It rained. "That is what it was for."'
+    assert repeated_lines(draft, ["Nothing.", earlier]) == expected
+
+
+def test_repeated_lines_are_few_and_the_longest_come_first():
+    lines = [f'"Bring lamp{n} the brass key{" now please" * (n % 3)}."' for n in range(MAX_LINES + 5)]
+    found = repeated_lines(" ".join(lines), ["\n\n".join(lines)])
+    assert len(found) == MAX_LINES and [len(line) for line in map(str.split, found)] == sorted((len(line.split()) for line in found), reverse=True)
+    assert repeated_lines(lines[0], []) == []
+
+
 # ── who is told ───────────────────────────────────────────────────────
 
 def _chapter(orch, pid: str, seq: int, body: str, *extra: str) -> RecordingLLM:
@@ -147,7 +175,27 @@ def test_self_check_sees_and_can_change_a_repeated_gesture(pg_pool):
     assert "She turned back for her hat." in orch._chapters.get(pid, 2).content
 
 
+@pytest.mark.self_check
+def test_self_check_sees_and_can_change_a_line_said_before(pg_pool):
+    orch, pid = _book([])
+    line = '"It is the spring batch, actually," said Ada.'
+    first = _chapter(orch, pid, 1, f"{line}\n\nRain.\n\nFog.\n\nDark.", json.dumps({"edits": []}), N8_PASS)
+    swap = json.dumps({"habit_edits": [{"find": "It is the spring batch, actually,", "replace": "More of the same, I'm afraid,"}]})
+    second = _chapter(orch, pid, 2, f"{line}\n\nSnow.\n\nIce.\n\nDusk.", swap, N8_PASS)
+    plans = [_plan(next(p for p in llm.prompts if p.startswith(get_prompt("self-check")))) for llm in (first, second)]
+    assert [plan.get("repeated_lines") for plan in plans] == [None, ["it is the spring batch actually"]]
+    assert all("repeated_phrases" not in plan for plan in plans)
+    assert "More of the same, I'm afraid," in orch._chapters.get(pid, 2).content
+
+
+def test_speech_habits_are_kept_without_lines_to_copy():
+    # A sample line saved in a profile came back word for word two chapters later.
+    assert "without a sample line, a quotation, or a gesture" in get_prompt("character-psychologist")
+    assert "that line has been said already" in get_prompt("dialog-specialist")
+
+
 def test_prompts_explain_the_lists():
+    assert "`repeated_lines`" in get_prompt("self-check")
     assert all("`worn_phrases`" in get_prompt(agent) for agent in ("editor", "dialog-specialist"))
     assert "`repeated_phrases`" in get_prompt("self-check") and '"habit_edits"' in get_prompt("self-check")
 
