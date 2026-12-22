@@ -27,7 +27,7 @@ def _later(start: int, **changes) -> dict:
 
 
 def names(ledger: list, seq: int) -> dict[str, list[str]]:
-    return {group: [item.get("item_id", item["claim"]) for item in items]
+    return {group: [item.get("item_id") or item["claim"] for item in items]
             for group, items in lies_for_planners(ledger, seq).items()}
 
 
@@ -99,6 +99,9 @@ def _with_setup(setup: object, **changes) -> dict:
         ({"chapter": 1, "detail": GREEN}, 1), ({"chapter": "chapter 1", "detail": GREEN}, 1),
         ({"chapter": 2, "detail": GREEN}, 1), ({"chapter": 9, "detail": GREEN}, 1), ({"chapter": 0, "detail": GREEN}, 1),
         ({"detail": GREEN}, 1), (GREEN, 1), ({"detail": "None of the tickets are blue."}, 1), ({"detail": "Empty jugs line the pier."}, 1),
+        ("None but Walt drives the gray truck.", 1), ("None are allowed on the pier after six.", 1), ("Na Li drives the gray truck.", 1),
+        ("As the tide drops, green paint shows on the piles.", 1), ("since June she drives the gray truck.", 1),
+        ("No key is needed for the side door.", 1), ("Nothing is written in blue but the tide table.", 1),
     ],
 )
 def test_everyday_fact_is_planned_before_its_clue(setup, chapter):
@@ -116,7 +119,10 @@ def test_everyday_fact_may_come_before_the_lie_or_between_the_lie_and_the_clue()
 
 
 @pytest.mark.parametrize("setup", [None, "", {}, [], 3, "None", "n/a", {"chapter": 1}, {"chapter": 1, "detail": "<the everyday fact shown first, or empty>"},
-                                   {"chapter": 1, "detail": "None needed."}, {"chapter": 1, "detail": "Empty."}, {"chapter": 1, "detail": ["x"]}])
+                                   {"chapter": 1, "detail": "None needed."}, {"chapter": 1, "detail": "Empty."}, {"chapter": 1, "detail": ["x"]},
+                                   "No setup needed.", "No setup", "(none)", "-", "...", "Not necessary.", "Speaks for itself.", "N.A.", "N/A - self-explanatory",
+                                   "No setup is needed because the ticket is dated.", "None needed; the clue speaks for itself.", "Not applicable, the clue is plain.",
+                                   "o.k. in GREEN beside 7:10"])
 def test_clue_without_a_usable_setup_is_kept(setup):
     [planned] = plan_lies([_with_setup(setup)], VOLUMES)
     assert planned["clues"][0]["setup"] is None and planned["clues"][0]["detail"].startswith("O.K.")
@@ -200,6 +206,20 @@ def test_clues_that_need_no_setup_do_not_wait_for_one_that_does():
     assert lies_for_planners(record_chapter(ledger, 2, {"LIE_001:setup1": "missing"}), 3)["expose"][0]["clues_seen"] == ["b"]
 
 
+def test_fact_shared_by_two_clues_is_shown_once():
+    clues = [{"chapter": chapter, "detail": f"clue {chapter}", "setup": {"chapter": start, "detail": text}}
+             for chapter, start, text in ((3, 2, GREEN), (4, 1, GREEN.upper()))]
+    ledger = plan_lies([lie(clues=clues, expose_chapter=5)], VOLUMES)
+    assert names(ledger, 1)["setup"] == ["LIE_001:setup2"]
+    missed = record_chapter(ledger, 1, {"LIE_001:setup2": "missing"})
+    assert names(missed, 2)["setup"] == ["LIE_001:setup1"]
+    ledger = record_chapter(ledger, 1)
+    assert "setup" not in names(ledger, 2) and names(record_chapter(ledger, 2), 3)["clue"] == ["LIE_001:clue1"]
+    for seq in (2, 3, 4):
+        ledger = record_chapter(ledger, seq)
+    assert lies_for_planners(ledger, 5)["expose"][0]["clues_seen"] == [GREEN, "clue 3", "clue 4"]
+
+
 def test_ledger_written_before_setups_existed_still_works():
     [old] = plan_lies([lie()], VOLUMES)
     del old["clues"][0]["setup"]
@@ -260,10 +280,11 @@ def test_writer_is_not_told_which_lie_a_clue_breaks():
     assert lies_for_writers(lies_for_planners(ledger, 2))["clue"] == [{"detail": "A 7:10 ticket stub."}]
 
 
-def test_writer_sees_only_the_detail_of_an_everyday_fact():
-    planned = lies_for_planners(plan_lies([_with_setup({"chapter": 1, "detail": GREEN})], VOLUMES), 1)
-    assert planned["setup"][0]["truth"] == lie()["truth"]
-    assert lies_for_writers(planned)["setup"] == [{"detail": GREEN}]
+def test_everyday_fact_does_not_carry_the_lie_it_serves():
+    clue = {"chapter": 4, "detail": "d", "setup": {"chapter": 1, "detail": GREEN}}
+    planned = lies_for_planners(plan_lies([lie(tell_chapter=3, clues=[clue], expose_chapter=5)], VOLUMES), 1)
+    assert planned == {"setup": [{"item_id": "LIE_001:setup1", "detail": GREEN}]}
+    assert lies_for_writers(planned) == {"setup": [{"detail": GREEN}]}
 
 
 # ── claims in the chapter record ──────────────────────────────────────

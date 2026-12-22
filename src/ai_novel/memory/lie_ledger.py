@@ -21,7 +21,11 @@ logger = logging.getLogger(__name__)
 MAX_TELLS_PER_CHAPTER = 2
 # Readers are fooled together with the protagonist; they may suspect first in one lie out of four.
 READER_FIRST_ONE_IN = 4
-_NO_SETUP = re.compile(r"(none|null|n/?a|not (needed|required|applicable))\b(?! of\b)|empty\W*$", re.IGNORECASE)
+# Ways a model says that a clue needs no setup, as whole words with the punctuation taken out.
+_NO_SETUP = re.compile(
+    r"((no|none|null|nil|n a|na|not|nothing|empty|blank|setup|fact|detail|everyday|is|are|needed|required|necessary"
+    r"|applicable|unnecessary|self explanatory|(the |this )?(clue )?speaks for itself)( |$))*"
+)
 
 
 def _text(value: Any) -> str:
@@ -92,7 +96,7 @@ def _planned_lie(item: Any, last_chapter: int) -> tuple[Lie | None, str]:
         detail = _text(clue.get("detail")) if isinstance(clue, dict) else ""
         # Evidence on the page before or beside the claim would make the listener a fool.
         if detail and chapter is not None and tell < chapter < expose:
-            clues.append(LieClue(chapter=chapter, detail=detail, setup=_planned_setup(clue.get("setup"), tell, chapter)))
+            clues.append(LieClue(chapter=chapter, detail=detail, setup=_planned_setup(clue.get("setup"), tell, chapter, detail)))
     if not clues:
         return None, "no clue appears between the telling and the exposure"
     return Lie(
@@ -102,10 +106,17 @@ def _planned_lie(item: Any, last_chapter: int) -> tuple[Lie | None, str]:
     ), ""
 
 
-def _planned_setup(raw: Any, tell: int, clue_chapter: int) -> LieSetup | None:
+def _key(text: str) -> str:
+    """Text reduced to its words, to compare details that differ only in case or punctuation."""
+    return " ".join(re.findall(r"\w+", text.casefold()))
+
+
+def _planned_setup(raw: Any, tell: int, clue_chapter: int, clue: str) -> LieSetup | None:
     """The fact shown before the clue. One placed too late moves to the chapter where the lie is told."""
     detail = _text(raw.get("detail") if isinstance(raw, dict) else raw)
-    if not detail or _NO_SETUP.match(detail):
+    # Only the part before a reason counts: "None needed; the clue is plain enough."
+    opening = _key(re.split(r"[.;:,]|\b(?:because|since|as)\b", detail, maxsplit=1)[0])
+    if _NO_SETUP.fullmatch(_key(detail)) or (opening and _NO_SETUP.fullmatch(opening)) or _key(detail) == _key(clue):
         return None
     chapter = _chapter(raw.get("chapter")) if isinstance(raw, dict) else None
     return LieSetup(chapter=tell if chapter is None or chapter >= clue_chapter else chapter, detail=detail)
@@ -141,10 +152,16 @@ def _due(lie: Lie, seq: int) -> _Due:
     if lie.told_in is not None and lie.expose_chapter <= seq and any(clue.shown_in is not None for clue in lie.clues):
         return _Due(expose=True)
     open_clues = [(n, clue) for n, clue in enumerate(lie.clues) if clue.shown_in is None]
-    setups = [n for n, clue in open_clues if clue.setup and clue.setup.shown_in is None and clue.setup.chapter <= seq]
+    # Several clues may depend on the same fact. Showing it once is enough for all of them.
+    shown = {_key(clue.setup.detail) for clue in lie.clues if clue.setup and clue.setup.shown_in is not None}
+    missing: dict[str, int] = {}
+    for n, clue in open_clues:
+        if clue.setup and clue.setup.chapter <= seq and _key(clue.setup.detail) not in shown:
+            missing.setdefault(_key(clue.setup.detail), n)
+    setups = list(missing.values())
     if lie.told_in is None:
         return _Due(tell=lie.tell_chapter <= seq, setups=setups)
-    ready = [n for n, clue in open_clues if clue.chapter <= seq and (clue.setup is None or clue.setup.shown_in is not None)]
+    ready = [n for n, clue in open_clues if clue.chapter <= seq and (clue.setup is None or _key(clue.setup.detail) in shown)]
     return _Due(setups=setups, clues=ready)
 
 
@@ -176,15 +193,19 @@ def lies_for_planners(ledger: Any, chapter_seq: int) -> dict[str, list[dict[str,
         if due.tell:
             groups["tell"].append(item("tell", lie.tell_chapter, motive=lie.motive))
         for n in due.setups:
+            # The lie may not have been told yet, so nobody learns here what this fact is for.
             setup = lie.clues[n].setup
-            groups["setup"].append(item(f"setup{n + 1}", setup.chapter, detail=setup.detail))
+            late = {"late": True} if setup.chapter < chapter_seq else {}
+            groups["setup"].append({"item_id": f"{lie.lie_id}:setup{n + 1}", "detail": setup.detail, **late})
         for n in due.clues:
             misreading = {"misreading": lie.misreading} if lie.reader_first else {}
             groups["clue"].append(item(f"clue{n + 1}", lie.clues[n].chapter, detail=lie.clues[n].detail, **misreading))
         if due.expose:
             shown = [clue for clue in lie.clues if clue.shown_in is not None]
-            seen = [step.detail for clue in shown for step in (clue.setup, clue) if step is not None]
-            groups["expose"].append(item("expose", lie.expose_chapter, motive=lie.motive, clues_seen=seen))
+            seen: dict[str, str] = {}
+            for step in (step for clue in shown for step in (clue.setup, clue) if step is not None):
+                seen.setdefault(_key(step.detail), step.detail)
+            groups["expose"].append(item("expose", lie.expose_chapter, motive=lie.motive, clues_seen=list(seen.values())))
         elif lie.told_in is not None and lie.exposed_in is None:
             groups["standing"].append({**known, "expose_chapter": lie.expose_chapter})
     return {name: items for name, items in groups.items() if items}

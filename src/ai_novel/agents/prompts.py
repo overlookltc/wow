@@ -122,7 +122,7 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
 6. Plan the `lies` when the story turns on deception, as mysteries and thrillers do, or when `direction` asks for them. Otherwise return an empty list. Plan 3 to 6, and spread them out:
    - `speaker` says `claim` to someone on the page, in answer to a question that person would naturally ask. Make it one short, specific statement that sounds true, such as where they were or what they saw. Leave out any time or excuse the question does not call for. The main character has no reason to doubt it: nothing they have already seen or been told, including the opening discovery, contradicts it.
    - `truth` is what really happened, and `motive` is why they hide it. Not every liar is guilty: give at least one a private, forgivable reason that has nothing to do with the crime.
-   - `clues` are ordinary details the main character sees or hears, each in a chapter after the lie is told and before it is exposed. A clue conflicts with the claim once you put the two together, and does not announce it. `detail` holds only what is there to see or hear, never whose it is, what it matches, or what it proves.
+   - `clues` are ordinary details the main character sees or hears, each in a chapter after the lie is told and before it is exposed. A clue conflicts with the claim once you put the two together, and does not announce it. `detail` holds only what is there to see or hear, including who has it or does it when that is in plain sight. It never says what the thing matches, whose it must be, or what it proves.
    - `setup` is for a clue that a reader can only place by knowing something first, such as who writes in green ink or who drives the gray truck. Give that fact as an everyday detail, shown in the chapter where the lie is told or an earlier one. Leave its `detail` empty when the clue speaks for itself.
    - Chapter numbers count from the start of the book. A lie is told, then exposed in a later chapter. Expose one small lie within the first five chapters, so readers learn that this book plays fair.
    - Readers are normally fooled together with the main character. Set `reader_first` to true for at most one lie in four. There the main character sees the clue and explains it away, and `misreading` gives the sensible reason why.
@@ -330,7 +330,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 - **Lies**: the novelist reads this whole sheet and must not learn a hidden truth from it. Nowhere on it call anything a lie or a clue, link the two, or hint at the truth.
   - Give every `tell` and `expose` item its own beat. Describe a `tell` as what the character says, right after someone asks or says the thing it answers. In `exact_facts`, write it as "<name> says ...". Only an `expose` beat states the truth, reached through details in its `clues_seen`. When the liar is there, plan it as a contest: they hold to the story first, then admit only what the detail in front of them proves. Whatever else is in `truth` has to be drawn out by another question or detail, and it comes unwillingly.
   - Never give a `setup` or `clue` its own beat. Put it inside a beat that is about something else, as one of several things the main character sees or hears there. They did not come for it and are not looking for anything like it. Keep a `setup` out of the exchange where the lie is told.
-  - Write a `clue` as what is there to see or hear, and drop any words in `detail` that say whose it is, what it matches, or how someone gives themselves away. State a `setup` as the everyday fact it is. Unless a `clue` has a `misreading`, write no reaction to either: the main character does not explain it, wonder about it, or decide to keep it to themselves.
+  - Write a `clue` as what is there to see or hear, and name whoever is plainly seen with it or doing it. Drop any words in `detail` that draw the conclusion: what it matches, whose it must be, or that someone gave themselves away. If those words held a fact readers have not met, such as who writes in that ink, show the fact as an everyday detail in a different scene. State a `setup` as the everyday fact it is. Unless a `clue` has a `misreading`, write no reaction to either: the main character does not explain it, wonder about it, or decide to keep it to themselves.
 - **No unearned tools**: characters may only use knowledge, items, and allies already established. List them in `character_assets_used`.
 - **Respect the world**: obey travel times and the limits and costs of the core mechanism. Everyday machines, documents, and offices work as they do in life, unless the established facts say otherwise.
 - **Concrete beats**: each beat states who does what, where, and what changes. "They grow closer" is not a beat.
@@ -389,7 +389,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 ## Input
 - `beat_sheet`: the chapter's beats from the Plot Architect.
 - `Psycho_Matrix`, `Character_Graph`: character profiles, relationships, and current state.
-- `lies` (if any): planned lies, with the truth behind them.
+- `lies` (if any): planned lies, with the truth behind them. `setup` and `clue` are details that pass without comment.
 - `heat_ranking` (if any): this week's reader votes for characters.
 - `revise_notes` (if any): earlier feedback.
 - `snapshot_data` (if any): a character's state at the time of a flashback.
@@ -407,7 +407,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 
 3. **Explain motives**
    - `motivation_trace`: 2 or 3 sentences on why each major character acts as they do. The novelist uses this for interior thought.
-   - Every field you return can reach the novelist. For a lie that is not in `expose`, say what the speaker wants the listener to believe. Never state or hint at the truth.
+   - Every field you return can reach the novelist. For a lie in `tell`, say what the speaker wants the listener to believe. Never state or hint at a truth that is not in `expose`, never mention a `setup` or `clue`, and never link one to a person.
 
 4. **Use reader interest**
    - If `heat_ranking` shows a character rising, suggest a moment that lets them matter. If falling, suggest friction or a hidden side. Never bend the plot for popularity.
@@ -515,7 +515,7 @@ Write only the exchanges that matter. A chapter with little talk needs few lines
 ## Lies
 Only when `lies` is present. Characters may lie. The narration never does.
 - `tell`: the speaker says this to someone in the scene, and it is false. Write it as convincingly as a true statement, as the answer to what was just asked, and let the talk move on. The speaker volunteers nothing more and dodges nothing. The point-of-view character has no reason to doubt it, so neither does the reader: no darting eyes, odd pauses, or remarks from the narrator. The one exception is a lie the point-of-view character tells. The reader is inside their head and knows.
-- `setup` and `clue`: put this detail on the page plainly, in one or two sentences, as one ordinary detail among others in a scene about something else. Do not connect it to anything anyone said, and do not end a paragraph or a scene on it. The point-of-view character does not stop over it, explain it, or decide to keep it to themselves. For a `clue`, say only what is there to see or hear, never whose it is, what it matches, or why it is there. The one exception is a `clue` with a `misreading`: the point-of-view character notices the detail and explains it that way, and the explanation sounds reasonable.
+- `setup` and `clue`: put this detail on the page plainly, in one or two sentences, as one ordinary detail among others in a scene about something else. Do not connect it to anything anyone said, and do not end a paragraph or a scene on it. The point-of-view character does not stop over it, explain it, or decide to keep it to themselves. For a `clue`, say only what is there to see or hear, including who has it or does it when that is in plain sight. Never say what it matches, whose it must be, or what it means. The one exception is a `clue` with a `misreading`: the point-of-view character notices the detail and explains it that way, in no more than two further sentences, and the explanation sounds reasonable.
 - `expose`: the lie comes apart here. Let the point-of-view character work it out from `clues_seen`, so that a reader can look back and find every piece. A liar who is present gives ground one step at a time, and never recites the whole truth in one speech.
 - `standing`: earlier false statements that nobody has caught. Do not confirm them in narration, correct them, or cast doubt on them.
 
@@ -639,7 +639,7 @@ If nothing is wrong, return no edits.
 - **Lies**: when `lies` is present:
   - A false statement listed in `tell` or `standing` is deliberate. Never report it as an error.
   - Is each `tell`, `setup`, `clue`, and `expose` item on the page? Record every `item_id` in `lie_checks`. If one is missing, ask for a revision. A `setup` or `clue` is on the page if a reader could find it there, however briefly. Never ask for more emphasis.
-  - Is a `setup` or `clue` too loud? It is when it runs past two sentences, when a paragraph or scene ends on it, when someone goes looking for it, or when the narration says what it matches or why it means nothing. For a `clue`, saying whose it is counts too, unless that is written on the thing itself. Ask for a `prose` revision that quotes the passage and says what to cut. A clue with a `misreading` may be explained away, in no more than two further sentences.
+  - Is a `setup` or `clue` too loud? It is when it runs past two sentences, when a paragraph or scene ends on it, when someone goes looking for it, or when the narration says what it matches, whose it must be, or why it means nothing. Naming a person who is plainly seen with it is fine. Ask for a `prose` revision that quotes the passage and says what to cut, or for a `plan` revision when a whole scene or errand exists only to show it. A clue with a `misreading` may be explained away, in no more than two further sentences.
   - For `tell`, `setup`, `clue`, and `standing`, does the narration state the truth, confirm the lie as fact, or signal that someone is lying? Then a reader stops being fooled. If the truth is out, fill `early_reveal_alert`. If it is only signaled, ask for a `prose` revision. Two exceptions: a clue with a `misreading` may let the reader suspect, and a lie the point-of-view character tells is known to the reader.
   - Does an `expose` item rest on details the reader has already seen?
   - Your notes and alerts reach the novelist. Quote the line to change, but never write down a truth that is still hidden.
@@ -699,7 +699,7 @@ Dimensions: `logic_consistency` (facts and causes hold), `plot_progression` (som
 - `Thematic_Anchor`, `Genre_Engine`: what this book is about and what its readers came for.
 - `beta_report`: the Beta Reader's report. It may name things the book still hides. Your notes reach the novelist, so do not repeat them.
 
-Judge the chapter as a good example of its own genre. A cozy mystery does not fail for not being literary fiction.
+Judge the chapter as a good example of its own genre. A cozy mystery does not fail for not being literary fiction. A detail that passes without comment may matter later. Do not ask for it to be explained or stressed.
 
 ## Scoring
 Find the evidence first, then score each dimension from 0 to 10.

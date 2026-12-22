@@ -76,7 +76,7 @@ def test_everyday_fact_reaches_every_agent_before_the_clue(pg_pool):
     assert (clue["setup"]["shown_in"], clue["shown_in"]) == (2, 3)
 
 
-@pytest.mark.parametrize("agent", ["narrative-designer", "plot-architect", "dialog-specialist", "editor", "self-check", "beta-reader"])
+@pytest.mark.parametrize("agent", ["narrative-designer", "plot-architect", "character-psychologist", "dialog-specialist", "editor", "self-check", "beta-reader"])
 def test_every_agent_that_gets_lies_knows_what_a_setup_is(agent):
     assert "`setup`" in get_prompt(agent)
 
@@ -93,8 +93,9 @@ def test_planner_and_self_check_mind_how_everyday_things_work():
 
 
 @pytest.mark.self_check
-def test_hidden_truth_never_reaches_the_agents_who_write(pg_pool):
-    orch, pid = _book([lie()])
+@pytest.mark.parametrize("setup", [None, {"chapter": 1, "detail": "Green chalk."}])
+def test_hidden_truth_never_reaches_the_agents_who_write(pg_pool, setup):
+    orch, pid = _book([lie(clues=[{"chapter": 2, "detail": "A 7:10 ticket stub.", "setup": setup}])])
     nothing = json.dumps({"problems": [], "edits": []})
     for seq in (1, 2, 3):
         llm = _write(orch, pid, seq, check=nothing)
