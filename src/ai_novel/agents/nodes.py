@@ -405,7 +405,9 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
     return n3
 
 
-def make_n6_dialog(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+def make_n6_dialog(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, recent_chapters: Sequence[str] = ()):
+    worn = worn_phrases(recent_chapters)
+
     def n6(state: ChapterState) -> dict[str, Any]:
         ctx = assemble_context(
             "dialog-specialist",
@@ -418,6 +420,7 @@ def make_n6_dialog(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
                 **_lies(l2_store, state.chapter_seq, writer=True),
                 "audit": state.n3_character_audit,
                 "revise_notes": state.revise_notes,
+                **({"worn_phrases": worn} if worn else {}),
             },
             system_instruction=get_prompt("dialog-specialist"),
         )

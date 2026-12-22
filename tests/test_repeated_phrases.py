@@ -67,6 +67,22 @@ def test_most_widespread_phrases_come_first_and_the_list_is_short():
     assert len(phrases) == MAX_PHRASES and phrases[0] == "she stopped with one hand on the frame"
 
 
+@pytest.mark.parametrize(("words", "listed"), [(3, 0), (4, 1), (12, 1), (13, 0), (40, 0)])
+def test_only_phrases_of_four_to_twelve_words_are_listed(words, listed):
+    run = " ".join(f"word{chr(97 + n % 26)}{chr(97 + n // 26)}" for n in range(words))
+    assert worn_phrases([f"Then. {run}.", f"Later. {run}."]) == [run] * listed
+
+
+def test_letter_read_twice_does_not_crowd_out_a_gesture():
+    letter = "*my dear june keep the ledger where the tide cannot reach it and tell nobody at the hall that you have seen what I wrote on the last page*"
+    assert worn_phrases([f"{letter}\n\n{DOOR}", f"{letter}\n\n{DOOR}"]) == ["she stopped with one hand on the frame"]
+
+
+def test_gesture_inside_a_letter_still_counts_when_used_elsewhere():
+    letter = "I will wait by the cold brass lamp until the last boat has gone and nobody is left on the pier"
+    assert worn_phrases([letter, letter, "She sat by the cold brass lamp."]) == ["by the cold brass lamp"]
+
+
 def test_order_is_by_number_of_chapters_and_then_by_number_of_uses():
     lamp, piano = "I lit the brass lamp.", "He sat at the piano."
     chapters = [f"{DOOR} {lamp} {lamp} {lamp}", f"{DOOR} {lamp} {lamp}", DOOR, piano, piano]
@@ -94,7 +110,12 @@ def _plan(prompt: str) -> dict:
 def test_writer_is_told_what_the_last_three_chapters_wore_out(pg_pool):
     orch, pid = _book([])
     bodies = [f"{DOOR} He sat down at the piano.", f"{DOOR} Rain fell.", f"{KEY} Rain fell.", "He sat down at the piano.", "It was over."]
-    told = [_tasks(_chapter(orch, pid, seq, body), "Agent 7")[0].get("worn_phrases") for seq, body in enumerate(bodies, start=1)]
+    told = []
+    for seq, body in enumerate(bodies, start=1):
+        llm = _chapter(orch, pid, seq, body)
+        novelist, dialogue = (_tasks(llm, agent)[0].get("worn_phrases") for agent in ("Agent 7", "Agent 6"))
+        assert novelist == dialogue
+        told.append(novelist)
     door = "she stopped with one hand on the frame"
     # By chapter 5 the first chapter is out of sight, so neither of its phrases is worn any more.
     assert told == [None, None, [door], [door], None]
@@ -119,7 +140,7 @@ def test_self_check_sees_and_can_change_a_repeated_gesture(pg_pool):
     orch, pid = _book([])
     nothing = json.dumps({"edits": []})
     first = _chapter(orch, pid, 1, f"{DOOR}\n\nRain.\n\nFog.\n\nDark.", nothing, N8_PASS)
-    swap = json.dumps({"edits": [{"find": "She stopped with one hand on the frame.", "replace": "She turned back for her hat."}]})
+    swap = json.dumps({"habit_edits": [{"find": "She stopped with one hand on the frame.", "replace": "She turned back for her hat."}]})
     second = _chapter(orch, pid, 2, f"{DOOR}\n\nSnow.\n\nIce.\n\nDusk.", swap, N8_PASS)
     plans = [_plan(next(p for p in llm.prompts if p.startswith(get_prompt("self-check")))) for llm in (first, second)]
     assert [plan.get("repeated_phrases") for plan in plans] == [None, ["she stopped with one hand on the frame"]]
@@ -127,7 +148,8 @@ def test_self_check_sees_and_can_change_a_repeated_gesture(pg_pool):
 
 
 def test_prompts_explain_the_lists():
-    assert "`worn_phrases`" in get_prompt("editor") and "`repeated_phrases`" in get_prompt("self-check")
+    assert all("`worn_phrases`" in get_prompt(agent) for agent in ("editor", "dialog-specialist"))
+    assert "`repeated_phrases`" in get_prompt("self-check") and '"habit_edits"' in get_prompt("self-check")
 
 
 # ── where the text comes from ─────────────────────────────────────────

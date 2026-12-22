@@ -11,6 +11,7 @@ from typing import Iterator, Sequence
 
 RECENT_CHAPTERS = 3
 MAX_PHRASES = 30
+# A longer run that comes back word for word is a letter or a sign being read again, not a habit.
 MIN_WORDS, MAX_WORDS = 4, 12
 # Used this often inside one chapter, a phrase is worn even if no other chapter has it.
 WORN_IN_ONE = 3
@@ -43,7 +44,7 @@ def _phrases(text: str) -> Iterator[tuple[str, ...]]:
         usable = [not any(c.isdigit() for c in w) and (at == 0 or not _is_name(w)) for at, w in enumerate(words)]
         plain = [_plain(w) for w in words]
         for start in range(len(words)):
-            for end in range(start + 1, min(start + MAX_WORDS, len(words)) + 1):
+            for end in range(start + 1, min(start + MAX_WORDS + 1, len(words)) + 1):
                 if not usable[end - 1]:
                     break
                 run = tuple(plain[start:end])
@@ -52,12 +53,16 @@ def _phrases(text: str) -> Iterator[tuple[str, ...]]:
 
 
 def _ranked(total: Counter[tuple[str, ...]], chapters: Counter[tuple[str, ...]]) -> list[str]:
-    """The most widespread phrases first, without the shorter pieces of a longer one."""
+    """The most widespread phrases first, without the shorter pieces of a longer one.
+
+    Runs one word over the limit stand for quoted passages: they hide their pieces and are not listed.
+    """
     kept: list[tuple[str, ...]] = []
     longest: dict[tuple[str, ...], int] = {}
     for phrase in sorted(total, key=len, reverse=True):
         if longest.get(phrase, 0) < total[phrase]:
-            kept.append(phrase)
+            if len(phrase) <= MAX_WORDS:
+                kept.append(phrase)
             for start in range(len(phrase)):
                 for end in range(start + MIN_WORDS, len(phrase) + 1):
                     piece = phrase[start:end]

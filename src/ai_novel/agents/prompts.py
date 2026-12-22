@@ -449,6 +449,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 - `audit`: each character's state and motives.
 - `Voice_Fingerprints`: how each character speaks.
 - `revise_notes` (if any): feedback to act on where it concerns dialogue.
+- `worn_phrases` (if any): phrases the last chapters have already repeated, in lower case. Do not give anyone a gesture from this list as an `action_beat`, in any wording, unless a beat calls for it.
 
 ## Tasks
 1. **Give every speaker a goal.** People talk to get something: information, comfort, an advantage, a way out. Record it in `intent`.
@@ -490,7 +491,7 @@ Write only the exchanges that matter. A chapter with little talk needs few lines
 - `audit`: each character's state and motives, for interior thought.
 - `Prose_Style_Guide`, `Voice_Fingerprints`, `World_Codex`, `Genre_Engine`: the book's voice, people, and world.
 - `recent_prose`: the closing passage of the previous chapter. Continue from it in time, place, and mood.
-- `worn_phrases` (if any): phrases the last chapters have already repeated, in lower case. Where one is a gesture, a habit, a pose, or a way to enter, leave, or close a scene, do not use it again in any wording. Find something else this person would do. Names for places and objects may stay.
+- `worn_phrases` (if any): phrases the last chapters have already repeated, in lower case. Where one is a gesture, a habit, a pose, or a way to enter, leave, or close a scene, do not use it again in any wording, even when `dialog` suggests it. Find something else this person would do. What the beats or `lies` call for comes first, and names for places and objects may stay.
 - `revise_notes` (if any): constraints and reviewer feedback. Fix every point that concerns the prose.
 - `previous_draft` and `revision_scope` (if any): your last version, and how much of it to change. See Revising.
 
@@ -592,7 +593,7 @@ Rules for the record:
 6. **Clarity**: a pronoun or sentence that a reader would have to read twice.
 
 7. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact. When a mistake stands in two places in the record, give an edit for each.
-8. **Worn habits**: read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most six, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats call for.
+8. **Worn habits** (`habit_edits`): read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most six, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats or `lies` call for.
 9. **How things work**: machines, documents, and offices behave as they do in life. A photocopy comes out black and white and shows the marks of the original, though faint ones may be lost. A date-due stamp prints the day a book must come back, not the day it goes out. Leave a detail that the beats or `exact_facts` depend on.
 
 ## Leave Alone
@@ -607,6 +608,7 @@ If nothing is wrong, return no edits.
 {
   "problems": ["<what is wrong or worn, quoting the text>"],
   "edits": [{"find": "<exact text copied from the draft, long enough to occur only once>", "replace": "<new text>"}],
+  "habit_edits": [{"find": "<a worn gesture, with enough of its sentence to occur only once>", "replace": "<new text>"}],
   "record_edits": [{"find": "<exact text copied from one value in the record, long enough to occur only once in the whole record>", "replace": "<new text>"}]
 }
 """,

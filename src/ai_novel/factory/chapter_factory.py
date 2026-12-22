@@ -38,7 +38,7 @@ def build_chapter_factory(
     n4 = make_n4_narrative(llm, l2_store, l1_buffer, l3_builder)
     n5 = make_n5_plot(llm, l2_store, l1_buffer, l3_builder)
     n3_raw = make_n3_character(llm, l2_store, l1_buffer, l3_builder)
-    n6 = make_n6_dialog(llm, l2_store, l1_buffer, l3_builder)
+    n6 = make_n6_dialog(llm, l2_store, l1_buffer, l3_builder, recent_chapters)
     n7 = make_n7_editor(llm, l2_store, l1_buffer, l3_builder, recent_chapters)
     n8_raw = make_n8_beta(llm, l2_store, l1_buffer, l3_builder)
     n9_raw = make_n9_critic(llm, l2_store, l1_buffer, l3_builder)

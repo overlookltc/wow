@@ -10,6 +10,8 @@ MAX_EDIT_WORDS = 120
 # an ending turned a sharp last line into an explanation.
 CLOSING_PARAGRAPHS = 3
 MAX_CLOSING_GROWTH = 2
+# Replacing worn gestures is a matter of taste, so it stays rare.
+MAX_HABIT_EDITS = 6
 NOT_UNIQUE = "quoted text is missing or not unique"
 MALFORMED = "malformed edit"
 _WORD = re.compile(r"\w+(?:[:.'’-]\w+)*")
@@ -26,6 +28,10 @@ def correct_chapter(
     """Apply the corrections to the text and to its record, and return why any were refused."""
     prose, done, failed = _apply(prose, report.get("edits"))
     refused = [reason for _, reason in failed]
+    # A refused change of gesture says nothing about the facts, so it does not hold back the record.
+    habits = report.get("habit_edits")
+    prose, _, unchanged = _apply(prose, habits[:MAX_HABIT_EDITS] if isinstance(habits, list) else None)
+    refused += [reason for _, reason in unchanged]
     if record:
         # Repeating a refused correction in the record would make it contradict the published text,
         # unless the text already says it.

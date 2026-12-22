@@ -6,7 +6,7 @@ import json
 import pytest
 
 from ai_novel.agents.prompts import get_prompt
-from ai_novel.agents.self_check import MAX_EDIT_WORDS, apply_edits
+from ai_novel.agents.self_check import MAX_EDIT_WORDS, MAX_HABIT_EDITS, apply_edits, correct_chapter
 from tests.test_chapter_retry import N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM, draft, new_project, run_graph
 
 DRAFT = "\n\n".join([
@@ -143,3 +143,31 @@ def test_published_chapter_is_the_corrected_one(pg_pool):
     with pg_pool.connection() as conn:
         content = conn.execute("SELECT content FROM chapters WHERE project_id = %s", (pid,)).fetchone()["content"]
     assert "the counter shelf" in content and "\u0000" not in content
+
+
+# ── worn gestures ─────────────────────────────────────────────────────
+
+GESTURES = "Nora touched the key in her pocket. It rained. Nora touched the key in her pocket.\n\nThe bell rang.\n\nA\n\nB\n\nC"
+
+
+def test_refused_change_of_gesture_does_not_hold_back_the_record():
+    record = {"summary_200": "The spare key is in Nora's pocket."}
+    fix = _edit("in Nora's pocket", "in the drawer")
+    gesture = _edit("Nora touched the key in her pocket.", "Nora looked up.")
+    prose, fixed, refused = correct_chapter(GESTURES, record, {"habit_edits": [gesture], "record_edits": [fix]})
+    assert prose == GESTURES and fixed["summary_200"] == "The spare key is in the drawer." and len(refused) == 1
+    # The same edit offered as a correction of fact does hold it back.
+    assert correct_chapter(GESTURES, record, {"edits": [gesture], "record_edits": [fix]})[1]["summary_200"] == record["summary_200"]
+
+
+def test_gestures_change_after_the_facts_and_only_a_few_of_them():
+    report = {"edits": [_edit("The bell rang.", "The clock struck.")], "habit_edits": [_edit("The clock struck.", "A clock struck.")]}
+    assert "A clock struck." in correct_chapter(GESTURES, None, report)[0]
+    text = " ".join(f"Gesture number{n} here." for n in range(MAX_HABIT_EDITS + 2)) + "\n\nA\n\nB\n\nC"
+    prose, _, _ = correct_chapter(text, None, {"habit_edits": [_edit(f"number{n} ", f"changed{n} ") for n in range(MAX_HABIT_EDITS + 2)]})
+    assert prose.count("changed") == MAX_HABIT_EDITS
+
+
+@pytest.mark.parametrize("habits", [None, "x", {}, 3, [None, "x", {"find": 1}]])
+def test_unusable_gesture_edits_leave_the_draft_alone(habits):
+    assert correct_chapter(GESTURES, None, {"habit_edits": habits})[0] == GESTURES
