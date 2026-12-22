@@ -29,7 +29,7 @@ DEFAULT_POOL_MIN_SIZE = 2
 DEFAULT_POOL_MAX_SIZE = 20
 # ``advisory_lock`` keeps one connection while the locked work uses another.
 MIN_POOL_MAX_SIZE = 2
-DEFAULT_VECTOR_DIM = 512
+DEFAULT_VECTOR_DIM = 384
 
 _VECTOR_TYPE_RE = re.compile(r"^vector\((\d+)\)$")
 _REPO_ROOT = Path(__file__).resolve().parents[3]

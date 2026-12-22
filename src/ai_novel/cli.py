@@ -398,6 +398,10 @@ def _build_parser() -> argparse.ArgumentParser:
     p_maintain.add_argument("pid", nargs="?")
     p_maintain.add_argument("--all", dest="all_projects", action="store_true")
 
+    p_reindex = sub.add_parser("reindex", help="rebuild the semantic index from the published chapters")
+    p_reindex.add_argument("pid", nargs="?")
+    p_reindex.add_argument("--all", dest="all_projects", action="store_true")
+
     p_serve = sub.add_parser("serve")
     p_serve.add_argument("--port", type=int, default=8001)
     p_serve.add_argument("--host", default="127.0.0.1")
@@ -803,6 +807,38 @@ def _main():
                 print(f"Running maintenance for: {project.project_id}")
                 orch._daily_maintenance(project.project_id)
                 print("Maintenance complete.")
+
+    # ── reindex (PG) ────────────────────────────────────────────────
+    elif cmd == "reindex":
+        from ai_novel.memory.l3_builder import L3Builder
+
+        with _pg_session():
+            projects = ProjectRepository().list_all()
+            if args.all_projects:
+                targets = [project.project_id for project in projects]
+            elif args.pid is not None:
+                pid = _resolve_pg_project_selector(args.pid, projects)
+                targets = [_require_pg_project_or_exit(pid).project_id]
+            else:
+                selected = _interactive_select_pg_novel(projects, "Choose a novel to reindex")
+                if not selected:
+                    return
+                targets = [selected]
+
+            failed = 0
+            for pid in targets:
+                try:
+                    with PGPool.advisory_lock(f"project:{pid}") as acquired:
+                        if not acquired:
+                            raise RuntimeError("another cycle is running (locked)")
+                        count = L3Builder(pid).rebuild_published()
+                    print(f"Reindexed {pid}: {count} chapter{'' if count == 1 else 's'}.")
+                except Exception as e:  # one broken project must not keep the others from their index
+                    logger.debug("reindex failed for %s", pid, exc_info=True)
+                    print(f"Error: could not reindex {pid}: {e}", file=sys.stderr)
+                    failed += 1
+        if failed:
+            sys.exit(1)
 
     # ── serve (stateless FastAPI server backed by DATABASE_URL) ─────
     elif cmd == "serve":

@@ -4,11 +4,12 @@ from unittest.mock import patch
 import numpy as np
 import pytest
 
+from ai_novel.memory.embedding import _QUERY_INSTRUCTION
 from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.memory.vector_store import VectorStore
 from tests._pg_helpers import create_project
 
-DIM = 512
+DIM = 384
 
 
 class OneHotEncoder:
@@ -21,6 +22,7 @@ class OneHotEncoder:
     def encode(self, texts):
         out = np.zeros((len(texts), DIM), dtype=np.float32)
         for i, t in enumerate(texts):
+            t = t.removeprefix(_QUERY_INSTRUCTION)
             out[i, self.slots.setdefault(t, len(self.slots))] = 1.0
         return out
 

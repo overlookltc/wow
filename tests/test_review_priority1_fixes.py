@@ -25,10 +25,10 @@ from tests._pg_helpers import create_project
 
 
 class _DummyEncoder:
-    dimension = 512
+    dimension = 384
 
     def encode(self, texts: list[str]) -> np.ndarray:
-        vec = np.zeros((len(texts), 512), dtype=np.float32)
+        vec = np.zeros((len(texts), 384), dtype=np.float32)
         vec[:, 0] = 1.0
         return vec
 
@@ -96,7 +96,7 @@ def test_beatsheet_keeps_tension_profile_and_clears_breathing_time(pg_pool):
     ProjectRepository().update_progress(pid, {"current_chapter": 10})
 
     with patch("ai_novel.memory.vector_store.create_encoder", return_value=_DummyEncoder()), \
-         patch("ai_novel.memory.vector_store.encoder_dimension", return_value=512):
+         patch("ai_novel.memory.vector_store.encoder_dimension", return_value=384):
         orch.final_commit(pid, {"chapter_seq": 11, "n5_beat_sheet": bs, "n7_prose": "quiet rest chapter"})
 
     curve = tt.load()["current_curve"]
@@ -127,7 +127,7 @@ def test_l2_filter_matches_name_and_l0_keeps_prose_summary_l3(pg_pool):
     assert len(props_only["nodes"]) == 2
 
     with patch("ai_novel.memory.vector_store.create_encoder", return_value=_DummyEncoder()), \
-         patch("ai_novel.memory.vector_store.encoder_dimension", return_value=512):
+         patch("ai_novel.memory.vector_store.encoder_dimension", return_value=384):
         l3 = L3Builder("p")
         l3.index_chapter("CH_001", "a long enough prose chunk about Lin holding an old watch in the rain")
         selector = L0Selector(l2, L1Compressor("p"), l3)
@@ -163,7 +163,7 @@ def test_commit_resolves_character_by_name_and_edge_ids_do_not_collide(pg_pool):
         ),
     )
     with patch("ai_novel.memory.vector_store.create_encoder", return_value=_DummyEncoder()), \
-         patch("ai_novel.memory.vector_store.encoder_dimension", return_value=512):
+         patch("ai_novel.memory.vector_store.encoder_dimension", return_value=384):
         orch.final_commit(pid, {"chapter_seq": 1, "chapter_summary": summary, "n7_prose": "Lin meets Su."})
 
     cg_after = CharacterGraph(L2Store(pid).read_payload("Character_Graph"))

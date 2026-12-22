@@ -55,7 +55,7 @@ def _alembic_config(pg_url: str) -> AlembicConfig:
     return cfg
 
 
-def _unit_vec(index: int, dim: int = 512) -> np.ndarray:
+def _unit_vec(index: int, dim: int = 384) -> np.ndarray:
     vec = np.zeros(dim, dtype=np.float32)
     vec[index] = 1.0
     return vec
@@ -148,7 +148,7 @@ def test_alembic_roundtrip_and_empty_db_pool_safety(pg_pool):
                 ).fetchall()
             }
             assert _EXPECTED_TABLES.issubset(tables)
-        assert PGPool.verify_vector_dimension(512) == 512
+        assert PGPool.verify_vector_dimension(384) == 384
     finally:
         PGPool.ensure_schema(pg_url)
 
@@ -352,12 +352,12 @@ def test_l3_chunks_pgvector_inner_product_and_jsonb_filter(pg_pool):
 
 
 def test_verify_vector_dimension(pg_pool):
-    assert PGPool.verify_vector_dimension(512) == 512
+    assert PGPool.verify_vector_dimension(384) == 384
 
     with pg_pool.connection() as conn:
-        assert PGPool.verify_vector_dimension(512, conn=conn) == 512
+        assert PGPool.verify_vector_dimension(384, conn=conn) == 384
 
-    with pytest.raises(ValueError, match="dimension mismatch.*vector\\(512\\).*vector\\(64\\)"):
+    with pytest.raises(ValueError, match="dimension mismatch.*vector\\(384\\).*vector\\(64\\)"):
         PGPool.verify_vector_dimension(64)
 
     with pytest.raises(ValueError, match="expected_dim"):

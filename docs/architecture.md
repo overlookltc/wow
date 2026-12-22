@@ -89,7 +89,7 @@ N8、N9 用 `revision_scope` 决定退回位置：`prose` 只退回 N7，在上�
 
 - **L1（`l1_buffers`、`chapter_summaries`）**：`L1Buffer` 管理滑动窗口（节拍、事件、近期正文）与章节摘要，读取时严格校验 JSONB 列表结构。`L1Compressor` 从 `chapter_summaries` 派生分层压缩历史并写回 `l1_buffers.compressed_history`。
 - **L2（`l2_documents`、`l2_archives`）**：所有 L2 全局状态必须通过 `L2Store` 读写，每行对应一个 AMS 文档。`TimelineEngine`、`POVRegistry`、`TensionTracker` 保存前均先校验既有行结构，防止静默覆盖损坏数据。默认初始化 13 个模块：`World_Codex`、`Genre_Engine`、`Psycho_Matrix`、`Story_Graph`、`Voice_Fingerprints`、`Prose_Style_Guide`、`QA_Thresholds`、`Thematic_Anchor`、`Visual_DNA`、`Character_Graph`、`Timeline_Engine`、`POV_Registry`、`Tension_Architecture`。线性增长数组超出热窗口后由 `DataLifecycle` 归档至 `l2_archives`。
-- **L3（`l3_chunks`）**：`VectorStore` 基于 `pgvector` 存储 512 维 L2 归一化向量（`BAAI/bge-small-zh-v1.5`），使用内积算子 `<#>` 与 `vector_ip_ops` 索引，支持 `metadata @>` JSONB 过滤与按章节删除。`L3Index` 复用同一张 `l3_chunks` 表执行关键词检索。应用与检索入口校验模型维度与数据库列维度一致。
+- **L3（`l3_chunks`）**：`VectorStore` 基于 `pgvector` 存储 384 维 L2 归一化向量（`BAAI/bge-small-en-v1.5`；只有检索语句加官方查询前缀，段落不加），使用内积算子 `<#>` 与 `vector_ip_ops` 索引，支持 `metadata @>` JSONB 过滤与按章节删除。`L3Index` 复用同一张 `l3_chunks` 表执行关键词检索。应用与检索入口校验模型维度与数据库列维度一致。换模型后旧向量作废：迁移会清空向量但保留段落，检索跳过没有向量的段落，写章节时记录警告；`ai-novel reindex` 在项目锁内用已发布章节重建，单本失败不影响其他书。
 - **检查点（`checkpoints`）**：`CheckpointManager` 保存并原子恢复 `state` 与 `l2_snapshot` JSONB 快照。
 
 ## PostgreSQL 表结构

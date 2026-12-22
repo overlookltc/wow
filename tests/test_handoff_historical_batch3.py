@@ -185,17 +185,17 @@ def test_extract_json_handles_trailing_and_leading_text_and_code_blocks():
 def test_fake_embedding_single_string_and_batch_shapes():
     model = _get_local_model()
     single = model.encode("hello")
-    assert single.shape == (512,)
+    assert single.shape == (384,)
     assert np.isclose(np.linalg.norm(single), 1.0)
     batch = model.encode(["hello", "world"])
-    assert batch.shape == (2, 512)
+    assert batch.shape == (2, 384)
     assert np.allclose(np.linalg.norm(batch, axis=1), 1.0)
 
     encoder = _LocalEncoder()
     encoded_single = encoder.encode("hello")
-    assert encoded_single.shape == (1, 512)
+    assert encoded_single.shape == (1, 384)
     assert np.isclose(np.linalg.norm(encoded_single[0]), 1.0)
-    assert encoder.encode(["hello", "world"]).shape == (2, 512)
+    assert encoder.encode(["hello", "world"]).shape == (2, 384)
 
 
 def test_chapter_list_returns_exact_seq_rows(pg_pool):

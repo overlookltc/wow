@@ -12,7 +12,7 @@ import psycopg
 from psycopg.types.json import Jsonb
 
 from ai_novel.db.pg_pool import PGPool
-from ai_novel.memory.embedding import create_encoder, encoder_dimension
+from ai_novel.memory.embedding import create_encoder, encoder_dimension, query_text
 from ai_novel.utils import validate_path_segment
 
 logger = logging.getLogger(__name__)
@@ -293,7 +293,7 @@ class VectorStore:
 
         dim = self._verify_dimension(conn=conn)
         encoder = create_encoder()
-        query_vec = _validate_vector_matrix(encoder.encode([query]), dim)[0]
+        query_vec = _validate_vector_matrix(encoder.encode([query_text(query)]), dim)[0]
 
         where_clauses = ["project_id = %s", "embedding IS NOT NULL", *extra_clauses]
         where_sql = " AND ".join(where_clauses)

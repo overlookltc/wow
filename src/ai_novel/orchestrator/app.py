@@ -456,6 +456,12 @@ class NovelOrchestrator:
         l2_store = L2Store(safe_id)
         l1_buffer = L1Buffer(safe_id)
         l3_builder = L3Builder(safe_id)
+        missing = l3_builder.missing_vectors()
+        if missing:
+            logger.warning(
+                "%s: searches skip %d older passages that have no vector; run `ai-novel reindex %s` to bring them back",
+                safe_id, missing, safe_id,
+            )
         cp.save(chapter_seq)
         recent_chapters = self._chapters.recent_texts(safe_id, before_seq=chapter_seq, limit=RECENT_CHAPTERS)
         graph = build_chapter_factory(self.llm, l2_store, l1_buffer, l3_builder, recent_chapters)

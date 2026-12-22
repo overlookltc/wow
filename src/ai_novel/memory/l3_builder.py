@@ -9,13 +9,16 @@ from typing import Any, Iterator
 
 import psycopg
 
+from ai_novel.db.chapter_repo import ChapterRepository
 from ai_novel.db.pg_pool import PGPool
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.vector_store import VectorStore
-from ai_novel.utils import validate_path_segment
+from ai_novel.utils import sentence_ends, validate_path_segment
 
 logger = logging.getLogger(__name__)
 
+# About 140 words, well inside the model's 512 tokens. Chunks of 1,200 to 2,000 characters found
+# the right passage of a real chapter less often.
 _CHUNK_MAX_CHARS = 800
 
 
@@ -149,6 +152,17 @@ class L3Builder:
     def count(self, conn: psycopg.Connection[Any] | None = None) -> int:
         return self._store.count(partition=None, conn=conn)
 
+    def missing_vectors(self, conn: psycopg.Connection[Any] | None = None) -> int:
+        """Passages that searches skip because the embedding model changed after they were indexed."""
+        return self._store.count(partition=None, vectors_only=False, conn=conn) - self.count(conn=conn)
+
+    def rebuild_published(self, conn: psycopg.Connection[Any] | None = None) -> int:
+        """Index the published chapters again and return how many there are."""
+        with _write_conn(conn) as c:
+            chapters = ChapterRepository().list_chapters(self.project_id, conn=c)
+            self.rebuild_all([(chapter.chapter_id, chapter.content) for chapter in chapters], conn=c)
+        return len(chapters)
+
     def rebuild_all(
         self,
         chapters: list[tuple[str, str]],
@@ -163,15 +177,20 @@ class L3Builder:
     def _split_overlong(paragraph: str) -> list[str]:
         pieces: list[str] = []
         buffer = ""
-        for sentence in re.split(r"(?<=[。！？.!?])", paragraph):
-            if not sentence:
-                continue
+        ends = {*sentence_ends(paragraph), *(match.end() for match in re.finditer("[。！？]", paragraph)), len(paragraph)}
+        start = 0
+        for end in sorted(ends):
+            sentence = paragraph[start:end]
+            start = end
             if len(sentence) > _CHUNK_MAX_CHARS:
                 if buffer:
                     pieces.append(buffer)
                     buffer = ""
-                for start in range(0, len(sentence), _CHUNK_MAX_CHARS):
-                    pieces.append(sentence[start : start + _CHUNK_MAX_CHARS])
+                while len(sentence) > _CHUNK_MAX_CHARS:
+                    cut = sentence.rfind(" ", 0, _CHUNK_MAX_CHARS) + 1 or _CHUNK_MAX_CHARS
+                    pieces.append(sentence[:cut])
+                    sentence = sentence[cut:]
+                buffer = sentence
             elif buffer and len(buffer) + len(sentence) > _CHUNK_MAX_CHARS:
                 pieces.append(buffer)
                 buffer = sentence

@@ -55,10 +55,17 @@ Without `DEEPSEEK_API_KEY`, generation commands refuse to write chapter text. Se
 | `DEEPSEEK_MODEL` | Model name. Default `deepseek-flash` |
 | `DEEPSEEK_BASE_URL` | Address of any OpenAI-compatible service. Default `https://api.deepseek.com`. For another service, set the key, the model, and this URL together |
 | `DEEPSEEK_MAX_TOKENS` | Output limit per reply. Default `96000`. Lower it for a model whose own cap is smaller |
-| `EMBEDDING_LOCAL_MODEL` | Local embedding model. Default `BAAI/bge-small-zh-v1.5` (512 dimensions) |
+| `EMBEDDING_LOCAL_MODEL` | Local embedding model. Default `BAAI/bge-small-en-v1.5` (384 dimensions) |
 | `AI_NOVEL_FAKE_LLM` | Set to `1` to use the demo fake LLM |
 
-Pick the embedding model before indexing chapters. The `l3_chunks.embedding` column is `vector(512)` with `vector_ip_ops`.
+The `l3_chunks.embedding` column is `vector(384)` with `vector_ip_ops`, so another embedding model must have 384 dimensions too. Vectors from different models cannot be compared. After you change the model, or upgrade a database created before migration `0004`, rebuild the index from the published chapters:
+
+```bash
+ai-novel reindex <project_id>
+ai-novel reindex --all
+```
+
+Until then new chapters are still written, but searches skip the older passages and a warning says so.
 
 ## Create a novel
 

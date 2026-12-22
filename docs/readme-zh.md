@@ -55,10 +55,17 @@ uv sync --frozen
 | `DEEPSEEK_MODEL` | 模型名，默认 `deepseek-flash` |
 | `DEEPSEEK_BASE_URL` | 任意 OpenAI 兼容服务的地址，默认 `https://api.deepseek.com`。换服务商时，Key、模型名和地址要一起改 |
 | `DEEPSEEK_MAX_TOKENS` | 单次回答的输出上限，默认 `96000`。所用模型自身上限更低时需要调小 |
-| `EMBEDDING_LOCAL_MODEL` | 本地 embedding 模型，默认 `BAAI/bge-small-zh-v1.5`（512 维） |
+| `EMBEDDING_LOCAL_MODEL` | 本地 embedding 模型，默认 `BAAI/bge-small-en-v1.5`（384 维） |
 | `AI_NOVEL_FAKE_LLM` | 设为 `1` 时启用演示假模型 |
 
-开始生成章节前先确定 embedding 模型。`l3_chunks.embedding` 列维度为 `vector(512)`，使用内积索引 `vector_ip_ops`。
+`l3_chunks.embedding` 列维度为 `vector(384)`，使用内积索引 `vector_ip_ops`，所以换用的 embedding 模型也必须是 384 维。不同模型的向量不能互相比较。换模型之后，或者升级迁移 `0004` 之前建的数据库之后，要用已发布章节重建索引：
+
+```bash
+ai-novel reindex <project_id>
+ai-novel reindex --all
+```
+
+重建之前仍可继续写新章节，但检索会跳过旧段落，并给出警告。
 
 ## 开一本小说
 

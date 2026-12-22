@@ -4,6 +4,8 @@ import os
 import numpy as np
 import pytest
 
+from ai_novel.memory.embedding import _QUERY_INSTRUCTION
+
 # Env vars that change runtime behavior or reach external services. Every test
 # starts with none of them set; tests that need one set it via monkeypatch.
 _SCRUBBED_ENV = (
@@ -19,14 +21,15 @@ _SCRUBBED_ENV = (
 class _FakeSentenceTransformer:
     """Deterministic offline stand-in for SentenceTransformer in non-slow tests."""
 
-    _dim = 512
+    _dim = 384
 
     def encode(self, texts: str | list[str], normalize_embeddings: bool = True) -> np.ndarray:
         single = isinstance(texts, str)
         items = [texts] if single else list(texts)
         rows = np.zeros((len(items), self._dim), dtype=np.float32)
         for i, text in enumerate(items):
-            for ch in str(text):
+            # Like the real model, put a search next to the passage it asks for.
+            for ch in str(text).removeprefix(_QUERY_INSTRUCTION):
                 bucket = int.from_bytes(hashlib.blake2b(ch.encode("utf-8"), digest_size=2).digest(), "little") % self._dim
                 rows[i, bucket] += 1.0
             if normalize_embeddings:

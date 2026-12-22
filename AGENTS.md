@@ -34,7 +34,7 @@
    - 只读 `SELECT` 禁止包裹写事务（`PGPool.transaction()`）；跨项目批处理/日常维护必须做**单项目异常隔离**。
    - 章节提交（`final_commit`）收口到单一 PG 事务；调度抢占使用 `FOR UPDATE SKIP LOCKED` 与 `pg_try_advisory_lock`，禁止重新引入本地 `FileLock`。
 5. **嵌入维度一致性**：
-   - 默认本地嵌入模型为 `BAAI/bge-small-zh-v1.5`（512 维，L2 归一化，`pgvector` 使用内积 `<#>` 与 `vector_ip_ops`）。修改模型维度前必须同步处理表结构迁移与向量重建。
+   - 默认本地嵌入模型为 `BAAI/bge-small-en-v1.5`（384 维，L2 归一化，`pgvector` 使用内积 `<#>` 与 `vector_ip_ops`）。修改模型维度前必须同步处理表结构迁移与向量重建（`ai-novel reindex`）。
 6. **谎言真相隔离**：
    - 尚未拆穿的谎言，其真相与动机不得作为输入交给写正文的环节（N6、N7、自查），也不得交给建书时的人物设定和 N9，因为它们的产出会传到写手手里；N8 的提前揭底警报只能以固定文字转达。改动节点输入时，必须有测试证明没有泄露。
 

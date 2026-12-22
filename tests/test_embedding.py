@@ -19,7 +19,7 @@ from ai_novel.memory.embedding import (
 class TestLocalEncoder:
     def test_encode_single_text(self):
         encoder = _LocalEncoder()
-        vec = encoder.encode(["你好世界"])
+        vec = encoder.encode(["hello"])
         assert isinstance(vec, np.ndarray)
         assert vec.shape == (1, encoder.dimension)
         assert np.allclose(np.linalg.norm(vec[0]), 1.0, atol=1e-4)
@@ -32,9 +32,9 @@ class TestLocalEncoder:
 
     def test_semantic_similarity(self):
         encoder = _LocalEncoder()
-        a = encoder.encode(["一只猫"])
-        b = encoder.encode(["一只小猫"])
-        c = encoder.encode(["宇宙飞船"])
+        a = encoder.encode(["a cat"])
+        b = encoder.encode(["a kitten"])
+        c = encoder.encode(["a spaceship"])
         sim_ab = float(np.dot(a[0], b[0]))
         sim_ac = float(np.dot(a[0], c[0]))
         assert sim_ab > sim_ac, f"semantic similarity failed: cat-kitten={sim_ab:.3f} cat-spaceship={sim_ac:.3f}"

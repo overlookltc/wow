@@ -29,7 +29,7 @@ def _create_project(project_id: str = "book_p4_l3") -> str:
 
 
 def test_vector_store_add_search_ranking_and_filters(pg_pool):
-    assert encoder_dimension() == 512
+    assert encoder_dimension() == 384
     pid = _create_project()
     vs = VectorStore(pid, partition="prose")
 
