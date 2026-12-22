@@ -489,6 +489,7 @@ Write only the exchanges that matter. A chapter with little talk needs few lines
 - `audit`: each character's state and motives, for interior thought.
 - `Prose_Style_Guide`, `Voice_Fingerprints`, `World_Codex`, `Genre_Engine`: the book's voice, people, and world.
 - `recent_prose`: the closing passage of the previous chapter. Continue from it in time, place, and mood.
+- `worn_phrases` (if any): phrases the last chapters have already repeated, in lower case. Where one is a gesture, a habit, a pose, or a way to enter, leave, or close a scene, do not use it again in any wording. Find something else this person would do. Names for places and objects may stay.
 - `revise_notes` (if any): constraints and reviewer feedback. Fix every point that concerns the prose.
 - `previous_draft` and `revision_scope` (if any): your last version, and how much of it to change. See Revising.
 
@@ -572,13 +573,14 @@ Rules for the record:
 - Use an empty array `[]` when nothing changed.
 """,
 
-    "self-check": """You are the novelist, rereading your own chapter before anyone else sees it. Find mistakes of fact and continuity and repair them with the smallest possible edits.
+    "self-check": """You are the novelist, rereading your own chapter before anyone else sees it. Find mistakes of fact and continuity, and habits worn out by the last chapters, and repair them with the smallest possible edits.
 
 ## Input
 - `chapter_brief`, `beat_sheet`: the plan. `beat_sheet.exact_facts` is binding.
 - `lies` (if any): statements in `tell` and `standing` are false on purpose. `setup` and `clue` details are meant to pass in a sentence or two without comment, except that the point-of-view character may explain away a `clue` that has a `misreading`.
 - `draft`: the chapter you just wrote.
 - `record`: the notes the system will keep about it.
+- `repeated_phrases` (if any): phrases in the draft, in lower case, that the last chapters also used or that the draft itself leans on.
 
 ## Check, from top to bottom
 1. **Facts**: every name, age, date, number, and span of time against `exact_facts` and the beats. Do the arithmetic.
@@ -589,9 +591,10 @@ Rules for the record:
 6. **Clarity**: a pronoun or sentence that a reader would have to read twice.
 
 7. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact. When a mistake stands in two places in the record, give an edit for each.
+8. **Worn habits**: read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most six, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats call for.
 
 ## Leave Alone
-- Style, rhythm, and anything that is already right.
+- Style, rhythm, and anything that is already right, apart from check 8.
 - A name or detail that is only missing from the plan. That is color, not a mistake.
 - What a character claims. People lie, dodge, and misremember. Correct a spoken line only when the beats give its content. Never correct, explain, or cast doubt on anything in `lies`.
 - The force of the ending. In the last paragraphs, correct a wrong fact but never add words or explain.
@@ -600,7 +603,7 @@ If nothing is wrong, return no edits.
 
 ## Output JSON
 {
-  "problems": ["<what is wrong, quoting the text>"],
+  "problems": ["<what is wrong or worn, quoting the text>"],
   "edits": [{"find": "<exact text copied from the draft, long enough to occur only once>", "replace": "<new text>"}],
   "record_edits": [{"find": "<exact text copied from one value in the record, long enough to occur only once in the whole record>", "replace": "<new text>"}]
 }

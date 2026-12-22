@@ -1,0 +1,148 @@
+"""Gestures that every chapter repeats are found by counting and shown to the writer."""
+from __future__ import annotations
+
+import json
+
+import pytest
+
+from ai_novel.agents.prompts import get_prompt
+from ai_novel.memory.repeated_phrases import MAX_PHRASES, repeated_phrases, worn_phrases
+from tests.test_chapter_retry import N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM
+from tests.test_english_prompt_pipeline import _tasks
+from tests.test_lies_in_chapters import _book
+
+DOOR = "She stopped with one hand on the frame."
+KEY = "I touched the key in my pocket."
+
+
+# ── which phrases count ───────────────────────────────────────────────
+
+def test_gesture_shared_by_chapters_is_worn():
+    chapters = [f"# Chapter 1: A\n\nRain fell. {DOOR}", f"# Chapter 2: B\n\nAt noon, {DOOR.lower()} Then she left."]
+    assert worn_phrases(chapters) == ["she stopped with one hand on the frame"]
+
+
+def test_gesture_repeated_inside_one_chapter_is_worn():
+    assert worn_phrases([f"{KEY} It rained. {KEY}"]) == []
+    assert worn_phrases([f"{KEY} It rained. {KEY} It stopped. {KEY}"]) == ["i touched the key in my pocket"]
+
+
+def test_draft_is_compared_with_every_recent_chapter():
+    chapters = [f"{DOOR} The lamp buzzed over the long counter.", KEY]
+    assert repeated_phrases(f"{KEY} {DOOR} The lamp was cold.", chapters) == [
+        "she stopped with one hand on the frame", "i touched the key in my pocket"]
+    assert repeated_phrases("Nothing here was used before.", chapters) == []
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        '"I touched the key in my pocket," he said.', "“I touched the key in my pocket,” he said.",
+        '"It was late.\n\n"I touched the key in my pocket and\n\nleft."',
+        "We crossed to the Alderford Free Library.", "It was stamped OCT 8 2025 by 9:40 that day.",
+        "# Chapter 3: I touched the key in my pocket", "It was not the one that he had.", "The bell rang.", "",
+    ],
+    ids=["speech", "curly speech", "long speech", "names", "dates", "title", "function words", "short", "empty"],
+)
+def test_speech_names_dates_and_small_words_do_not_count(text):
+    assert worn_phrases([text, text]) == [] and repeated_phrases(text, [text]) == []
+
+
+def test_apostrophes_and_capitals_do_not_hide_a_repeat():
+    assert repeated_phrases("I wiped the captain’s brass lamp.", ["Then i wiped the captain's brass lamp."]) == ["i wiped the captain's brass lamp"]
+
+
+def test_shorter_piece_is_listed_only_when_it_is_used_more_often():
+    chapters = ["I touched the key in my pocket again.", "I touched the key in my pocket again."]
+    assert worn_phrases(chapters) == ["i touched the key in my pocket again"]
+    chapters.append("He asked about the key in my pocket.")
+    assert worn_phrases(chapters) == ["the key in my pocket", "i touched the key in my pocket again"]
+
+
+def test_most_widespread_phrases_come_first_and_the_list_is_short():
+    letters = [a + b for a in "abcdef" for b in "ghijkl"]
+    text = " ".join(f"Cold {w}one met {w}two near {w}three." for w in letters)
+    assert len(letters) > MAX_PHRASES
+    phrases = worn_phrases([text, f"{text} {DOOR}", DOOR, DOOR])
+    assert len(phrases) == MAX_PHRASES and phrases[0] == "she stopped with one hand on the frame"
+
+
+def test_order_is_by_number_of_chapters_and_then_by_number_of_uses():
+    lamp, piano = "I lit the brass lamp.", "He sat at the piano."
+    chapters = [f"{DOOR} {lamp} {lamp} {lamp}", f"{DOOR} {lamp} {lamp}", DOOR, piano, piano]
+    assert worn_phrases(chapters) == ["she stopped with one hand on the frame", "i lit the brass lamp", "he sat at the piano"]
+    assert repeated_phrases(f"{piano} {lamp}", [f"{lamp} {lamp}", piano]) == ["i lit the brass lamp", "he sat at the piano"]
+
+
+def test_first_chapter_has_nothing_to_compare_with():
+    assert worn_phrases([]) == [] and repeated_phrases(f"{DOOR} {KEY}", []) == []
+
+
+# ── who is told ───────────────────────────────────────────────────────
+
+def _chapter(orch, pid: str, seq: int, body: str, *extra: str) -> RecordingLLM:
+    prose = f"# Chapter {seq}: T\n\n{body}"
+    orch.llm = llm = RecordingLLM([N4, N5, N3, N6, prose, *(extra or (N8_PASS,)), N9_PASS, N10])
+    orch.final_commit(pid, orch.run_chapter_for_project(pid, seq))
+    return llm
+
+
+def _plan(prompt: str) -> dict:
+    return json.loads(prompt.split("<plan>\n")[1].split("\n</plan>")[0])
+
+
+def test_writer_is_told_what_the_last_three_chapters_wore_out(pg_pool):
+    orch, pid = _book([])
+    bodies = [f"{DOOR} He sat down at the piano.", f"{DOOR} Rain fell.", f"{KEY} Rain fell.", "He sat down at the piano.", "It was over."]
+    told = [_tasks(_chapter(orch, pid, seq, body), "Agent 7")[0].get("worn_phrases") for seq, body in enumerate(bodies, start=1)]
+    door = "she stopped with one hand on the frame"
+    # By chapter 5 the first chapter is out of sight, so neither of its phrases is worn any more.
+    assert told == [None, None, [door], [door], None]
+
+
+def test_small_revisions_are_not_steered(pg_pool):
+    orch, pid = _book([])
+    for seq in (1, 2):
+        _chapter(orch, pid, seq, DOOR)
+    for scope, expected in (("prose", None), ("plan", ["she stopped with one hand on the frame"])):
+        revise = json.dumps({**json.loads(N8_PASS), "verdict": "Revise", "revision_notes": "n", "revision_scope": scope})
+        again = ["# Chapter 3: T\n\nx"] if scope == "prose" else [N5, N3, N6, "# Chapter 3: T\n\nx"]
+        orch.llm = llm = RecordingLLM([N4, N5, N3, N6, "# Chapter 3: T\n\nRain.", revise, *again, N8_PASS, N9_PASS, N10])
+        orch.run_chapter_for_project(pid, 3)
+        first, second = _tasks(llm, "Agent 7")
+        assert first["worn_phrases"] == ["she stopped with one hand on the frame"]
+        assert second.get("worn_phrases") == expected
+
+
+@pytest.mark.self_check
+def test_self_check_sees_and_can_change_a_repeated_gesture(pg_pool):
+    orch, pid = _book([])
+    nothing = json.dumps({"edits": []})
+    first = _chapter(orch, pid, 1, f"{DOOR}\n\nRain.\n\nFog.\n\nDark.", nothing, N8_PASS)
+    swap = json.dumps({"edits": [{"find": "She stopped with one hand on the frame.", "replace": "She turned back for her hat."}]})
+    second = _chapter(orch, pid, 2, f"{DOOR}\n\nSnow.\n\nIce.\n\nDusk.", swap, N8_PASS)
+    plans = [_plan(next(p for p in llm.prompts if p.startswith(get_prompt("self-check")))) for llm in (first, second)]
+    assert [plan.get("repeated_phrases") for plan in plans] == [None, ["she stopped with one hand on the frame"]]
+    assert "She turned back for her hat." in orch._chapters.get(pid, 2).content
+
+
+def test_prompts_explain_the_lists():
+    assert "`worn_phrases`" in get_prompt("editor") and "`repeated_phrases`" in get_prompt("self-check")
+
+
+# ── where the text comes from ─────────────────────────────────────────
+
+def test_recent_texts_are_the_last_published_ones_before_the_chapter(pg_pool):
+    orch, pid = _book([])
+    for seq in (1, 2, 3, 4):
+        _chapter(orch, pid, seq, f"Body {seq}.")
+    with pg_pool.transaction() as conn:
+        conn.execute("UPDATE chapters SET status = 'draft' WHERE project_id = %s AND seq = 2", (pid,))
+
+    def recent(before: int, limit: int) -> list[str]:
+        return [text.split("Body ")[1] for text in orch._chapters.recent_texts(pid, before_seq=before, limit=limit)]
+
+    assert recent(5, 2) == ["3.", "4."] and recent(4, 3) == ["1.", "3."] and recent(1, 3) == [] and recent(5, 0) == []
+    for bad in ({"before_seq": 0, "limit": 1}, {"before_seq": 1, "limit": -1}, {"before_seq": True, "limit": 1}):
+        with pytest.raises(ValueError):
+            orch._chapters.recent_texts(pid, **bad)

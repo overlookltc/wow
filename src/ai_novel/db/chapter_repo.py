@@ -332,6 +332,29 @@ class ChapterRepository:
             row = c.execute(sql, (safe_id,)).fetchone()
         return _row_to_chapter(row) if row is not None else None
 
+    def recent_texts(
+        self,
+        project_id: str,
+        *,
+        before_seq: int,
+        limit: int,
+        conn: psycopg.Connection[Any] | None = None,
+    ) -> list[str]:
+        """The last published chapters before ``before_seq``, oldest first."""
+        safe_id = validate_path_segment(project_id, field_name="project_id")
+        valid_seq = _validate_positive_int(before_seq, field_name="before_seq")
+        valid_limit = _validate_non_negative_int(limit, field_name="limit")
+        with _read_conn(conn) as c:
+            rows = c.execute(
+                """
+                SELECT content FROM chapters
+                WHERE project_id = %s AND seq < %s AND status = 'published'
+                ORDER BY seq DESC LIMIT %s
+                """,
+                (safe_id, valid_seq, valid_limit),
+            ).fetchall()
+        return [row["content"] for row in reversed(rows)]
+
     def list_chapters(
         self,
         project_id: str,

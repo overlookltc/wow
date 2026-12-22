@@ -24,6 +24,7 @@ from ai_novel.interact.models import CharacterCandidate, CharacterPoll, PlotOpti
 from ai_novel.interact.service import InteractService
 from ai_novel.memory.checkpoint import CheckpointManager
 from ai_novel.memory.l1_buffer import L1Buffer, closing_excerpt
+from ai_novel.memory.repeated_phrases import RECENT_CHAPTERS
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.memory.seed_manager import locate_volume
@@ -443,7 +444,8 @@ class NovelOrchestrator:
         l1_buffer = L1Buffer(safe_id)
         l3_builder = L3Builder(safe_id)
         cp.save(chapter_seq)
-        graph = build_chapter_factory(self.llm, l2_store, l1_buffer, l3_builder)
+        recent_chapters = self._chapters.recent_texts(safe_id, before_seq=chapter_seq, limit=RECENT_CHAPTERS)
+        graph = build_chapter_factory(self.llm, l2_store, l1_buffer, l3_builder, recent_chapters)
 
         revise_notes: list[str] = []
         result: dict[str, Any] = {}

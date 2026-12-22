@@ -1,7 +1,7 @@
 import json
 import logging
 import re
-from typing import Any, Callable
+from typing import Any, Callable, Sequence
 
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.agents.self_check import correct_chapter
@@ -10,6 +10,7 @@ from ai_novel.factory.quality_gate import open_alert, review_alerts
 from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers
+from ai_novel.memory.repeated_phrases import repeated_phrases, worn_phrases
 from ai_novel.memory.seed_manager import locate_volume
 from ai_novel.models import BeatSheet, ChapterState, ChapterSummary
 from ai_novel.utils import extract_json, strip_unstorable_chars
@@ -432,7 +433,9 @@ def make_n6_dialog(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
     return n6
 
 
-def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, recent_chapters: Sequence[str] = ()):
+    worn = worn_phrases(recent_chapters)
+
     def n7(state: ChapterState) -> dict[str, Any]:
         task_input: dict[str, Any] = {
             "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
@@ -445,6 +448,9 @@ def make_n7_editor(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: 
         if state.n7_prose.strip():
             task_input["previous_draft"] = state.n7_prose
             task_input["revision_scope"] = state.revise_scope or "plan"
+        # Edits to an approved story copy the rest word for word, so there is nothing to steer.
+        if worn and state.revise_scope != "prose":
+            task_input["worn_phrases"] = worn
         ctx = assemble_context(
             "editor",
             l2_store,
@@ -475,7 +481,7 @@ def _ask_self_check(llm: LLMType, prompt: str) -> str:
     return llm(prompt)
 
 
-def make_self_check(llm: LLMType, l2_store: L2Store):
+def make_self_check(llm: LLMType, l2_store: L2Store, recent_chapters: Sequence[str] = ()):
     """Let the writer correct slips in a new draft before the Beta Reader sees it.
 
     Edits to an approved story (scope "prose") are skipped: they are already corrections.
@@ -489,6 +495,9 @@ def make_self_check(llm: LLMType, l2_store: L2Store):
             "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             **_lies(l2_store, state.chapter_seq, writer=True),
         }
+        repeated = repeated_phrases(state.n7_prose, recent_chapters)
+        if repeated:
+            task["repeated_phrases"] = repeated
         record = state.chapter_summary.model_dump() if state.chapter_summary else None
         prompt = (
             f"{get_prompt('self-check')}\n\n<plan>\n"

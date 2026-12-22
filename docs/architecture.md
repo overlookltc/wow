@@ -67,6 +67,8 @@ N8、N9 用 `revision_scope` 决定退回位置：`prose` 只退回 N7，在上�
 
 章节摘要的 `claims` 单独保存角色说过、但正文没有证实的话，避免后续章节把谎言当成事实。自查会同步修正正文与摘要。
 
+**跨章重复**（`memory/repeated_phrases.py`）：每章开写前，程序取前三章已发布的正文，数出反复出现的短语（4 到 12 个词，不计对白、人名、日期和标题），不调用模型。写手拿到前几章已经用滥的短语（`worn_phrases`），自查拿到本章与前几章重合的短语（`repeated_phrases`），由它们判断哪些是该换掉的动作，哪些是地名或物件名。
+
 提示词与生成内容均为英文，面向美国读者；所有节点共用的规则集中在 `agents/prompts.py` 的 `SHARED_RULES`。连续 3 章的最高张力达到 9 时，下一章强制为低张力的“喘息章”。
 
 质量门控 `src/ai_novel/factory/quality_gate.py` 使用 `math.isfinite` 校验所有分数，拒绝 `bool`、非数值、`NaN`、`Infinity` 与 `-Infinity`。以下任一条件均判失败：
