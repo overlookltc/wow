@@ -9,7 +9,7 @@
 - **质量优先**：小说质量先于成本。会影响小说质量的改动，要用真实样章验证后再采用。
 - **旧版归档**（只修缺陷，不加新功能）：
   - `legacy/wow-postgresql-zh`：PostgreSQL 稳定版，归档起点 `6c5553a`（849 passed）。尚未打标签，待用真实 LLM 跑通一章后再打。
-  - `legacy/sqlite` 与不可变标签 `v1.0-sqlite`：SQLite + FAISS 稳定版（Stage 8, 815 passed）。
+  - `legacy/sqlite-zh` 与不可变标签 `v1.0-sqlite`：SQLite + FAISS 稳定版（Stage 8, 815 passed）。
   - 运行旧版必须使用独立的工作目录与数据库，不得与 `master` 共用：`master` 后续的表结构迁移可能使旧版报错。`master` 的默认库名是 `ai_novel_en`，旧版是 `ai_novel`。
   - **禁止**在 `master` 中复制旧目录或继续引入新的本地文件存储旁路。
 - **核心参考文档**：
@@ -76,4 +76,4 @@ TEST_DATABASE_URL=postgresql://ai_novel:ai_novel@127.0.0.1:5432/ai_novel_test .v
 - `.audit/` 存放本地审查记录与交接文档（已 gitignore），不纳入功能代码提交。
 - 调用付费 API 前，先说明预计花费和上限，征得用户同意。
 - 每次 `git push` 都要用户明确同意，同意只对当次说明的内容有效。
-- 未经用户明确要求，不执行 `git push --force`、不改写已推送历史、不删除 `legacy/wow-postgresql-zh`、`legacy/sqlite` 分支或 `v1.0-sqlite` 标签。
+- 未经用户明确要求，不执行 `git push --force`、不改写已推送历史、不删除 `legacy/wow-postgresql-zh`、`legacy/sqlite-zh` 分支或 `v1.0-sqlite` 标签。
