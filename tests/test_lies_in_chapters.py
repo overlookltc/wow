@@ -97,6 +97,34 @@ def test_main_character_is_never_plainly_slow():
         assert rule in get_prompt(agent), (agent, rule)
 
 
+def test_clue_that_plainly_clashes_gets_a_wrong_explanation():
+    # A flat ban on reacting made a narrator square a notice while the page beside it broke someone's story.
+    for agent, rule in (("narrative-designer", "`clue_readings`"), ("plot-architect", "`clue_readings`"),
+                        ("editor", "one whose beat says what the character takes it for"),
+                        ("self-check", "or a reading in its beat"), ("beta-reader", "or a reading in its beat"),
+                        ("beta-reader", "sensible wrong explanation")):
+        assert rule in get_prompt(agent), (agent, rule)
+
+
+def test_every_chapter_moves_and_none_is_staged_twice():
+    for agent, rules in (("narrative-designer", ("**Give the chapter a `turn`.**", "**Answer the last chapter.**", "**Do not stage the same thing twice.**")),
+                         ("plot-architect", ("It is `n4_decision.turn`", "**Nothing twice**")),
+                         ("dialog-specialist", ("instead of saying it again in other words",)),
+                         ("beta-reader", ("**Movement**", "**Seen before**"))):
+        assert all(rule in get_prompt(agent) for rule in rules), agent
+
+
+def test_planners_notes_on_the_turn_and_the_clues_stop_at_the_beat_sheet(pg_pool, monkeypatch):
+    # They are written by an agent that knows the truth.
+    plan = {**json.loads(N4), "turn": "TURN-NOTE", "clue_readings": [{"item_id": "LIE_001:clue1", "reading": "READING-NOTE"}]}
+    monkeypatch.setitem(globals(), "N4", json.dumps(plan))
+    orch, pid = _book([lie()])
+    llm = _write(orch, pid, 1)
+    told = {prompt.split("You are Agent ")[1][0] for prompt in llm.prompts
+            if "You are Agent " in prompt and ("TURN-NOTE" in prompt or "READING-NOTE" in prompt)}
+    assert told == {"5"}
+
+
 def test_plan_gives_the_substance_of_speech_and_the_dialogue_its_words():
     assert "never a line in quotation marks" in get_prompt("plot-architect")
     assert "`claim` gives the substance of a lie, not its wording" in get_prompt("dialog-specialist")
