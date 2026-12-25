@@ -114,6 +114,11 @@ def test_every_chapter_moves_and_none_is_staged_twice():
         assert all(rule in get_prompt(agent) for rule in rules), agent
 
 
+def test_book_plan_spreads_clues_and_keeps_private_things_private():
+    prompt = get_prompt("narrative-designer-init")
+    assert "at most two steps" in prompt and "do not display it to customers" in prompt
+
+
 def test_planners_notes_on_the_turn_and_the_clues_stop_at_the_beat_sheet(pg_pool, monkeypatch):
     # They are written by an agent that knows the truth.
     plan = {**json.loads(N4), "turn": "TURN-NOTE", "clue_readings": [{"item_id": "LIE_001:clue1", "reading": "READING-NOTE"}]}
