@@ -135,6 +135,8 @@ def assemble_context(
     l3_builder: L3Builder | None,
     task_input: dict[str, Any],
     system_instruction: str,
+    *,
+    earlier_chapters: str = "",
 ) -> str:
     l1_compressor = L1Compressor(l1_buffer.project_id) if l1_buffer else None
     is_l3builder = isinstance(l3_builder, L3Builder)
@@ -180,10 +182,11 @@ def assemble_context(
         l2_sections = _legacy_l2(agent_id, l2_store)
         l3_sections = _legacy_l3(agent_id, l1_buffer, task_input)
 
+    earlier_block = f"\n  <earlier_chapters>\n{earlier_chapters}\n  </earlier_chapters>" if earlier_chapters else ""
     xml = f"""<context_assembly>
   <system_instruction>
 {system_instruction}
-  </system_instruction>
+  </system_instruction>{earlier_block}
   <active_protocols>
 {l2_sections}
   </active_protocols>

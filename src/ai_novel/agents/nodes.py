@@ -237,7 +237,9 @@ def _run_review(llm: LLMType, ctx: str, verdict_key: str, reviewer: str) -> dict
     }
 
 
-def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+def make_n4_narrative(
+    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: str = ""
+):
     def n4(state: ChapterState) -> dict[str, Any]:
         # Reader votes injected by the orchestrator before the graph runs.
         n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
@@ -258,6 +260,7 @@ def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
                 "reader_context": reader_context,
             },
             system_instruction=get_prompt("narrative-designer"),
+            earlier_chapters=earlier_chapters,
         )
         parsed = _parse_node_output(llm(ctx), "N4", state.chapter_seq)
         default = {
@@ -285,7 +288,9 @@ def make_n4_narrative(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
     return n4
 
 
-def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+def make_n5_plot(
+    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: str = ""
+):
     def n5(state: ChapterState) -> dict[str, Any]:
         n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
         task_input: dict[str, Any] = {
@@ -309,6 +314,7 @@ def make_n5_plot(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
             l3_builder,
             task_input=task_input,
             system_instruction=get_prompt("plot-architect"),
+            earlier_chapters=earlier_chapters,
         )
         parsed = _parse_node_output(llm(ctx), "N5", state.chapter_seq)
         default_data = {
@@ -484,7 +490,12 @@ def _ask_self_check(llm: LLMType, prompt: str) -> str:
     return llm(prompt)
 
 
-def make_self_check(llm: LLMType, l2_store: L2Store, recent_chapters: Sequence[str] = ()):
+def make_self_check(
+    llm: LLMType,
+    l2_store: L2Store,
+    recent_chapters: Sequence[str] = (),
+    earlier_chapters: str = "",
+):
     """Let the writer correct slips in a new draft before the Beta Reader sees it.
 
     Edits to an approved story (scope "prose") are skipped: they are already corrections. A draft
@@ -507,8 +518,9 @@ def make_self_check(llm: LLMType, l2_store: L2Store, recent_chapters: Sequence[s
         if lines:
             task["repeated_lines"] = lines
         record = state.chapter_summary.model_dump() if state.chapter_summary else None
+        earlier_block = f"<earlier_chapters>\n{earlier_chapters}\n</earlier_chapters>\n\n" if earlier_chapters else ""
         prompt = (
-            f"{get_prompt('self-check')}\n\n<plan>\n"
+            f"{get_prompt('self-check')}\n\n{earlier_block}<plan>\n"
             f"{json.dumps(task, ensure_ascii=False, sort_keys=True, default=str)}\n</plan>\n\n"
             f"<draft>\n{state.n7_prose}\n</draft>\n\n"
             f"<record>\n{json.dumps(record or {}, ensure_ascii=False)}\n</record>"
@@ -531,7 +543,9 @@ def make_self_check(llm: LLMType, l2_store: L2Store, recent_chapters: Sequence[s
     return self_check
 
 
-def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any):
+def make_n8_beta(
+    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: str = ""
+):
     def n8(state: ChapterState) -> dict[str, Any]:
         ctx = assemble_context(
             "beta-reader",
@@ -549,6 +563,7 @@ def make_n8_beta(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: An
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             },
             system_instruction=get_prompt("beta-reader"),
+            earlier_chapters=earlier_chapters,
         )
         report = _run_review(llm, ctx, "verdict", "BetaReader(N8)")
         alerts = review_alerts(report)

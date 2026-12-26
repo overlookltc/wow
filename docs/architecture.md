@@ -70,6 +70,8 @@ N8、N9 用 `revision_scope` 决定退回位置：`prose` 只退回 N7，在上�
 
 **跨章重复**（`memory/repeated_phrases.py`）：每章开写前，程序取前三章已发布的正文，数出反复出现的短语（4 到 12 个词；不计对白、日期、标题、句中的人名，以及更长的整段引文），不调用模型。对白角色和写手拿到前几章已经用滥的短语（`worn_phrases`），自查拿到本章与前几章重合的短语（`repeated_phrases`），用单独的 `habit_edits` 替换，由它们判断哪些是该换掉的动作，哪些是地名或物件名。对白另查：自查还会拿到本章人物又说了一遍的原话（`repeated_lines`，忽略标点，最多 10 条），引用、宣读和坚持旧说法的除外。N3 记录说话习惯时不写例句和动作，因为它们会长期留在人物资料里，被后面的章节照抄。
 
+**前文原文**（`memory/earlier_text.py`）：每次只查询一次本书在本章之前已发布的正文（按章号升序），最近三章供重复检查使用，全部章节整理为 `<earlier_chapters>`（每章前标明 `[Chapter N]`，上限 60,000 个英文单词；超出时保留开头三章和尽量多的最近整章，中间被略去的章节写明由历史摘要代替）。只有 N4、N5、自查和 N8 能看到原文；N3、N6、N7、N9、N10 不看（N7 不看是为了防止照抄旧句子，所需事实由 N5 写进 `exact_facts`）。`<earlier_chapters>` 紧跟在 `<system_instruction>` 之后，不放入 `task_input`，这样返工时前缀不变便于缓存，也不会混入 L3 检索词。
+
 提示词与生成内容均为英文，面向美国读者；所有节点共用的规则集中在 `agents/prompts.py` 的 `SHARED_RULES`。连续 3 章的最高张力达到 9 时，下一章强制为低张力的“喘息章”。
 
 质量门控 `src/ai_novel/factory/quality_gate.py` 使用 `math.isfinite` 校验所有分数，拒绝 `bool`、非数值、`NaN`、`Infinity` 与 `-Infinity`。以下任一条件均判失败：

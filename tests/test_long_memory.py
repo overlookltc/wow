@@ -8,9 +8,11 @@ import pytest
 from ai_novel.agents.prompts import get_prompt
 from ai_novel.memory.chapter_summary_deriver import derive_chapter_summary
 from ai_novel.memory.context_assembly import assemble_context
+from ai_novel.memory.earlier_text import MAX_EARLIER_WORDS, format_earlier_chapters
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l1_compressor import AGGREGATE_CHARS, MIN_CHAPTER_CHARS, L1Compressor
 from ai_novel.memory.l2_store import L2Store
+from ai_novel.memory.l3_builder import L3Builder
 from ai_novel.models import ChapterSummary
 from ai_novel.orchestrator.app import _build_initial_manifest
 from ai_novel.utils import shorten
@@ -122,3 +124,133 @@ def test_blurb_keeps_a_two_sentence_logline_whole():
     assert _build_initial_manifest("p", "d", {"logline": logline}).synopsis == logline
     assert _build_initial_manifest("p", "d", {"logline": f"{logline} " * 5}).synopsis.endswith((".", "…"))
     assert _build_initial_manifest("p", "d", {"logline": None}).synopsis == ""
+
+
+# ── earlier published chapters ────────────────────────────────────────
+
+def _words(tag: str, count: int) -> str:
+    return " ".join([tag, *("word" for _ in range(count - 1))])
+
+
+def test_format_earlier_chapters_respects_word_limit_and_exact_boundary():
+    assert MAX_EARLIER_WORDS == 60_000
+    assert format_earlier_chapters([]) == ""
+
+    exact = [(n, _words(f"CH{n}TOK", 20)) for n in range(1, 6)]
+    rendered = format_earlier_chapters(exact, max_words=100)
+    assert "left out" not in rendered
+    assert all(f"[Chapter {n}]" in rendered and f"CH{n}TOK" in rendered for n in range(1, 6))
+
+    over = [(n, _words(f"CH{n}TOK", 20)) for n in range(1, 9)]
+    trimmed = format_earlier_chapters(over, max_words=100)
+    for kept in (1, 2, 3, 7, 8):
+        assert f"[Chapter {kept}]" in trimmed and f"CH{kept}TOK" in trimmed
+    for gone in (4, 5, 6):
+        assert f"CH{gone}TOK" not in trimmed
+    assert "Chapters 4 to 6 are left out here. The history has their summaries." in trimmed
+
+    single_gap = [(n, _words(f"CH{n}TOK", 20)) for n in range(1, 6)]
+    one_left_out = format_earlier_chapters(single_gap, max_words=80)
+    assert "Chapter 4 is left out here. The history has its summary." in one_left_out
+    assert "CH4TOK" not in one_left_out
+    assert [f"[Chapter {n}]" in one_left_out for n in (1, 2, 3, 5)] == [True] * 4
+
+
+def _publish_padded(orch, pid: str, seq: int, middle_token: str) -> RecordingLLM:
+    # Keep the middle token far past the 2,500-char closing excerpt used for recent_prose.
+    prose = f"Opening {seq}.\n\n{middle_token}\n\n" + ("Middle padding sentence. " * 150) + f"\n\nEnding {seq}."
+    orch.llm = llm = RecordingLLM([N4, N5, N3, N6, prose, json.dumps({"edits": []}), N8_PASS, N9_PASS, N10])
+    orch.final_commit(pid, orch.run_chapter_for_project(pid, seq))
+    return llm
+
+
+@pytest.mark.self_check
+def test_earlier_chapters_reach_only_planners_self_check_and_beta_reader(pg_pool):
+    orch, pid = new_project()
+    orch.confirm_project(pid, preferred_time_window=None, max_chapters_per_day=9)
+
+    ch1 = _publish_padded(orch, pid, 1, "CH1-MIDDLE-FACT")
+    assert all("<earlier_chapters>" not in prompt for prompt in ch1.prompts)
+
+    _publish_padded(orch, pid, 2, "CH2-MIDDLE-FACT")
+    ch3 = _publish_padded(orch, pid, 3, "CH3-MIDDLE-FACT")
+
+    by_agent: dict[str, str] = {}
+    for prompt in ch3.prompts:
+        name = "check" if prompt.startswith(get_prompt("self-check")) else prompt.split("You are Agent ")[1].split(":", 1)[0]
+        by_agent[name] = prompt
+
+    assert {"4", "5", "check", "8", "3", "6", "7", "9", "10"} <= by_agent.keys()
+    for name in ("4", "5", "check", "8"):
+        prompt = by_agent[name]
+        assert "<earlier_chapters>" in prompt
+        assert prompt.index("CH1-MIDDLE-FACT") < prompt.index("CH2-MIDDLE-FACT")
+        marker = "<plan>" if name == "check" else "<active_protocols>"
+        assert prompt.index("<earlier_chapters>") < prompt.index(marker)
+        if name != "check":
+            assert prompt.index("</system_instruction>") < prompt.index("<earlier_chapters>")
+    for name in ("3", "6", "7", "9", "10"):
+        prompt = by_agent[name]
+        assert "<earlier_chapters>" not in prompt
+        assert "CH1-MIDDLE-FACT" not in prompt and "CH2-MIDDLE-FACT" not in prompt
+
+
+@pytest.mark.self_check
+def test_rework_keeps_earlier_chapters_prefix_identical(pg_pool):
+    orch, pid = new_project()
+    orch.confirm_project(pid, preferred_time_window=None, max_chapters_per_day=9)
+    _publish_padded(orch, pid, 1, "CH1-MIDDLE-FACT")
+    _publish_padded(orch, pid, 2, "CH2-MIDDLE-FACT")
+
+    revise = json.dumps({**json.loads(N8_PASS), "verdict": "Revise", "revision_scope": "plan", "revision_notes": "fix"})
+    nothing = json.dumps({"edits": []})
+    orch.llm = llm = RecordingLLM([
+        N4, N5, N3, N6, "draft1", nothing, revise,
+        N5, N3, N6, "draft2", nothing, N8_PASS, N9_PASS, N10,
+    ])
+    orch.run_chapter_for_project(pid, 3)
+
+    by_agent: dict[str, list[str]] = {"5": [], "check": [], "8": []}
+    for prompt in llm.prompts:
+        name = "check" if prompt.startswith(get_prompt("self-check")) else prompt.split("You are Agent ")[1][0]
+        if name in by_agent:
+            by_agent[name].append(prompt)
+    for name, prompts in by_agent.items():
+        assert len(prompts) == 2, name
+        first, second = prompts
+        assert "</earlier_chapters>" in first
+        assert first.split("</earlier_chapters>")[0] == second.split("</earlier_chapters>")[0], name
+
+
+def test_earlier_chapters_are_not_sent_to_l3_search(pg_pool, monkeypatch):
+    create_project("p1")
+    l2 = L2Store("p1")
+    l2.init_defaults("p1")
+    l1 = L1Buffer("p1")
+    l3 = L3Builder("p1")
+    queries: list[str] = []
+    monkeypatch.setattr(l3, "search", lambda query, top_k=10: queries.append(query) or [])
+
+    ctx = assemble_context(
+        "plot-architect",
+        l2,
+        l1,
+        l3,
+        task_input={"chapter_seq": 3},
+        system_instruction="sys",
+        earlier_chapters="UNIQUE-EARLIER-ONLY-TOKEN",
+    )
+    assert "UNIQUE-EARLIER-ONLY-TOKEN" in ctx
+    assert queries and all("UNIQUE-EARLIER-ONLY-TOKEN" not in q for q in queries)
+
+
+def test_prompts_describe_earlier_chapters_and_voice_check():
+    for agent in ("narrative-designer", "plot-architect", "self-check", "beta-reader"):
+        assert "`earlier_chapters`" in get_prompt(agent), agent
+    assert "last two chapters in `earlier_chapters`" in get_prompt("narrative-designer")
+    assert "**Agree with the published text**" in get_prompt("plot-architect")
+    assert "**Earlier chapters**" in get_prompt("self-check")
+    assert "apart from check 9." in get_prompt("self-check")
+    assert "It proves this. It doesn't prove that." in get_prompt("self-check")
+    assert "**Voices**" in get_prompt("beta-reader")
+    assert "last two in `earlier_chapters`" in get_prompt("beta-reader")

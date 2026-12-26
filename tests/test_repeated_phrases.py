@@ -202,17 +202,25 @@ def test_prompts_explain_the_lists():
 
 # ── where the text comes from ─────────────────────────────────────────
 
-def test_recent_texts_are_the_last_published_ones_before_the_chapter(pg_pool):
+def test_published_before_returns_only_earlier_published_chapters_of_this_book(pg_pool):
+    from tests.test_chapter_retry import INIT
+
     orch, pid = _book([])
+    other_orch = type(orch)(RecordingLLM(list(INIT)))
+    other_pid, _ = other_orch.init_project_with_proposal("other novel", project_name="other_book")
+    other_orch.confirm_project(other_pid, preferred_time_window=None, max_chapters_per_day=9)
+    _chapter(other_orch, other_pid, 1, "Body other.")
     for seq in (1, 2, 3, 4):
         _chapter(orch, pid, seq, f"Body {seq}.")
     with pg_pool.transaction() as conn:
         conn.execute("UPDATE chapters SET status = 'draft' WHERE project_id = %s AND seq = 2", (pid,))
 
-    def recent(before: int, limit: int) -> list[str]:
-        return [text.split("Body ")[1] for text in orch._chapters.recent_texts(pid, before_seq=before, limit=limit)]
+    def earlier(before: int) -> list[tuple[int, str]]:
+        return [(seq, text.split("Body ")[1]) for seq, text in orch._chapters.published_before(pid, before_seq=before)]
 
-    assert recent(5, 2) == ["3.", "4."] and recent(4, 3) == ["1.", "3."] and recent(1, 3) == [] and recent(5, 0) == []
-    for bad in ({"before_seq": 0, "limit": 1}, {"before_seq": 1, "limit": -1}, {"before_seq": True, "limit": 1}):
+    assert earlier(5) == [(1, "1."), (3, "3."), (4, "4.")]
+    assert earlier(4) == [(1, "1."), (3, "3.")]
+    assert earlier(1) == []
+    for bad in (0, -1, True):
         with pytest.raises(ValueError):
-            orch._chapters.recent_texts(pid, **bad)
+            orch._chapters.published_before(pid, before_seq=bad)

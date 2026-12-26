@@ -34,17 +34,26 @@ EXTRA_PROSE_LOOPS = 1
 
 
 def build_chapter_factory(
-    llm: LLMType, l2_store: L2Store, l1_buffer: L1Buffer, l3_builder: L3Builder, recent_chapters: Sequence[str] = ()
+    llm: LLMType,
+    l2_store: L2Store,
+    l1_buffer: L1Buffer,
+    l3_builder: L3Builder,
+    recent_chapters: Sequence[str] = (),
+    earlier_chapters: str = "",
 ):
-    """Build the graph for one chapter. ``recent_chapters`` holds the text of the last ones, oldest first."""
+    """Build the graph for one chapter.
+
+    ``recent_chapters`` holds the text of the last ones, oldest first.
+    ``earlier_chapters`` holds the formatted published chapters before this one.
+    """
     builder = StateGraph(ChapterState)
 
-    n4 = make_n4_narrative(llm, l2_store, l1_buffer, l3_builder)
-    n5 = make_n5_plot(llm, l2_store, l1_buffer, l3_builder)
+    n4 = make_n4_narrative(llm, l2_store, l1_buffer, l3_builder, earlier_chapters)
+    n5 = make_n5_plot(llm, l2_store, l1_buffer, l3_builder, earlier_chapters)
     n3_raw = make_n3_character(llm, l2_store, l1_buffer, l3_builder)
     n6 = make_n6_dialog(llm, l2_store, l1_buffer, l3_builder, recent_chapters)
     n7 = make_n7_editor(llm, l2_store, l1_buffer, l3_builder, recent_chapters)
-    n8_raw = make_n8_beta(llm, l2_store, l1_buffer, l3_builder)
+    n8_raw = make_n8_beta(llm, l2_store, l1_buffer, l3_builder, earlier_chapters)
     n9_raw = make_n9_critic(llm, l2_store, l1_buffer, l3_builder)
     n10 = make_n10_cover(llm, l2_store, l1_buffer, l3_builder)
 
@@ -114,7 +123,7 @@ def build_chapter_factory(
     builder.add_node("n3", n3)
     builder.add_node("n6", n6)
     builder.add_node("n7", n7)
-    builder.add_node("self_check", make_self_check(llm, l2_store, recent_chapters))
+    builder.add_node("self_check", make_self_check(llm, l2_store, recent_chapters, earlier_chapters))
     builder.add_node("check_language", check_language)
     builder.add_node("n8", n8)
     builder.add_node("n9", n9)

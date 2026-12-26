@@ -24,6 +24,7 @@ from ai_novel.factory.quality_gate import (
 from ai_novel.interact.models import CharacterCandidate, CharacterPoll, PlotOption
 from ai_novel.interact.service import InteractService
 from ai_novel.memory.checkpoint import CheckpointManager
+from ai_novel.memory.earlier_text import format_earlier_chapters
 from ai_novel.memory.l1_buffer import L1Buffer, closing_excerpt
 from ai_novel.memory.repeated_phrases import RECENT_CHAPTERS
 from ai_novel.memory.l2_store import L2Store
@@ -460,8 +461,12 @@ class NovelOrchestrator:
                 safe_id, missing, safe_id,
             )
         cp.save(chapter_seq)
-        recent_chapters = self._chapters.recent_texts(safe_id, before_seq=chapter_seq, limit=RECENT_CHAPTERS)
-        graph = build_chapter_factory(self.llm, l2_store, l1_buffer, l3_builder, recent_chapters)
+        published = self._chapters.published_before(safe_id, before_seq=chapter_seq)
+        recent_chapters = [content for _, content in published[-RECENT_CHAPTERS:]]
+        earlier_chapters = format_earlier_chapters(published)
+        graph = build_chapter_factory(
+            self.llm, l2_store, l1_buffer, l3_builder, recent_chapters, earlier_chapters
+        )
 
         revise_notes: list[str] = []
         result: dict[str, Any] = {}
