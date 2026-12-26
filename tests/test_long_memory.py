@@ -432,6 +432,23 @@ def test_prompts_trace_objects_numbers_and_acquaintances():
     assert "do not penalize items for being \"not shown\"" in n8
 
 
+def test_prompts_check_how_the_world_works():
+    n5 = get_prompt("plot-architect")
+    assert "world's core mechanism" in n5 and "keeping the same terms" in n5
+    assert "if that sentence was a `tell` or `standing` lie" in n5 and "reported speech" in n5
+
+    check = get_prompt("self-check")
+    assert "up to six items" in check
+    assert "in chapter 1, when there is no `earlier_chapters`" in check
+    assert check.index('"workings":') < check.index('"problems":')
+
+    n8 = get_prompt("beta-reader")
+    assert "up to fifteen items" in n8
+    assert "how things work" in n8
+    assert "Skip false statements in `lies`" in n8
+    assert "<rule, object, number, or person>" in n8
+
+
 @pytest.mark.self_check
 def test_beta_continuity_checks_do_not_leak_or_break_commit(pg_pool):
     orch, pid = new_project()

@@ -172,3 +172,41 @@ def test_gestures_change_after_the_facts_and_only_a_few_of_them():
 @pytest.mark.parametrize("habits", [None, "x", {}, 3, [None, "x", {"find": 1}]])
 def test_unusable_gesture_edits_leave_the_draft_alone(habits):
     assert correct_chapter(GESTURES, None, {"habit_edits": habits})[0] == GESTURES
+
+
+def test_workings_field_does_not_affect_corrections_or_record():
+    record = {"summary_200": "The gate opens at dusk."}
+    report = {
+        "workings": [{"here": "only at night", "earlier": "Chapter 1: opens at dusk"}],
+        "edits": [_edit("the desk drawer", "the counter shelf")],
+        "record_edits": [_edit("at dusk", "at night")],
+    }
+    prose, fixed, refused = correct_chapter(DRAFT, record, report)
+    assert refused == []
+    assert "the counter shelf" in prose
+    assert "workings" not in prose
+    assert fixed == {"summary_200": "The gate opens at night.", "claims": []}
+    assert "workings" not in fixed
+
+
+@pytest.mark.self_check
+def test_workings_field_is_not_stored_or_forwarded(pg_pool):
+    orch, pid = new_project()
+    orch.confirm_project(pid, preferred_time_window=None, max_chapters_per_day=3)
+    reply = json.dumps({
+        "workings": [{"here": "only at night", "earlier": "WORKINGS-ONLY-TOKEN"}],
+        "edits": [_edit("the desk drawer", "the counter shelf")],
+    })
+    orch.llm = llm = RecordingLLM([N4, *draft(DRAFT), reply, N8_PASS, N9_PASS, N10])
+    result = orch.run_chapter_for_project(pid, 1)
+    assert "WORKINGS-ONLY-TOKEN" not in json.dumps(result.get("revise_notes", []))
+    orch.final_commit(pid, result)
+
+    for prompt in llm.prompts:
+        assert "WORKINGS-ONLY-TOKEN" not in prompt
+    with pg_pool.connection() as conn:
+        content = conn.execute("SELECT content FROM chapters WHERE project_id = %s", (pid,)).fetchone()["content"]
+        summaries = conn.execute("SELECT * FROM chapter_summaries WHERE project_id = %s", (pid,)).fetchall()
+    assert "the counter shelf" in content
+    assert "WORKINGS-ONLY-TOKEN" not in content
+    assert "WORKINGS-ONLY-TOKEN" not in json.dumps(summaries, default=str)
