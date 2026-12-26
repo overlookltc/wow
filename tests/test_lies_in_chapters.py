@@ -125,6 +125,19 @@ def test_main_character_leads_the_chapter():
         assert rule in get_prompt(agent), (agent, rule)
 
 
+def test_main_character_does_not_play_dumb():
+    for agent, rule in (
+        ("narrative-designer", "**Keep what must wait out of reach.**"),
+        ("narrative-designer", "Never put it in their hands"),
+        ("narrative-designer", "opposite of what they told"),
+        ("plot-architect", "stays out of the main character's reach"),
+        ("plot-architect", "shows what made them see it"),
+        ("beta-reader", "no excuse makes up for it"),
+        ("beta-reader", "opposite of what they told"),
+    ):
+        assert rule in get_prompt(agent), (agent, rule)
+
+
 def test_characters_speak_only_of_what_they_know():
     assert "**Who knows what**" in get_prompt("plot-architect")
     assert "part of a hidden truth, leave it off this sheet" in get_prompt("plot-architect")
