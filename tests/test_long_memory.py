@@ -392,3 +392,16 @@ def test_exact_facts_prompts_keep_the_list_focused_and_non_mandatory():
     beta = get_prompt("beta-reader")
     assert "does not have to appear" in beta
     assert "only a contradiction" in beta
+
+
+def test_prompts_require_recalling_earlier_statements_without_leaking():
+    planner = get_prompt("plot-architect")
+    assert "other than a `clue`" in planner
+    assert "who said or wrote it" in planner
+    assert "without drawing a hidden truth" in planner
+    assert "cannot supply it" in planner
+
+    beta = get_prompt("beta-reader")
+    assert "shows that they recall it" in beta
+    assert "quote both passages and ask for a `prose` revision" in beta
+    assert "does not apply to a `clue`" in beta
