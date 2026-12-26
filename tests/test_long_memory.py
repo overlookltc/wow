@@ -405,3 +405,55 @@ def test_prompts_require_recalling_earlier_statements_without_leaking():
     assert "shows that they recall it" in beta
     assert "quote both passages and ask for a `prose` revision" in beta
     assert "does not apply to a `clue`" in beta
+
+
+def test_prompts_trace_objects_numbers_and_acquaintances():
+    n4_init = get_prompt("narrative-designer-init")
+    assert "that object is one readers have already seen" in n4_init
+
+    n5 = get_prompt("plot-architect")
+    assert "**No unearned tools**" not in n5
+    assert "object a `setup` or `clue` sits on" in n5
+    assert "from the fifth to the ninth is four days" in n5
+    assert "character_assets_used" in n5
+    assert "The first time the main character meets someone" in n5
+
+    n6 = get_prompt("dialog-specialist")
+    assert "Do not make up a number" in n6
+    assert "World_Codex" not in n6
+
+    n7 = get_prompt("editor")
+    assert "Do not make up a number" in n7
+    assert "`World_Codex`" in n7
+
+    n8 = get_prompt("beta-reader")
+    assert '"continuity_checks":' in n8
+    assert "In chapter 1 (when there is no `earlier_chapters`)" in n8
+    assert "do not penalize items for being \"not shown\"" in n8
+
+
+@pytest.mark.self_check
+def test_beta_continuity_checks_do_not_leak_or_break_commit(pg_pool):
+    orch, pid = new_project()
+    orch.confirm_project(pid, preferred_time_window=None, max_chapters_per_day=9)
+    checks = [{"item": "brass key", "here": "she used it", "earlier": "CONTINUITY-CHECK-ONLY-TOKEN"}]
+    revise = json.dumps({
+        **json.loads(N8_PASS),
+        "verdict": "Revise",
+        "revision_scope": "plan",
+        "revision_notes": "Explain where the key came from.",
+        "continuity_checks": checks,
+    })
+    passed = json.dumps({**json.loads(N8_PASS), "continuity_checks": checks})
+    nothing = json.dumps({"problems": [], "edits": []})
+    orch.llm = llm = RecordingLLM([
+        N4, N5, N3, N6, "draft1", nothing, revise,
+        N5, N3, N6, "draft2", nothing, passed, N9_PASS, N10,
+    ])
+    result = orch.run_chapter_for_project(pid, 1)
+    assert result["n8_beta_report"]["continuity_checks"] == checks
+    assert "CONTINUITY-CHECK-ONLY-TOKEN" not in json.dumps(result["revise_notes"])
+    assert any("Explain where the key came from." in note for note in result["revise_notes"])
+    for prompt in llm.prompts:
+        assert "CONTINUITY-CHECK-ONLY-TOKEN" not in prompt
+    orch.final_commit(pid, result)
