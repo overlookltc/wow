@@ -354,7 +354,7 @@ def make_n3_character(llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builde
     def n3(state: ChapterState) -> dict[str, Any]:
         task_input: dict[str, Any] = {
             "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
-            **_lies(l2_store, state.chapter_seq),
+            **_lies(l2_store, state.chapter_seq, writer=True),
             "revise_notes": state.revise_notes,
         }
         n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}

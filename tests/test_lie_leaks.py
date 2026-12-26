@@ -82,7 +82,7 @@ def test_planner_is_told_that_cast_notes_are_public():
     assert "Set every memory away from that event" in cast
 
 
-def test_critic_does_not_read_the_story_plan(pg_pool):
+def test_critic_and_character_audit_do_not_read_the_story_plan(pg_pool):
     orch, pid = _book([lie()])
     store = L2Store(pid)
     plan, anchor, genre = (store.read(name) for name in ("Story_Graph", "Thematic_Anchor", "Genre_Engine"))
@@ -98,12 +98,21 @@ def test_critic_does_not_read_the_story_plan(pg_pool):
     for doc in (plan, anchor, genre):
         store.write(doc)
     llm = _write(orch, pid, 1)
-    written = next(p for p in llm.prompts if "You are Agent 9" in p)
-    without_index = assemble_context("book-critic", store, L1Buffer(pid), None, task_input={}, system_instruction="")
-    for critic in (written, without_index):
-        assert TRUTH not in critic and "lie_ledger" not in critic
-        assert "Who may read the record?" in critic
+    motive = lie()["motive"]
+    for marker, agent_id in (("You are Agent 9", "book-critic"), ("You are Agent 3", "character-psychologist")):
+        written = next(p for p in llm.prompts if marker in p)
+        without_index = assemble_context(agent_id, store, L1Buffer(pid), None, task_input={}, system_instruction="")
+        for prompt in (written, without_index):
+            assert TRUTH not in prompt and motive not in prompt
+            assert "lie_ledger" not in prompt and "<Story_Graph>" not in prompt
+            if agent_id == "book-critic":
+                assert "Who may read the record?" in prompt
     assert f"Payoff: {TRUTH}" in llm.prompts[0]
+
+
+def test_character_audit_is_told_that_it_does_not_know():
+    prompt = get_prompt("character-psychologist")
+    assert "You are not told the truth" in prompt and "do not guess why they lie" in prompt
 
 
 def test_critic_does_not_read_what_the_beta_reader_knows(pg_pool):

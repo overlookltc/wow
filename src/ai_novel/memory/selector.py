@@ -8,7 +8,7 @@ from ai_novel.memory.l3_builder import L3Builder
 _AGENT_L2_MAP: dict[str, list[str]] = {
     "plot-architect": ["World_Codex", "Genre_Engine", "Psycho_Matrix", "Character_Graph", "Story_Graph", "Thematic_Anchor", "POV_Registry", "QA_Thresholds"],
     "narrative-designer": ["Story_Graph", "Character_Graph", "Thematic_Anchor", "POV_Registry", "Timeline_Engine"],
-    "character-psychologist": ["Psycho_Matrix", "Character_Graph", "Voice_Fingerprints", "Story_Graph"],
+    "character-psychologist": ["Psycho_Matrix", "Character_Graph", "Voice_Fingerprints"],  # no Story_Graph: its audit reaches the writer
     "dialog-specialist": ["Voice_Fingerprints", "Psycho_Matrix", "Character_Graph"],  # no Story_Graph: its lines reach the writer
     "editor": ["Prose_Style_Guide", "Voice_Fingerprints", "Visual_DNA", "World_Codex", "Genre_Engine"],
     "beta-reader": ["World_Codex", "Psycho_Matrix", "Character_Graph", "Story_Graph", "Thematic_Anchor", "POV_Registry", "Timeline_Engine", "QA_Thresholds"],

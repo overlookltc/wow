@@ -414,7 +414,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 ## Input
 - `beat_sheet`: the chapter's beats from the Plot Architect.
 - `Psycho_Matrix`, `Character_Graph`: character profiles, relationships, and current state.
-- `lies` (if any): planned lies, with the truth behind them. `setup` and `clue` are details that pass without comment.
+- `lies` (if any): statements in `tell` and `standing` are false on purpose. You are not told the truth behind them, because your audit reaches the novelist. `setup` and `clue` are details that pass without comment. `expose` is a lie that comes apart now, with its truth.
 - `heat_ranking` (if any): this week's reader votes for characters.
 - `revise_notes` (if any): earlier feedback.
 - `snapshot_data` (if any): a character's state at the time of a flashback.
@@ -432,7 +432,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 
 3. **Explain motives**
    - `motivation_trace`: 2 or 3 sentences on why each major character acts as they do. For a choice that costs the main character or someone else, say what pulls each way. The novelist uses this for interior thought.
-   - Every field you return can reach the novelist. For a lie in `tell`, say what the speaker wants the listener to believe. Never state or hint at a truth that is not in `expose`, never mention a `setup` or `clue`, and never link one to a person.
+   - Every field you return can reach the novelist. For a lie in `tell`, say what the speaker wants the listener to believe; do not guess why they lie or what really happened. Never mention a `setup` or `clue`, and never link one to a person.
 
 4. **Use reader interest**
    - If `heat_ranking` shows a character rising, suggest a moment that lets them matter. If falling, suggest friction or a hidden side. Never bend the plot for popularity.

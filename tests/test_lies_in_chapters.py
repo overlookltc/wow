@@ -151,6 +151,7 @@ def test_planner_and_self_check_mind_how_everyday_things_work():
 @pytest.mark.self_check
 @pytest.mark.parametrize("setup", [None, {"chapter": 1, "detail": "Green chalk."}])
 def test_hidden_truth_never_reaches_the_agents_who_write(pg_pool, setup):
+    motive = lie()["motive"]
     orch, pid = _book([lie(clues=[{"chapter": 2, "detail": "A 7:10 ticket stub.", "setup": setup}])])
     nothing = json.dumps({"problems": [], "edits": []})
     for seq in (1, 2, 3):
@@ -159,8 +160,9 @@ def test_hidden_truth_never_reaches_the_agents_who_write(pg_pool, setup):
         for prompt in llm.prompts:
             name = "check" if prompt.startswith(get_prompt("self-check")) else prompt.split("You are Agent ")[1][0]
             by_agent[name] = prompt
-        assert all(TRUTH in by_agent[name] for name in "4538")
-        assert all((TRUTH in by_agent[name]) == (seq == 3) for name in ("6", "7", "check"))
+        assert all(TRUTH in by_agent[name] and motive in by_agent[name] for name in "458")
+        assert all((TRUTH in by_agent[name]) == (seq == 3) for name in ("3", "6", "7", "check"))
+        assert all((motive in by_agent[name]) == (seq == 3) for name in ("3", "6", "7", "check"))
 
 
 def test_step_the_reviewer_missed_stays_due(pg_pool):
