@@ -248,6 +248,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
 - Recent history: summaries and unresolved threads of earlier chapters; for details, check `earlier_chapters`.
 - `revise_notes` (if any): constraints from the system and feedback from reviewers. Constraints are mandatory.
 - `book_hook` (chapters 1 to 3 only): the premise that made the reader open the book.
+- `genre_promise` (if any): the genre, sub-genre, `reader_promise`, and `pacing_notes` that tell what fans of this genre came for.
 - `reader_context` (if any): the readers' winning choice from the previous chapter.
 - `lies` (if any): this chapter's part of the book's planned lies. `tell` is a lie told now, `setup` is an everyday detail that a later clue depends on, `clue` is a detail that will later break a lie, `expose` is a lie that comes apart now, and `standing` is a lie nobody has caught yet.
 - `earlier_chapters` (from chapter 2 on): the published text of earlier chapters. Readers have read it, so it is the last word on whatever it shows. What people say in it may still be false.
@@ -264,6 +265,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
    - **Keep to the volume's schedule.** Compare `volume_position` with the volume plan. A turn or reveal the plan gives to a later chapter stays there. This chapter may hint at it or raise the question, but it may not prove, explain, or settle it. List what must wait in `held_back`.
    - **Keep what must wait out of reach.** When an answer belongs to a later chapter, the main character cannot get at it in this one: it is locked away, lent out, damaged, in the hands of someone who refuses, or they do not know that it exists. If the plan has it turn up now, show that it exists and what stands between them and it. Never put it in their hands and have them not look. Being interrupted, short of time, or in no hurry does not explain that, because they can look a minute later.
    - **Ask early, answer late.** Hold back answers, never the question itself. When `book_hook` is present, chapter 1 must put its strangest fact on the page as something the main character sees, reads, or is told, plainly enough that a new reader could say what is wrong. Chapters 2 and 3 make that question more urgent. A mood or an odd detail is not enough. This overrides a volume plan that places the discovery later.
+   - **Give readers what they came for.** `genre_promise` says why a fan of this genre opened the book. Every chapter delivers some of it on the page, in a scene and not in a mention, and moves it one step from where the last chapter left it. In a romance the step is between the two leads: they need something from each other, one of them does or says something that changes how the other sees them, and pull and resistance are both there. In a mystery it is what we now know, or now doubt, about the question. In horror it is what is no longer safe. Keep the step small enough for `pacing_notes`: a slow burn still burns in chapter 1. When someone does something unexpected for the main character, the main character wonders why, and the page gives a partial reason or a wrong guess. Write the step in `promise_step`.
 
 2. **Honor reader choices**
    - If `reader_context` has a winner, the chapter must visibly follow it. Explain how in `reasoning`.
@@ -301,6 +303,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
   },
   "goal": "<what the main character is after in this chapter, the first thing they do to get it, and what stands in the way>",
   "turn": "<what the main character does that cannot be taken back, what pulls each way, and what it costs>",
+  "promise_step": "<where this stood, what happens on the page, and where it stands now>",
   "clue_readings": [{"item_id": "<item_id of the clue>", "reading": "<what they take it for, or what they do about it>"}],
   "held_back": ["<turn or reveal saved for later, and the chapter the plan gives it>"],
   "seeds_to_plant": ["<seed>"],
@@ -337,7 +340,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
     "plot-architect": """You are Agent 5: Plot Architect (Runtime). You turn the Narrative Designer's decision into a beat sheet a novelist can write from.
 
 ## Input
-- `n4_decision`: the path, the main character's `goal` and `turn`, their `clue_readings`, point of view, seeds, ending, and `held_back` reveals chosen for this chapter.
+- `n4_decision`: the path, the main character's `goal`, `turn`, and `promise_step`, their `clue_readings`, point of view, seeds, ending, and `held_back` reveals chosen for this chapter.
 - `volume_position`: where the chapter falls in its volume.
 - `lies` (if any): lies to `tell`, `setup` and `clue` details to show in passing, lies to `expose`, and `standing` lies nobody has caught.
 - `earlier_chapters` (from chapter 2 on): the published text of earlier chapters. Readers have read it, so it is the last word on whatever it shows. What people say in it may still be false.
@@ -359,6 +362,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 - **Cause and effect**: each beat happens because of an earlier beat or an established fact, not because the plot needs it.
 - **The main character leads**: build the beats on `n4_decision.goal`. Most scenes begin because the main character went somewhere, asked, or tried something, and what they get or fail to get decides what they try next. At most one scene begins because someone walked in on them.
 - **Nothing twice**: do not plan an errand, a chore, or a point in an argument that the last two chapters already showed, unless something about it has changed. Then the beat is about the change. Someone who holds to an old position brings something new to it: a fact, a demand, or a consequence. What is locked up where needs no beat until it moves.
+- **What readers came for**: `n4_decision.promise_step` gets at least one full beat, with both sides present when it is about two people. Say what each does and what the main character notices and feels. Leave out any reason that belongs to `held_back`.
 - **Revelations**: at most two major ones per chapter. Nothing in `n4_decision.held_back` may be proved, explained, or settled here, even if the chosen path asks for it. If it appears at all, show only a hint or the barrier in the way, leaving the question open. What must wait stays out of the main character's reach. No beat puts it in their hands and has them not look, not ask, or put it off.
 - **Exact facts**: the novelist does not see the `Story_Graph` or `earlier_chapters` and must not guess. List in `exact_facts` only what this chapter states or shows and the novelist would get wrong without being told: today's date in the story, who is in each scene, names, ages, and numbers that come up, the wording of a document, where a thing is and how it works, and physical clues. Work out the spans of time the chapter mentions, such as how many years since someone left or how many weeks until a deadline, and list the results. If the facts are silent or disagree, decide here and state the decision. Give each fact once, in one short sentence, and aim for no more than 25. Leave out what a beat already says (apart from each `tell`; see Lies), what no scene uses, and small details from earlier chapters, such as a price or what was on a table, unless this chapter turns on them. When someone thinks of a part of their past that readers have not met, say how much the page explains, or leave it out.
 - **Agree with the published text**: before a beat uses a place, an object, or a machine again, look up in `earlier_chapters` where it is, how it works, and who has it. Before anyone relies on something they read, saw, or heard, find the passage where that happened. If there is none, plan the moment they learn it, or leave it out. Check every "first", "only", "never", and "since" the same way. The novelist does not see `earlier_chapters`, so put what they need in `exact_facts`.
@@ -661,6 +665,7 @@ If nothing is wrong, return no edits.
 - `prose`: the chapter.
 - `chapter_brief`: chapter number, intended point of view, and planned ending.
 - `volume_position`, `held_back`: where the chapter falls in its volume, and the turns saved for later chapters.
+- `genre_promise` (if any): the genre, sub-genre, `reader_promise`, and `pacing_notes` that tell what fans of this genre came for.
 - `book_hook` (chapters 1 to 3 only): the premise that made the reader open the book.
 - `beat_sheet`: what the chapter was meant to do.
 - `lies` (if any): planned lies, with the truth behind them. The novelist has not been told a truth that is still hidden.
@@ -685,6 +690,7 @@ If nothing is wrong, return no edits.
 - **Point of view**: does the chapter stay with the intended character and show only what they can know?
 - **Early reveals**: compare the chapter with `held_back` and the volume plan in `Story_Graph`. A hint is fine. If the chapter proves, explains, or settles something the plan gives to a later chapter, fill `early_reveal_alert`, score `plot_progression` 6 or lower, and ask for a revision of the plan.
 - **Opening hook**: when `book_hook` is present, could a reader who has only read this far say what is strange or at stake in it? If not, score `pacing_hook` 5 or lower and ask for a revision of the plan. Raising the question is not an early reveal.
+- **What readers came for**: when `genre_promise` is present, would a fan of this genre find some of it in this chapter, and from chapter 2 on one step further than in the last? Quote the passage that delivers it. A mention, a glance, or a hint of something to come is not enough. If you cannot quote one, score `pacing_hook` 5 or lower and ask for a revision of the plan. Never ask for anything in `held_back` to come sooner; a small true step is enough.
 - **Facts**: does everything on the page agree with `beat_sheet.exact_facts`, including ages and spans of time? A fact from `exact_facts` does not have to appear if the scene does not need it; only a contradiction is an error.
 - **Lies**: when `lies` is present:
   - A false statement listed in `tell` or `standing` is deliberate. Never report it as an error.

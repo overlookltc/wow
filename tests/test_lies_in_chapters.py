@@ -172,16 +172,29 @@ def test_book_plan_spreads_clues_and_keeps_private_things_private():
     assert "at most two steps" in prompt and "do not display it to customers" in prompt
 
 
+@pytest.mark.self_check
 def test_planners_notes_on_the_turn_and_the_clues_stop_at_the_beat_sheet(pg_pool, monkeypatch):
     # They are written by an agent that knows the truth.
-    plan = {**json.loads(N4), "goal": "GOAL-NOTE", "turn": "TURN-NOTE", "clue_readings": [{"item_id": "LIE_001:clue1", "reading": "READING-NOTE"}]}
+    plan = {
+        **json.loads(N4),
+        "goal": "GOAL-NOTE",
+        "turn": "TURN-NOTE",
+        "promise_step": "PROMISE-NOTE",
+        "clue_readings": [{"item_id": "LIE_001:clue1", "reading": "READING-NOTE"}],
+    }
     monkeypatch.setitem(globals(), "N4", json.dumps(plan))
     orch, pid = _book([lie()])
-    llm = _write(orch, pid, 1)
-    for note in ("GOAL-NOTE", "TURN-NOTE", "READING-NOTE"):
-        told = {prompt.split("You are Agent ")[1][0] for prompt in llm.prompts
-                if "You are Agent " in prompt and note in prompt}
+    llm = _write(orch, pid, 1, check=json.dumps({"problems": [], "edits": []}))
+    by_agent = {}
+    for prompt in llm.prompts:
+        name = "check" if prompt.startswith(get_prompt("self-check")) else prompt.split("You are Agent ")[1][0]
+        by_agent[name] = prompt
+    assert {"3", "5", "6", "7", "8", "9", "check"} <= by_agent.keys()
+    for note in ("GOAL-NOTE", "TURN-NOTE", "PROMISE-NOTE", "READING-NOTE"):
+        told = {name for name, prompt in by_agent.items() if note in prompt}
         assert told == {"5"}, note
+    for name in ("3", "6", "7", "8", "9", "check"):
+        assert "promise_step" not in by_agent[name]
 
 
 def test_plan_gives_the_substance_of_speech_and_the_dialogue_its_words():

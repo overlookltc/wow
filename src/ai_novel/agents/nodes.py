@@ -23,6 +23,7 @@ LLMType = Callable[[str], str]
 VALID_VERDICTS = ("Pass", "Revise", "Reject")
 # Readers decide in these chapters whether to stay, so the premise must show here.
 OPENING_CHAPTERS = 3
+_GENRE_PROMISE_KEYS = ("genre", "sub_genre", "reader_promise", "pacing_notes")
 
 
 def _normalize_verdict(value: Any) -> str | None:
@@ -142,12 +143,23 @@ def _volume_position(l2_store: L2Store, chapter_seq: int) -> dict[str, Any]:
     return position
 
 
+def _genre_promise(l2_store: L2Store) -> dict[str, dict[str, str]]:
+    """What fans of this genre came for, passed to the planner and beta reader in every chapter."""
+    genre = l2_store.read_payload("Genre_Engine")
+    promise = {
+        key: genre[key]
+        for key in _GENRE_PROMISE_KEYS
+        if isinstance(genre.get(key), str) and genre[key].strip()
+    }
+    return {"genre_promise": promise} if promise else {}
+
+
 def _book_hook(l2_store: L2Store, chapter_seq: int) -> dict[str, dict[str, str]]:
     """The book's premise, for the opening chapters that have to put it on the page."""
     if chapter_seq > OPENING_CHAPTERS:
         return {}
     genre = l2_store.read_payload("Genre_Engine")
-    hook = {key: genre[key] for key in ("logline", "reader_promise") if isinstance(genre.get(key), str) and genre[key].strip()}
+    hook = {key: genre[key] for key in ("logline",) if isinstance(genre.get(key), str) and genre[key].strip()}
     return {"book_hook": hook} if hook else {}
 
 
@@ -242,6 +254,7 @@ def make_n4_narrative(
             task_input={
                 "chapter_seq": state.chapter_seq,
                 "volume_position": _volume_position(l2_store, state.chapter_seq),
+                **_genre_promise(l2_store),
                 **_book_hook(l2_store, state.chapter_seq),
                 **_lies(l2_store, state.chapter_seq),
                 "revise_notes": state.revise_notes,
@@ -543,6 +556,7 @@ def make_n8_beta(
                 "prose": state.n7_prose,
                 "chapter_brief": _chapter_brief(state, l2_store),
                 "volume_position": _volume_position(l2_store, state.chapter_seq),
+                **_genre_promise(l2_store),
                 **_book_hook(l2_store, state.chapter_seq),
                 "held_back": _held_back(state),
                 **_lies(l2_store, state.chapter_seq),

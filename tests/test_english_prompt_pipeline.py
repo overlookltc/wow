@@ -312,16 +312,46 @@ def _run_with_premise(llm: RecordingLLM, seq: int, genre: dict) -> None:
 @pytest.mark.parametrize("seq", [1, 3, 4])
 def test_opening_chapters_are_planned_and_judged_against_the_premise(pg_pool, seq):
     llm = RecordingLLM([N4, *draft(), N8_PASS, N9_PASS, N10])
-    _run_with_premise(llm, seq, {"logline": "The guests signed in after they died.", "reader_promise": "clever clues", "genre": "mystery"})
-    expected = {"logline": "The guests signed in after they died.", "reader_promise": "clever clues"} if seq <= 3 else None
+    genre = {
+        "logline": "The guests signed in after they died.",
+        "reader_promise": "clever clues",
+        "genre": "mystery",
+        "sub_genre": "cozy",
+        "pacing_notes": "one clue per chapter",
+        "direction": "SECRET DIRECTION",
+    }
+    _run_with_premise(llm, seq, genre)
+    expected_hook = {"logline": "The guests signed in after they died."} if seq <= 3 else None
+    expected_promise = {
+        "genre": "mystery",
+        "sub_genre": "cozy",
+        "reader_promise": "clever clues",
+        "pacing_notes": "one clue per chapter",
+    }
     for agent in ("Agent 4", "Agent 8"):
-        assert _tasks(llm, agent)[0].get("book_hook") == expected
+        task = _tasks(llm, agent)[0]
+        assert task.get("book_hook") == expected_hook
+        assert task.get("genre_promise") == expected_promise
+        assert "direction" not in task["genre_promise"]
 
 
 def test_missing_premise_is_left_out(pg_pool):
     llm = RecordingLLM([N4, *draft(), N8_PASS, N9_PASS, N10])
-    _run_with_premise(llm, 1, {"logline": " ", "reader_promise": ["not text"]})
-    assert "book_hook" not in _tasks(llm, "Agent 4")[0]
+    _run_with_premise(llm, 1, {"logline": " ", "reader_promise": ["not text"], "genre": "", "sub_genre": None, "pacing_notes": "  ", "direction": "SECRET"})
+    for agent in ("Agent 4", "Agent 8"):
+        task = _tasks(llm, agent)[0]
+        assert "book_hook" not in task
+        assert "genre_promise" not in task
+
+
+def test_prompts_plan_and_check_what_readers_came_for():
+    n4 = get_prompt("narrative-designer")
+    assert "`genre_promise`" in n4 and "**Give readers what they came for.**" in n4 and '"promise_step":' in n4
+    n5 = get_prompt("plot-architect")
+    assert "`promise_step`" in n5 and "**What readers came for**" in n5
+    n8 = get_prompt("beta-reader")
+    assert "`genre_promise`" in n8 and "**What readers came for**" in n8 and "score `pacing_hook` 5 or lower" in n8
+    assert "Never ask for anything in `held_back` to come sooner" in n8 and "a small true step is enough" in n8
 
 
 def test_early_reveal_is_a_reason_for_the_next_attempt():
