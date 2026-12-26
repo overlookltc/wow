@@ -373,3 +373,22 @@ def test_prompts_describe_earlier_chapters_and_voice_check():
     assert "It proves this. It doesn't prove that." in get_prompt("self-check")
     assert "**Voices**" in get_prompt("beta-reader")
     assert "last two in `earlier_chapters`" in get_prompt("beta-reader")
+
+
+def test_exact_facts_prompts_keep_the_list_focused_and_non_mandatory():
+    planner = get_prompt("plot-architect")
+    assert "no more than 25" in planner
+    assert "apart from each `tell`" in planner
+    assert "what no scene uses" in planner
+    assert "how much the page explains" in planner
+    assert "actually brings it up in this chapter" in planner
+
+    editor = get_prompt("editor")
+    assert "not a list to recite" in editor
+    assert "only when the scene needs it" in editor
+
+    assert "contradicting it is not" in get_prompt("self-check")
+
+    beta = get_prompt("beta-reader")
+    assert "does not have to appear" in beta
+    assert "only a contradiction" in beta
