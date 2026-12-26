@@ -24,7 +24,7 @@ _CHUNK_MAX_CHARS = 800
 _PARTITIONS = ("events", "claims", "summary", "prose")
 
 
-def _extract_chapter_seq(chapter_id: str) -> int | None:
+def extract_chapter_seq(chapter_id: Any) -> int | None:
     match = re.search(r"(\d+)\s*$", str(chapter_id or "").strip())
     if match is None:
         return None
@@ -62,7 +62,7 @@ class L3Builder:
         prose: str,
         conn: psycopg.Connection[Any] | None = None,
     ) -> None:
-        chapter_seq = _extract_chapter_seq(chapter_id)
+        chapter_seq = extract_chapter_seq(chapter_id)
         summaries = self._load_summaries(conn=conn)
         summary_entry = None
         for s in summaries:

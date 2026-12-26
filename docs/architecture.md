@@ -70,7 +70,7 @@ N8、N9 用 `revision_scope` 决定退回位置：`prose` 只退回 N7，在上�
 
 **跨章重复**（`memory/repeated_phrases.py`）：每章开写前，程序取前三章已发布的正文，数出反复出现的短语（4 到 12 个词；不计对白、日期、标题、句中的人名，以及更长的整段引文），不调用模型。对白角色和写手拿到前几章已经用滥的短语（`worn_phrases`），自查拿到本章与前几章重合的短语（`repeated_phrases`），用单独的 `habit_edits` 替换，由它们判断哪些是该换掉的动作，哪些是地名或物件名。对白另查：自查还会拿到本章人物又说了一遍的原话（`repeated_lines`，忽略标点，最多 10 条），引用、宣读和坚持旧说法的除外。N3 记录说话习惯时不写例句和动作，因为它们会长期留在人物资料里，被后面的章节照抄。
 
-**前文原文**（`memory/earlier_text.py`）：每次只查询一次本书在本章之前已发布的正文（按章号升序），最近三章供重复检查使用，全部章节整理为 `<earlier_chapters>`（每章前标明 `[Chapter N]`，上限 60,000 个英文单词；超出时保留开头三章和尽量多的最近整章，中间被略去的章节写明由历史摘要代替）。只有 N4、N5、自查和 N8 能看到原文；N3、N6、N7、N9、N10 不看（N7 不看是为了防止照抄旧句子，所需事实由 N5 写进 `exact_facts`）。`<earlier_chapters>` 紧跟在 `<system_instruction>` 之后，不放入 `task_input`，这样返工时前缀不变便于缓存，也不会混入 L3 检索词。
+**前文原文**（`memory/earlier_text.py`）：每次只查询一次本书在本章之前已发布的正文（按章号升序），最近三章供重复检查使用，全部章节整理为不可变的 `EarlierText(text, chapters)`（`text` 为 `<earlier_chapters>` 内容，每章前标明 `[Chapter N]`，上限 60,000 个英文单词；超出时保留开头三章和尽量多的最近整章，中间被略去的章节写明由历史摘要代替；`chapters` 为原文包含的章号集合）。只有 N4、N5、自查和 N8 能看到原文；N3、N6、N7、N9、N10 不看（N7 不看是为了防止照抄旧句子，所需事实由 N5 写进 `exact_facts`）。`<earlier_chapters>` 紧跟在 `<system_instruction>` 之后，不放入 `task_input`，这样返工时前缀不变便于缓存，也不会混入 L3 检索词。在 `assemble_context` 组装上下文时，只对拿到原文的 N4、N5、N8、且只对 `chapters` 包含的章节做纯函数瘦身（不改动传入数据，也不改动数据库）：`level0_full` 条目只保留 `chapter_id`、`title`、`summary_200`、`unresolved_threads`；`level1_summaries` 条目去掉 `claims`；被略去的章节、`level2`、`level3` 以及 N3、N6、N7、N9、N10 的历史全部保持原样。已不再向 N5、N8 传递 `recent_facts`（最近几章的原文已在 `<earlier_chapters>` 中）。
 
 提示词与生成内容均为英文，面向美国读者；所有节点共用的规则集中在 `agents/prompts.py` 的 `SHARED_RULES`。连续 3 章的最高张力达到 9 时，下一章强制为低张力的“喘息章”。
 
@@ -89,7 +89,7 @@ N8、N9 用 `revision_scope` 决定退回位置：`prose` 只退回 N7，在上�
 
 所有记忆层均通过 `PGPool` 持久化在 PostgreSQL 表中，无本地文件索引：
 
-- **L1（`l1_buffers`、`chapter_summaries`）**：`L1Buffer` 管理滑动窗口（节拍、事件、近期正文）与章节摘要，读取时严格校验 JSONB 列表结构。`L1Compressor` 从 `chapter_summaries` 派生分层压缩历史并写回 `l1_buffers.compressed_history`。
+- **L1（`l1_buffers`、`chapter_summaries`）**：`L1Buffer` 管理滑动窗口（节拍、事件、近期正文）与章节摘要，读取时严格校验 JSONB 列表结构。`L1Compressor` 从 `chapter_summaries` 派生分层压缩历史并写回 `l1_buffers.compressed_history`。数据库仍存完整历史；仅在 `assemble_context` 为收到 `<earlier_chapters>` 原文的环节（N4、N5、N8）组装提示词时，用纯函数对原文包含的章节瘦身：`level0_full` 只留 `chapter_id`、`title`、`summary_200`、`unresolved_threads`，`level1_summaries` 去掉 `claims`；原文被略去的章节、`level2`/`level3` 以及 N3、N6、N7、N9、N10 不受影响。
 - **L2（`l2_documents`、`l2_archives`）**：所有 L2 全局状态必须通过 `L2Store` 读写，每行对应一个 AMS 文档。`TimelineEngine`、`POVRegistry`、`TensionTracker` 保存前均先校验既有行结构，防止静默覆盖损坏数据。默认初始化 13 个模块：`World_Codex`、`Genre_Engine`、`Psycho_Matrix`、`Story_Graph`、`Voice_Fingerprints`、`Prose_Style_Guide`、`QA_Thresholds`、`Thematic_Anchor`、`Visual_DNA`、`Character_Graph`、`Timeline_Engine`、`POV_Registry`、`Tension_Architecture`。线性增长数组超出热窗口后由 `DataLifecycle` 归档至 `l2_archives`。
 - **L3（`l3_chunks`）**：`VectorStore` 基于 `pgvector` 存储 384 维 L2 归一化向量（`BAAI/bge-small-en-v1.5`；只有检索语句加官方查询前缀，段落不加），使用内积算子 `<#>` 与 `vector_ip_ops` 索引，支持 `metadata @>` JSONB 过滤与按章节删除。`L3Index` 复用同一张 `l3_chunks` 表执行关键词检索。应用与检索入口校验模型维度与数据库列维度一致。换模型后旧向量作废：迁移会清空向量但保留段落，检索跳过没有向量的段落，写章节时记录警告；`ai-novel reindex` 在项目锁内用已发布章节重建，单本失败不影响其他书。
 - **检查点（`checkpoints`）**：`CheckpointManager` 保存并原子恢复 `state` 与 `l2_snapshot` JSONB 快照。

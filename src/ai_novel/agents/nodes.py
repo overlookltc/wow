@@ -8,6 +8,7 @@ from ai_novel.agents.self_check import correct_chapter
 from ai_novel.agents.summary_parser import coerce_chapter_summary, split_record
 from ai_novel.factory.quality_gate import open_alert, review_alerts
 from ai_novel.memory.context_assembly import assemble_context
+from ai_novel.memory.earlier_text import EarlierText
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers
 from ai_novel.memory.repeated_phrases import repeated_lines, repeated_phrases, worn_phrases
@@ -22,7 +23,6 @@ LLMType = Callable[[str], str]
 VALID_VERDICTS = ("Pass", "Revise", "Reject")
 # Readers decide in these chapters whether to stay, so the premise must show here.
 OPENING_CHAPTERS = 3
-FACT_CHAPTERS = 5
 
 
 def _normalize_verdict(value: Any) -> str | None:
@@ -159,18 +159,6 @@ def _lies(l2_store: L2Store, chapter_seq: int, *, writer: bool = False) -> dict[
     return {"lies": lies_for_writers(planned) if writer else planned}
 
 
-def _recent_facts(l1_buffer: Any) -> dict[str, Any]:
-    """Facts the last chapters fixed. Summaries leave most of them out, and later chapters must agree."""
-    entries = l1_buffer.get_recent_beat_sheets(limit=FACT_CHAPTERS) if l1_buffer is not None else []
-    facts = []
-    for entry in entries if isinstance(entries, list) else []:
-        beats = entry.get("beat_sheet") if isinstance(entry, dict) else None
-        exact = beats.get("exact_facts") if isinstance(beats, dict) else None
-        if isinstance(exact, list) and exact:
-            facts.append({"chapter_id": entry.get("chapter_id"), "exact_facts": exact})
-    return {"recent_facts": facts} if facts else {}
-
-
 def _held_back(state: ChapterState) -> list[Any]:
     """Turns N4 says belong to later chapters."""
     decision = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
@@ -238,7 +226,7 @@ def _run_review(llm: LLMType, ctx: str, verdict_key: str, reviewer: str) -> dict
 
 
 def make_n4_narrative(
-    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: str = ""
+    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: EarlierText = EarlierText()
 ):
     def n4(state: ChapterState) -> dict[str, Any]:
         # Reader votes injected by the orchestrator before the graph runs.
@@ -289,7 +277,7 @@ def make_n4_narrative(
 
 
 def make_n5_plot(
-    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: str = ""
+    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: EarlierText = EarlierText()
 ):
     def n5(state: ChapterState) -> dict[str, Any]:
         n4_state = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
@@ -298,7 +286,6 @@ def make_n5_plot(
             "chapter_seq": state.chapter_seq,
             "volume_position": _volume_position(l2_store, state.chapter_seq),
             **_lies(l2_store, state.chapter_seq),
-            **_recent_facts(l1_buffer),
             "revise_notes": state.revise_notes,
         }
         # The shared notes only say that something came out too early; the planner may know what.
@@ -494,7 +481,7 @@ def make_self_check(
     llm: LLMType,
     l2_store: L2Store,
     recent_chapters: Sequence[str] = (),
-    earlier_chapters: str = "",
+    earlier_chapters: EarlierText = EarlierText(),
 ):
     """Let the writer correct slips in a new draft before the Beta Reader sees it.
 
@@ -518,7 +505,7 @@ def make_self_check(
         if lines:
             task["repeated_lines"] = lines
         record = state.chapter_summary.model_dump() if state.chapter_summary else None
-        earlier_block = f"<earlier_chapters>\n{earlier_chapters}\n</earlier_chapters>\n\n" if earlier_chapters else ""
+        earlier_block = f"<earlier_chapters>\n{earlier_chapters.text}\n</earlier_chapters>\n\n" if earlier_chapters else ""
         prompt = (
             f"{get_prompt('self-check')}\n\n{earlier_block}<plan>\n"
             f"{json.dumps(task, ensure_ascii=False, sort_keys=True, default=str)}\n</plan>\n\n"
@@ -544,7 +531,7 @@ def make_self_check(
 
 
 def make_n8_beta(
-    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: str = ""
+    llm: LLMType, l2_store: L2Store, l1_buffer: Any, l3_builder: Any, earlier_chapters: EarlierText = EarlierText()
 ):
     def n8(state: ChapterState) -> dict[str, Any]:
         ctx = assemble_context(
@@ -559,7 +546,6 @@ def make_n8_beta(
                 **_book_hook(l2_store, state.chapter_seq),
                 "held_back": _held_back(state),
                 **_lies(l2_store, state.chapter_seq),
-                **_recent_facts(l1_buffer),
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             },
             system_instruction=get_prompt("beta-reader"),

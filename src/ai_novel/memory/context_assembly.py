@@ -1,10 +1,12 @@
 import json
+from collections.abc import Collection
 from typing import Any
 
 
+from ai_novel.memory.earlier_text import EarlierText
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l1_buffer import L1Buffer
-from ai_novel.memory.l3_builder import L3Builder
+from ai_novel.memory.l3_builder import L3Builder, extract_chapter_seq
 from ai_novel.memory.l1_compressor import L1Compressor
 from ai_novel.memory.selector import L0Selector
 
@@ -128,6 +130,37 @@ def _format_l2_slice(name: str, payload: dict[str, Any], agent_id: str = "") -> 
         return f"    <{name}>{payload}</{name}>"
 
 
+_SLIM_LEVEL0_KEYS = ("chapter_id", "title", "summary_200", "unresolved_threads")
+
+
+def slim_history(
+    history: dict[str, Any],
+    included_chapters: Collection[int],
+) -> dict[str, Any]:
+    """Return a copy of leveled L1 history trimmed for chapters shown verbatim in ``earlier_chapters``."""
+    included = frozenset(included_chapters)
+    if not included:
+        return dict(history)
+    slimmed = dict(history)
+    level0 = history.get("level0_full")
+    if isinstance(level0, list):
+        slimmed["level0_full"] = [
+            {key: entry[key] for key in _SLIM_LEVEL0_KEYS if key in entry}
+            if isinstance(entry, dict) and extract_chapter_seq(entry.get("chapter_id")) in included
+            else entry
+            for entry in level0
+        ]
+    level1 = history.get("level1_summaries")
+    if isinstance(level1, list):
+        slimmed["level1_summaries"] = [
+            {key: val for key, val in entry.items() if key != "claims"}
+            if isinstance(entry, dict) and extract_chapter_seq(entry.get("chapter_id")) in included
+            else entry
+            for entry in level1
+        ]
+    return slimmed
+
+
 def assemble_context(
     agent_id: str,
     l2_store: L2Store,
@@ -136,7 +169,7 @@ def assemble_context(
     task_input: dict[str, Any],
     system_instruction: str,
     *,
-    earlier_chapters: str = "",
+    earlier_chapters: EarlierText = EarlierText(),
 ) -> str:
     l1_compressor = L1Compressor(l1_buffer.project_id) if l1_buffer else None
     is_l3builder = isinstance(l3_builder, L3Builder)
@@ -149,7 +182,7 @@ def assemble_context(
     if selector:
         ws = selector.get_working_set(agent_id, task_input)
 
-        l1 = dict(ws.get("l1_history", {}) or {})
+        l1 = slim_history(ws.get("l1_history") or {}, earlier_chapters.chapters)
         if agent_id in {"editor", "beta-reader"} and l1_buffer is not None:
             try:
                 recent_prose = l1_buffer.get_recent_prose(limit=1)
@@ -182,7 +215,7 @@ def assemble_context(
         l2_sections = _legacy_l2(agent_id, l2_store)
         l3_sections = _legacy_l3(agent_id, l1_buffer, task_input)
 
-    earlier_block = f"\n  <earlier_chapters>\n{earlier_chapters}\n  </earlier_chapters>" if earlier_chapters else ""
+    earlier_block = f"\n  <earlier_chapters>\n{earlier_chapters.text}\n  </earlier_chapters>" if earlier_chapters else ""
     xml = f"""<context_assembly>
   <system_instruction>
 {system_instruction}

@@ -1,14 +1,16 @@
 """What each agent may know, and what it still remembers many chapters later."""
 from __future__ import annotations
 
+import ast
+import copy
 import json
 
 import pytest
 
-from ai_novel.agents.prompts import get_prompt
+from ai_novel.agents.prompts import PROMPTS, get_prompt
 from ai_novel.memory.chapter_summary_deriver import derive_chapter_summary
-from ai_novel.memory.context_assembly import assemble_context
-from ai_novel.memory.earlier_text import MAX_EARLIER_WORDS, format_earlier_chapters
+from ai_novel.memory.context_assembly import assemble_context, slim_history
+from ai_novel.memory.earlier_text import MAX_EARLIER_WORDS, EarlierText, format_earlier_chapters
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l1_compressor import AGGREGATE_CHARS, MIN_CHAPTER_CHARS, L1Compressor
 from ai_novel.memory.l2_store import L2Store
@@ -21,25 +23,42 @@ from tests.test_chapter_retry import N3, N4, N5, N6, N8_PASS, N9_PASS, N10, Reco
 from tests.test_english_prompt_pipeline import _tasks
 
 
-def _write(orch, pid: str, seq: int, facts: object = None) -> RecordingLLM:
-    beats = json.dumps({**json.loads(N5), "chapter_id": f"CH_{seq:03d}", "exact_facts": facts or []})
-    orch.llm = llm = RecordingLLM([N4, beats, N3, N6, "prose", N8_PASS, N9_PASS, N10])
+def _publish(orch, pid: str, seq: int, prose: str) -> RecordingLLM:
+    orch.llm = llm = RecordingLLM([N4, N5, N3, N6, prose, N8_PASS, N9_PASS, N10])
     orch.final_commit(pid, orch.run_chapter_for_project(pid, seq))
     return llm
 
 
-# ── exact facts ───────────────────────────────────────────────────────
+def _earlier_block(prompt: str) -> str:
+    return prompt.split("<earlier_chapters>\n", 1)[1].split("\n  </earlier_chapters>", 1)[0]
+
+
+def _agent_prompts(llm: RecordingLLM) -> dict[str, str]:
+    by_agent: dict[str, str] = {}
+    for prompt in llm.prompts:
+        name = "check" if prompt.startswith(get_prompt("self-check")) else prompt.split("You are Agent ")[1].split(":", 1)[0]
+        by_agent[name] = prompt
+    return by_agent
+
+
+# ── earlier facts ─────────────────────────────────────────────────────
 
 def test_facts_fixed_in_earlier_chapters_reach_the_planner_and_the_reviewer(pg_pool):
     orch, pid = new_project()
-    assert "recent_facts" not in _tasks(_write(orch, pid, 1, ["The stamp is green."]), "Agent 5")[0]
-    _write(orch, pid, 2)
-    llm = _write(orch, pid, 3, ["Nora is 34."])
-    known = [{"chapter_id": "CH_001", "exact_facts": ["The stamp is green."]}]
-    assert _tasks(llm, "Agent 5")[0]["recent_facts"] == known
-    assert _tasks(llm, "Agent 8")[0]["recent_facts"] == known
-    for agent in ("plot-architect", "beta-reader"):
-        assert "recent_facts" in get_prompt(agent)
+    orch.confirm_project(pid, preferred_time_window=None, max_chapters_per_day=9)
+    ch1_prose = "Opening 1.\n\nThe harbor stamp is green.\n\n" + ("Middle padding sentence. " * 150) + "\n\nEnding 1."
+    ch1 = _publish(orch, pid, 1, ch1_prose)
+    ch2 = _publish(orch, pid, 2, "Opening 2.\n\nNothing about ink.\n\nEnding 2.")
+    ch3 = _publish(orch, pid, 3, "Opening 3.\n\nEnding 3.")
+
+    by_agent = _agent_prompts(ch3)
+    for name in ("4", "5", "8"):
+        assert "The harbor stamp is green." in _earlier_block(by_agent[name])
+    for llm in (ch1, ch2, ch3):
+        for prompt in llm.prompts:
+            assert "recent_facts" not in prompt
+    for agent in PROMPTS:
+        assert "recent_facts" not in get_prompt(agent), agent
 
 
 # ── the author's direction ────────────────────────────────────────────
@@ -134,26 +153,126 @@ def _words(tag: str, count: int) -> str:
 
 def test_format_earlier_chapters_respects_word_limit_and_exact_boundary():
     assert MAX_EARLIER_WORDS == 60_000
-    assert format_earlier_chapters([]) == ""
+    empty = format_earlier_chapters([])
+    assert empty == EarlierText("", frozenset()) and not empty
+    with pytest.raises(AttributeError):
+        empty.text = "changed"  # type: ignore[misc]
 
     exact = [(n, _words(f"CH{n}TOK", 20)) for n in range(1, 6)]
     rendered = format_earlier_chapters(exact, max_words=100)
-    assert "left out" not in rendered
-    assert all(f"[Chapter {n}]" in rendered and f"CH{n}TOK" in rendered for n in range(1, 6))
+    assert rendered.chapters == frozenset({1, 2, 3, 4, 5})
+    assert "left out" not in rendered.text
+    assert all(f"[Chapter {n}]" in rendered.text and f"CH{n}TOK" in rendered.text for n in range(1, 6))
 
     over = [(n, _words(f"CH{n}TOK", 20)) for n in range(1, 9)]
     trimmed = format_earlier_chapters(over, max_words=100)
+    assert trimmed.chapters == frozenset({1, 2, 3, 7, 8})
     for kept in (1, 2, 3, 7, 8):
-        assert f"[Chapter {kept}]" in trimmed and f"CH{kept}TOK" in trimmed
+        assert f"[Chapter {kept}]" in trimmed.text and f"CH{kept}TOK" in trimmed.text
     for gone in (4, 5, 6):
-        assert f"CH{gone}TOK" not in trimmed
-    assert "Chapters 4 to 6 are left out here. The history has their summaries." in trimmed
+        assert f"CH{gone}TOK" not in trimmed.text
+    assert "Chapters 4 to 6 are left out here. The history has their summaries." in trimmed.text
 
     single_gap = [(n, _words(f"CH{n}TOK", 20)) for n in range(1, 6)]
     one_left_out = format_earlier_chapters(single_gap, max_words=80)
-    assert "Chapter 4 is left out here. The history has its summary." in one_left_out
-    assert "CH4TOK" not in one_left_out
-    assert [f"[Chapter {n}]" in one_left_out for n in (1, 2, 3, 5)] == [True] * 4
+    assert one_left_out.chapters == frozenset({1, 2, 3, 5})
+    assert "Chapter 4 is left out here. The history has its summary." in one_left_out.text
+    assert "CH4TOK" not in one_left_out.text
+    assert [f"[Chapter {n}]" in one_left_out.text for n in (1, 2, 3, 5)] == [True] * 4
+
+
+def test_slim_history_trims_only_included_chapters_without_mutating():
+    full_entry = lambda seq: {  # noqa: E731
+        "chapter_id": f"CH_{seq:03d}",
+        "title": f"Title {seq}",
+        "summary_200": f"Summary {seq}.",
+        "key_events": [{"outcome": f"event {seq}"}],
+        "state_changes": {"character_deltas": [{"id": "PROTAG"}]},
+        "unresolved_threads": [f"thread {seq}"],
+        "new_elements": [f"element {seq}"],
+        "claims": [{"speaker": "Owen", "claim": f"claim {seq}"}],
+    }
+    history = {
+        "level0_full": [full_entry(4), full_entry(5), "stray"],
+        "level1_summaries": [
+            {"chapter_id": "CH_001", "summary": "s1", "claims": [{"speaker": "Owen", "claim": "c1"}]},
+            {"chapter_id": "CH_002", "summary": "s2", "claims": [{"speaker": "Owen", "claim": "c2"}]},
+            {"chapter_id": "CH_003", "summary": "s3"},
+            None,
+        ],
+        "level2_volume_agg": [{"chapter_range": "CH_001 - CH_001", "chapter_count": 1, "aggregate_summary": "agg2"}],
+        "level3_era_agg": [{"chapter_range": "CH_001 - CH_001", "chapter_count": 1, "aggregate_summary": "agg3"}],
+    }
+    before = copy.deepcopy(history)
+
+    slimmed = slim_history(history, {1, 3, 5})
+    assert history == before
+
+    assert slimmed["level0_full"][0] == full_entry(4)
+    assert slimmed["level0_full"][1] == {
+        "chapter_id": "CH_005",
+        "title": "Title 5",
+        "summary_200": "Summary 5.",
+        "unresolved_threads": ["thread 5"],
+    }
+    assert slimmed["level0_full"][2] == "stray"
+    assert slimmed["level1_summaries"] == [
+        {"chapter_id": "CH_001", "summary": "s1"},
+        {"chapter_id": "CH_002", "summary": "s2", "claims": [{"speaker": "Owen", "claim": "c2"}]},
+        {"chapter_id": "CH_003", "summary": "s3"},
+        None,
+    ]
+    assert slimmed["level2_volume_agg"] == history["level2_volume_agg"]
+    assert slimmed["level3_era_agg"] == history["level3_era_agg"]
+
+
+def _prose_with_rich_summary(seq: int) -> str:
+    record = {
+        "chapter_id": f"CH_{seq:03d}",
+        "title": f"Harbor {seq}",
+        "summary_200": f"Nora checks dock {seq}.",
+        "key_events": [{"event_type": "clue", "characters_involved": ["Nora"], "location": "Dock", "outcome": f"found {seq}"}],
+        "state_changes": {
+            "character_deltas": [{"id": "Nora", "stress_level": "1→2", "location_change": "inn→dock"}],
+            "location_deltas": [],
+            "seed_deltas": [],
+        },
+        "unresolved_threads": [f"Who locked gate {seq}?"],
+        "new_elements": [f"Brass key {seq} (object): stamped twice."],
+        "claims": [{"speaker": "Owen", "claim": f"I left early on day {seq}."}],
+    }
+    return f"# Chapter {seq}: Harbor {seq}\n\nNora checks dock {seq}.\n\n[SUMMARY_JSON]\n{json.dumps(record)}"
+
+
+def _level0_from_prompt(prompt: str) -> list[dict]:
+    raw = prompt.split("<level0_full>", 1)[1].split("</level0_full>", 1)[0]
+    return ast.literal_eval(raw)
+
+
+def test_chapter_3_slims_history_only_for_agents_with_earlier_text(pg_pool):
+    orch, pid = new_project()
+    orch.confirm_project(pid, preferred_time_window=None, max_chapters_per_day=9)
+    _publish(orch, pid, 1, _prose_with_rich_summary(1))
+    _publish(orch, pid, 2, _prose_with_rich_summary(2))
+
+    db_level0 = L1Compressor(pid).get_leveled_history()["level0_full"]
+    assert len(db_level0) == 2
+    for entry in db_level0:
+        assert {"key_events", "state_changes", "new_elements", "claims"} <= entry.keys()
+
+    ch3 = _publish(orch, pid, 3, _prose_with_rich_summary(3))
+    by_agent = _agent_prompts(ch3)
+    assert {"3", "4", "5", "6", "7", "8", "9", "10"} <= by_agent.keys()
+    assert all("recent_facts" not in prompt for prompt in ch3.prompts)
+
+    slim_keys = {"chapter_id", "title", "summary_200", "unresolved_threads"}
+    for name in ("4", "5", "8"):
+        seen = _level0_from_prompt(by_agent[name])
+        assert [entry["chapter_id"] for entry in seen] == ["CH_001", "CH_002"]
+        assert seen == [{key: entry[key] for key in slim_keys} for entry in db_level0]
+
+    for name in ("3", "6", "7", "9", "10"):
+        assert _level0_from_prompt(by_agent[name]) == db_level0
 
 
 def _publish_padded(orch, pid: str, seq: int, middle_token: str) -> RecordingLLM:
@@ -238,7 +357,7 @@ def test_earlier_chapters_are_not_sent_to_l3_search(pg_pool, monkeypatch):
         l3,
         task_input={"chapter_seq": 3},
         system_instruction="sys",
-        earlier_chapters="UNIQUE-EARLIER-ONLY-TOKEN",
+        earlier_chapters=EarlierText("UNIQUE-EARLIER-ONLY-TOKEN", frozenset({1})),
     )
     assert "UNIQUE-EARLIER-ONLY-TOKEN" in ctx
     assert queries and all("UNIQUE-EARLIER-ONLY-TOKEN" not in q for q in queries)

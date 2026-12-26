@@ -1,10 +1,22 @@
 """Format earlier published chapters for planner and reviewer context."""
 from __future__ import annotations
 
+from dataclasses import dataclass
 from typing import Sequence
 
 MAX_EARLIER_WORDS = 60_000
 OPENING_CHAPTERS = 3
+
+
+@dataclass(frozen=True)
+class EarlierText:
+    """Formatted published text of earlier chapters and the chapter numbers included verbatim."""
+
+    text: str = ""
+    chapters: frozenset[int] = frozenset()
+
+    def __bool__(self) -> bool:
+        return bool(self.text)
 
 
 def _format_chapter(seq: int, text: str) -> str:
@@ -22,13 +34,13 @@ def format_earlier_chapters(
     chapters: Sequence[tuple[int, str]],
     *,
     max_words: int = MAX_EARLIER_WORDS,
-) -> str:
-    """Render ``(seq, content)`` pairs into one labeled block within ``max_words``.
+) -> EarlierText:
+    """Render ``(seq, content)`` pairs into an ``EarlierText`` within ``max_words``.
 
     Keeps every chapter when the total word count is within ``max_words``.
     When over the limit, keeps the opening three chapters and as many of the
     most recent whole chapters as fit, noting any omitted middle range.
-    Returns an empty string when there are no earlier chapters.
+    Returns an empty ``EarlierText`` when there are no earlier chapters.
     """
     items = [
         (seq, cleaned, len(cleaned.split()))
@@ -36,9 +48,12 @@ def format_earlier_chapters(
         if isinstance(content, str) and (cleaned := content.strip())
     ]
     if not items:
-        return ""
+        return EarlierText()
     if sum(words for _, _, words in items) <= max_words:
-        return "\n\n".join(_format_chapter(seq, text) for seq, text, _ in items)
+        return EarlierText(
+            "\n\n".join(_format_chapter(seq, text) for seq, text, _ in items),
+            frozenset(seq for seq, _, _ in items),
+        )
 
     kept_head: list[tuple[int, str, int]] = []
     used = 0
@@ -65,4 +80,7 @@ def format_earlier_chapters(
     if omitted:
         parts.append(_omission_note(omitted))
     parts.extend(_format_chapter(seq, text) for seq, text, _ in tail)
-    return "\n\n".join(parts)
+    return EarlierText(
+        "\n\n".join(parts),
+        frozenset(seq for seq, _, _ in (*kept_head, *tail)),
+    )

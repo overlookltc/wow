@@ -7,6 +7,7 @@ from ai_novel.agents.nodes import (
     make_n6_dialog, make_n7_editor, make_n8_beta, make_n9_critic,
     make_n10_cover, make_self_check, character_veto, veto_reason,
 )
+from ai_novel.memory.earlier_text import EarlierText
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l3_builder import L3Builder
@@ -39,7 +40,7 @@ def build_chapter_factory(
     l1_buffer: L1Buffer,
     l3_builder: L3Builder,
     recent_chapters: Sequence[str] = (),
-    earlier_chapters: str = "",
+    earlier_chapters: EarlierText = EarlierText(),
 ):
     """Build the graph for one chapter.
 
