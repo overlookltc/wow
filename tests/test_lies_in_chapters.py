@@ -131,6 +131,29 @@ def test_characters_speak_only_of_what_they_know():
     assert "only of what they saw or were told" in get_prompt("beta-reader")
 
 
+def test_lies_and_clues_read_naturally():
+    for agent, rule in (
+        ("narrative-designer-init", "Write `claim` as reported speech"),
+        ("narrative-designer-init", "best-known date, number, or name off a clue"),
+        ("narrative-designer", "Never argue that it has nothing to do with"),
+        ("narrative-designer", "or what they do about it"),
+        ("plot-architect", "write it in reported speech as"),
+        ("plot-architect", "or what they do about it"),
+        ("editor", "never argues why the detail does not matter"),
+        ("editor", "or what they do about it"),
+        ("self-check", "may explain away or act on a `clue`"),
+        ("beta-reader", "argues why the detail does not matter"),
+        ("beta-reader", "may be explained away or asked about"),
+    ):
+        assert rule in get_prompt(agent), (agent, rule)
+
+
+def test_dialogue_uses_short_everyday_names():
+    assert "name a thing the short way" in get_prompt("dialog-specialist")
+    assert '"that night"' in get_prompt("dialog-specialist")
+    assert "Nobody says a full date" in get_prompt("editor")
+
+
 def test_book_plan_spreads_clues_and_keeps_private_things_private():
     prompt = get_prompt("narrative-designer-init")
     assert "at most two steps" in prompt and "do not display it to customers" in prompt
