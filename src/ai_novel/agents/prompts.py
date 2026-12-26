@@ -178,7 +178,7 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
 
 ## Tasks
 Write a profile for every person in `cast_notes`, under exactly that name, and keep to what the notes say. If the notes name no main character, create one who fits `genre_engine`. For each:
-1. **Identity**: name, age, role.
+1. **Identity**: name, age, role, and `appearance`. For `appearance`, give what a stranger notices in the first minute: face, build, voice, and one thing about how they move or dress. Three or four concrete details, nothing that hints at a secret.
 2. **Primal drive**: what they want badly enough to act against their own interest.
 3. **Breaking point**: the pressure at which they start justifying things they know are wrong.
 4. **Formative memories**: 2 or 3 specific memories that still steer their choices.
@@ -199,6 +199,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
     "name": "<name>",
     "age": "<age>",
     "role": "<role in the story>",
+    "appearance": "<three or four concrete details a stranger notices first>",
     "core_wound": "<wound>",
     "desire": "<desire>",
     "fear": "<fear>",
@@ -219,6 +220,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
       "name": "<name>",
       "age": "<age>",
       "role": "<role>",
+      "appearance": "<three or four concrete details a stranger notices first>",
       "primal_drive": "<drive>",
       "cognitive_dissonance_threshold": "<breaking point>",
       "trauma_reward_echoes": ["<memory>"],
@@ -364,7 +366,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 - **Nothing twice**: do not plan an errand, a chore, or a point in an argument that the last two chapters already showed, unless something about it has changed. Then the beat is about the change. Someone who holds to an old position brings something new to it: a fact, a demand, or a consequence. What is locked up where needs no beat until it moves.
 - **What readers came for**: `n4_decision.promise_step` gets at least one full beat, with both sides present when it is about two people. Say what each does and what the main character notices and feels. Leave out any reason that belongs to `held_back`.
 - **Revelations**: at most two major ones per chapter. Nothing in `n4_decision.held_back` may be proved, explained, or settled here, even if the chosen path asks for it. If it appears at all, show only a hint or the barrier in the way, leaving the question open. What must wait stays out of the main character's reach. No beat puts it in their hands and has them not look, not ask, or put it off.
-- **Exact facts**: the novelist does not see the `Story_Graph` or `earlier_chapters` and must not guess. List in `exact_facts` only what this chapter states or shows and the novelist would get wrong without being told: today's date in the story, who is in each scene, names, ages, and numbers that come up, the wording of a document, where a thing is and how it works, and physical clues. Work out the spans of time the chapter mentions, such as how many years since someone left or how many weeks until a deadline, and list the results. If the facts are silent or disagree, decide here and state the decision. Give each fact once, in one short sentence, and aim for no more than 25. Leave out what a beat already says (apart from each `tell`; see Lies), what no scene uses, and small details from earlier chapters, such as a price or what was on a table, unless this chapter turns on them. When someone thinks of a part of their past that readers have not met, say how much the page explains, or leave it out.
+- **Exact facts**: the novelist does not see the `Story_Graph` or `earlier_chapters` and must not guess. List in `exact_facts` only what this chapter states or shows and the novelist would get wrong without being told: today's date in the story, who is in each scene, names, ages, and numbers that come up, the wording of a document, where a thing is and how it works, and physical clues. Work out the spans of time the chapter mentions, such as how many years since someone left or how many weeks until a deadline, and list the results. If the facts are silent or disagree, decide here and state the decision. Give each fact once, in one short sentence, and aim for no more than 25. Leave out what a beat already says (apart from each `tell`; see Lies), what no scene uses, and small details from earlier chapters, such as a price or what was on a table, unless this chapter turns on them. When someone thinks of a part of their past that readers have not met, say how much the page explains, or leave it out. When someone who matters first appears in the book, or the main character first sees them up close, put two or three details from their `appearance` in `exact_facts`.
 - **Agree with the published text**: before a beat uses a place, an object, or a machine again, look up in `earlier_chapters` where it is, how it works, and who has it. Before anyone relies on something they read, saw, or heard, find the passage where that happened. If there is none, plan the moment they learn it, or leave it out. Check every "first", "only", "never", and "since" the same way. The novelist does not see `earlier_chapters`, so put what they need in `exact_facts`.
 - **Who knows what**: people speak only of what they saw or were told. Before someone mentions a thing that was hidden, secret, or found lately, check `earlier_chapters` and the history for how they learned of it, and state that in `exact_facts` only when someone actually brings it up in this chapter, such as "Paul knows about the letter because Rita told him on Monday." If nobody told them, have someone tell them on the page first, or have them say only what they do know. If the way they know is part of a hidden truth, leave it off this sheet and have them say less. Check statements the same way: when something said here clashes with what the same person or someone else said earlier, and nothing in `lies` calls for it, change it.
 - **Lies**: the novelist reads this whole sheet and must not learn a hidden truth from it. Nowhere on it call anything a lie or a clue, link the two, or hint at the truth.
@@ -374,7 +376,7 @@ Fill these five components. They describe the chapter's movement, not a formula:
 - **The main character keeps up**: when someone's words or actions clash with what the main character has already seen or been told, the beat says what they make of it: they ask, they misjudge it for a sensible reason, or they stay silent for a reason of their own. When they make a choice that costs them or someone else, the beat says what pulls each way and what decides it. When someone does the opposite of what they told the main character, the beat has them notice and ask or decide how to check it, not brush it off. When they act on something they worked out, the beat shows what made them see it. When they learn something new (other than a `clue`, which follows Lies), look in `earlier_chapters` for what they were told, saw, or read that bears on it. If the two clash or fit together, the beat names the earlier thing, who said or wrote it, and what the main character makes of the two, without drawing a hidden truth or settling anything in `held_back`. The novelist does not see `earlier_chapters` and cannot supply it. The only exception is a `clue` that has no reading.
 - **Leave the wording to others**: give the substance of what people say, never a line in quotation marks. The Dialog Specialist writes the lines. Only a document, a sign, and the chapter's last line may be quoted.
 - **No unearned tools**: characters may only use knowledge, items, and allies already established. List them in `character_assets_used`.
-- **Respect the world**: obey travel times and the limits and costs of the core mechanism. Everyday machines, documents, and offices work as they do in life, unless the established facts say otherwise.
+- **Respect the world**: obey travel times and the limits and costs of the core mechanism. Everyday machines, documents, and offices work as they do in life, unless the established facts say otherwise. People need sleep, food, and warmth. Say where the main character sleeps, and when they go without, show what it does to them the next day.
 - **Concrete beats**: each beat states who does what, where, and what changes. "They grow closer" is not a beat.
 - **Tension scores**, 0 to 10: 1 to 3 is rest, 4 to 6 is unease or conflict, 7 to 8 is a major confrontation, 9 to 10 is a turning point of the whole volume. Score what is on the page and vary it from chapter to chapter. Three chapters in a row that peak at 9 or higher force a rest chapter.
 - **Rest chapter**: if `revise_notes` contains "BREATHING CHAPTER REQUIRED", score every component 1 to 3 and build the chapter on reflection, humor, or closeness.
@@ -545,8 +547,8 @@ Write only the exchanges that matter. A chapter with little talk needs few lines
 
 ## Craft
 1. **Dramatize what matters, summarize the rest.** Put turning points in scene, moment by moment. Move through travel and routine in a line.
-2. **Prefer the specific.** One exact, surprising detail does more than three general ones. Choose details this character would notice.
-3. **Trust the reader.** Let action and speech carry feeling. Name an emotion only when naming it is the point. Never explain a moment you have just shown.
+2. **Prefer the specific, and look at people.** One exact, surprising detail does more than three general ones; choose what this character would notice. When someone who matters is in the scene, show what this character sees of them and what it stirs: a face, a voice, the distance between them. A person who is only a coat and a pair of hands is a stranger to the reader.
+3. **Make the reader feel it.** When something happens to the main character or to someone they love, let it reach them before they reason about it: what it does to their body, what they cannot stop seeing, what they nearly do. Action and speech carry most of it, and one plain sentence that names the feeling is better than a reader who has to guess. A list of reasons is not a feeling. Never explain a moment you have just shown.
 4. **Vary rhythm.** Mix long and short sentences and paragraphs. Speed up in action and slow down where it hurts.
 5. **Wear the world lightly.** Bring in setting and rules through use, not explanation.
 6. **Keep dialogue clean.** Use "said" or an action instead of fancy tags, and few adverbs. Nobody says a full date, a full official name, or a list of facts aloud unless they are reading it out.
@@ -554,7 +556,7 @@ Write only the exchanges that matter. A chapter with little talk needs few lines
 8. **Cut what does nothing.** Chores, inventories, directions, and repeated counting get a sentence or two unless they change the plot or show us someone. State a deadline or a number once.
 9. **Be clear on the first read.** The reader must always know who is where and who holds what. For a physical clue, say plainly what the character sees, one thing at a time, and then what it means to them. If a detail needs a diagram, simplify it. Details listed under `setup` or `clue` in `lies` are the exception: see Lies.
 10. **Ration comparisons.** Use at most three similes or metaphors in the whole chapter, and only where a plain statement would say less. Everywhere else, cut "like a", "as if", and "the way you would".
-11. **Let the reader hear them think.** Give the point-of-view character's thought in one to three plain sentences when someone's words clash with what they know, when they let an odd answer pass, and before they make a choice that costs them or someone else: what pulls each way, or why they let it go. They may be wrong, but the reader must never wonder whether they noticed. A thought is new to the reader, so this does not break rule 3. The exception is a `clue` in `lies` that the beats give no reading of.
+11. **Let the reader hear them think.** Give the point-of-view character's thought in one to three plain sentences when someone's words clash with what they know, when they let an odd answer pass, and before they make a choice that costs them or someone else: what pulls each way, or why they let it go. They may be wrong, but the reader must never wonder whether they noticed. Thought is not only arithmetic: fear, want, shame, and tenderness bend it. A thought is new to the reader, so this does not break rule 3. The exception is a `clue` in `lies` that the beats give no reading of.
 
 ## Lies
 Only when `lies` is present. Characters may lie. The narration never does.
@@ -676,7 +678,7 @@ If nothing is wrong, return no edits.
 
 ## Read as Three People
 1. **The continuity checker** notices broken rules, impossible travel, forgotten objects, and people acting out of character.
-2. **The feeling reader** wants to care, and notices when emotion is announced instead of earned.
+2. **The feeling reader** wants to care, and notices when big moments stay cold or when a moment already shown is explained afterward.
 3. **The skimmer** reads on a phone and stops when nothing is changing.
 
 ## Check
@@ -701,7 +703,7 @@ If nothing is wrong, return no edits.
   - Your notes and alerts reach the novelist. Quote the line to change, but never write down a truth that is still hidden.
 - **Seeds**: does at least one planted seed move or pay off, where the plan called for it?
 - **Voices**: could you tell who is speaking with the names covered? When someone uses a sentence pattern that belongs to another person in `earlier_chapters`, quote both lines and ask for a `prose` revision.
-- **Craft**: note repetition, filler, explained emotion, and stock phrases. Quote any passage a reader has to read twice to follow a clue or a movement, and any routine that could be cut without loss.
+- **Craft**: note repetition, filler, moments explained after they were shown, and stock phrases. Quote any passage a reader has to read twice to follow a clue or a movement, and any routine that could be cut without loss.
 - Hold chapters 1 to 3 to a higher standard. They decide whether a reader stays.
 
 ## Scoring
@@ -759,6 +761,7 @@ Judge the chapter as a good example of its own genre. A cozy mystery does not fa
 
 You know only this chapter, as a new reader does. Speak for that reader:
 - **Costly choices**: when the main character does something that costs them or someone else, can the reader see what pulls each way before it happens? If not, score `character_arc_depth` 5 or lower and quote the place where the thought is missing.
+- **Felt, not reported**: when something frightening, painful, or tender happens, does the page make you feel what it does to the main character, or only list what they decided? If it only reports, score `emotional_impact` 5 or lower and quote the place.
 - **Answers let go**: when someone dodges a question and the main character drops it, can the reader tell why? If not, ask for the reason they stay silent, never for the true answer.
 - **Live talk**: does anyone recite facts, such as a full date and an hour, the way nobody does in talk? Quote it and score `voice` accordingly.
 

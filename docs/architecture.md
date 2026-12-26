@@ -72,7 +72,7 @@ N8、N9 用 `revision_scope` 决定退回位置：`prose` 只退回 N7，在上�
 
 **前文原文**（`memory/earlier_text.py`）：每次只查询一次本书在本章之前已发布的正文（按章号升序），最近三章供重复检查使用，全部章节整理为不可变的 `EarlierText(text, chapters)`（`text` 为 `<earlier_chapters>` 内容，每章前标明 `[Chapter N]`，上限 60,000 个英文单词；超出时保留开头三章和尽量多的最近整章，中间被略去的章节写明由历史摘要代替；`chapters` 为原文包含的章号集合）。只有 N4、N5、自查和 N8 能看到原文；N3、N6、N7、N9、N10 不看（N7 不看是为了防止照抄旧句子，所需事实由 N5 写进 `exact_facts`）。`<earlier_chapters>` 紧跟在 `<system_instruction>` 之后，不放入 `task_input`，这样返工时前缀不变便于缓存，也不会混入 L3 检索词。在 `assemble_context` 组装上下文时，只对拿到原文的 N4、N5、N8、且只对 `chapters` 包含的章节做纯函数瘦身（不改动传入数据，也不改动数据库）：`level0_full` 条目只保留 `chapter_id`、`title`、`summary_200`、`unresolved_threads`；`level1_summaries` 条目去掉 `claims`；被略去的章节、`level2`、`level3` 以及 N3、N6、N7、N9、N10 的历史全部保持原样。已不再向 N5、N8 传递 `recent_facts`（最近几章的原文已在 `<earlier_chapters>` 中）。
 
-提示词与生成内容均为英文，面向美国读者；所有节点共用的规则集中在 `agents/prompts.py` 的 `SHARED_RULES`。连续 3 章的最高张力达到 9 时，下一章强制为低张力的“喘息章”。
+提示词与生成内容均为英文，面向美国读者；所有节点共用的规则集中在 `agents/prompts.py` 的 `SHARED_RULES`。建书时人物设定会在 `Psycho_Matrix` 中为主角和配角保存 `appearance`（三四处陌生人第一眼注意到的具体细节）；因 N7 不读取 `Psycho_Matrix`，由 N5 在重要人物首次出场或主角第一次近距离看见对方时将其中的两三处转写入 `exact_facts`，并交代睡处与缺觉饥寒的后果；N7 写出人物的直观感受和眼前的人，而非只列利弊清单；N9 发现关键时刻只汇报决定而不让读者感到冲击时，将 `emotional_impact` 压到不超过 5。连续 3 章的最高张力达到 9 时，下一章强制为低张力的“喘息章”。
 
 质量门控 `src/ai_novel/factory/quality_gate.py` 使用 `math.isfinite` 校验所有分数，拒绝 `bool`、非数值、`NaN`、`Infinity` 与 `-Infinity`。以下任一条件均判失败：
 

@@ -85,3 +85,24 @@ def test_init_phase_proposal_handles_non_list_metadata():
     text = runner.run("non list")
     assert "- TBD" in text
     assert "Volume 1 Outline (10 chapters)" in text
+
+
+def test_init_phase_preserves_character_appearance():
+    protag_look = "Sharp jaw, broad shoulders, low voice, favors a worn wool coat."
+    support_look = "Tall and slight, ink-stained fingers, brisk walk, dry laugh."
+    responses = [
+        '{"genre": "mystery", "title_candidates": ["A", "B", "C"], "logline": "x"}',
+        '{"setting": "A rainy port town"}',
+        '{"arc": "truth", "volume_structure": [{"volume": 1, "chapters": 10}], "themes": ["trust"]}',
+        (
+            '{"protagonist": {"name": "Nora", "age": "32", "role": "clerk", '
+            f'"appearance": "{protag_look}"}}, '
+            '"supporting": [{"name": "Dale", "age": "40", "role": "skipper", '
+            f'"appearance": "{support_look}"}}], "relationship_web": "Old neighbors."}}'
+        ),
+    ]
+    runner = InitPhaseRunner("init_appearance", FakeLLM(responses))
+    runner.run("port town mystery")
+    psycho = runner.l2.read_payload("Psycho_Matrix")
+    assert psycho["protagonist"]["appearance"] == protag_look
+    assert psycho["supporting"][0]["appearance"] == support_look

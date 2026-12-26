@@ -354,6 +354,23 @@ def test_prompts_plan_and_check_what_readers_came_for():
     assert "Never ask for anything in `held_back` to come sooner" in n8 and "a small true step is enough" in n8
 
 
+def test_prompts_ask_for_feeling_and_appearance():
+    n3_init = get_prompt("character-psychologist-init")
+    assert "`appearance`" in n3_init and n3_init.count('"appearance":') == 2
+    n5 = get_prompt("plot-architect")
+    assert "from their `appearance` in `exact_facts`" in n5
+    assert "People need sleep, food, and warmth." in n5
+    n7 = get_prompt("editor")
+    assert "**Make the reader feel it.**" in n7
+    assert "coat and a pair of hands" in n7
+    assert "not only arithmetic" in n7
+    assert "Never explain a moment you have just shown." in n7
+    n8 = get_prompt("beta-reader")
+    assert "explained emotion" not in n8 and "announced instead of earned" not in n8
+    n9 = get_prompt("book-critic")
+    assert "**Felt, not reported**" in n9 and "score `emotional_impact` 5 or lower" in n9
+
+
 def test_early_reveal_is_a_reason_for_the_next_attempt():
     report = {"verdict": "Reject", "scores": {}, "early_reveal_alert": "The forgery is proved in chapter 2."}
     outcome = evaluate_attempt({"n7_prose": "text", "n8_beta_report": report})
