@@ -5,7 +5,7 @@ import json
 
 import pytest
 
-from ai_novel.agents.prompts import get_prompt
+from ai_novel.agents.prompts import PROMPTS, get_prompt
 from ai_novel.memory.l1_buffer import L1Buffer
 from ai_novel.memory.l1_compressor import L1Compressor
 from ai_novel.memory.l2_store import L2Store
@@ -101,7 +101,7 @@ def test_clue_that_plainly_clashes_gets_a_wrong_explanation():
     # A flat ban on reacting made a narrator square a notice while the page beside it broke someone's story.
     for agent, rule in (("narrative-designer", "`clue_readings`"), ("plot-architect", "`clue_readings`"),
                         ("editor", "one whose beat says what the character takes it for"),
-                        ("self-check", "or a reading in its beat"), ("beta-reader", "or a reading in its beat"),
+                        ("self-check", "or a reading in its beat"), ("beta-reader", "reaction that the beat gives to a clue"),
                         ("beta-reader", "sensible wrong explanation")):
         assert rule in get_prompt(agent), (agent, rule)
 
@@ -155,8 +155,8 @@ def test_lies_and_clues_read_naturally():
         ("editor", "never argues why the detail does not matter"),
         ("editor", "or what they do about it"),
         ("self-check", "may explain away or act on a `clue`"),
-        ("beta-reader", "argues why the detail does not matter"),
-        ("beta-reader", "may be explained away or asked about"),
+        ("beta-reader", "argue why the detail does not matter"),
+        ("beta-reader", "Never ask for it to be cut or softened"),
     ):
         assert rule in get_prompt(agent), (agent, rule)
 
@@ -183,7 +183,7 @@ def test_clues_stay_off_main_characters_own_trade_and_belongings():
     assert "before that discovery, or well away from it" in n4
 
     n8 = get_prompt("beta-reader")
-    assert "keep the reading itself" in n8
+    assert "Never ask for it to be cut or softened" in n8
     assert "worse than a clue that is a little too plain" in n8
 
 
@@ -210,6 +210,71 @@ def test_planners_notes_on_the_turn_and_the_clues_stop_at_the_beat_sheet(pg_pool
         assert told == {"5"}, note
     for name in ("3", "6", "7", "8", "9", "check"):
         assert "promise_step" not in by_agent[name]
+        assert "clue_readings" not in by_agent[name]
+
+
+def test_clue_reaction_and_earlier_notes_rules():
+    n4 = get_prompt("narrative-designer")
+    assert "A seed that hints at a lie counts as a `clue` here" in n4
+    assert "What they get wrong is the reason" in n4
+    assert "Never put any part of the truth into the reason" in n4
+    assert "Never set it beside the date, name, or place it touches" in n4
+
+    n5 = get_prompt("plot-architect")
+    assert "The one exception is a contradiction that a reading in `clue_readings`" in n5
+
+    n7 = get_prompt("editor")
+    assert "up to three when the beat has them notice a contradiction" in n7
+    assert "Word each wrong guess differently" in n7
+    assert "- `recent_prose`: the closing passage of the previous chapter. Continue from it in time, place, and mood." in n7
+    assert "— apart from a contradiction in the beat —" not in n7
+    assert ", apart from a contradiction in the beat," in n7
+    assert [agent for agent, text in PROMPTS.items() if "earlier_notes" in text] == ["beta-reader"]
+
+    n8 = get_prompt("beta-reader")
+    assert "`earlier_notes`" in n8
+    assert "Three exceptions:" in n8
+    assert "Ask for the same `setup` or `clue` to be made quieter only once." in n8
+
+
+@pytest.mark.self_check
+def test_earlier_notes_only_carry_beta_feedback_and_only_reach_beta_reader(pg_pool):
+    from ai_novel.factory.chapter_factory import build_chapter_factory
+    from ai_novel.models import ChapterState
+
+    orch, pid = _book([lie()])
+    store = L2Store(pid)
+    l1 = L1Buffer(pid)
+    l3 = L3Builder(pid)
+    nothing = json.dumps({"problems": [], "edits": []})
+    veto = json.dumps({"veto_power_exercised": True, "vetoed_beats": [{"beat": "B1", "reason": "veto-note"}]})
+    revise = json.dumps({
+        **REVIEW,
+        "verdict": "Revise",
+        "revision_scope": "plan",
+        "revision_notes": "Quiet the clue in scene 2.",
+    })
+    llm = RecordingLLM([
+        N4, N5, veto, N5, N3, N6, "draft1", nothing, revise,
+        N5, N3, N6, "draft2", nothing, json.dumps(REVIEW), N9_PASS, N10,
+    ])
+    initial = ChapterState(
+        project_id=pid,
+        chapter_seq=1,
+        revise_notes=["BookCritic: fix tone", "HARD CONSTRAINT: keep calm"],
+    )
+    build_chapter_factory(llm, store, l1, l3).invoke(initial, config={"configurable": {"thread_id": "t-earlier"}})
+
+    beta_tasks = [_task(prompt) for prompt in llm.prompts if "You are Agent 8" in prompt]
+    assert len(beta_tasks) == 2
+    assert "earlier_notes" not in beta_tasks[0]
+    assert beta_tasks[1]["earlier_notes"] == ["Quiet the clue in scene 2."]
+
+    for prompt in llm.prompts:
+        if prompt.startswith(get_prompt("self-check")):
+            assert "earlier_notes" not in prompt
+        elif "You are Agent 8" not in prompt:
+            assert "earlier_notes" not in _task(prompt)
 
 
 def test_plan_gives_the_substance_of_speech_and_the_dialogue_its_words():

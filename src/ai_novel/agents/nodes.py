@@ -24,6 +24,7 @@ VALID_VERDICTS = ("Pass", "Revise", "Reject")
 # Readers decide in these chapters whether to stay, so the premise must show here.
 OPENING_CHAPTERS = 3
 _GENRE_PROMISE_KEYS = ("genre", "sub_genre", "reader_promise", "pacing_notes")
+_BETA_NOTE_PREFIX = "BetaReader: "
 
 
 def _normalize_verdict(value: Any) -> str | None:
@@ -176,6 +177,17 @@ def _held_back(state: ChapterState) -> list[Any]:
     decision = state.n4_narrative_decision if isinstance(state.n4_narrative_decision, dict) else {}
     held_back = decision.get("held_back")
     return held_back if isinstance(held_back, list) else []
+
+
+def _earlier_beta_notes(state: ChapterState) -> dict[str, list[str]]:
+    """Notes N8 itself wrote on earlier drafts of this chapter."""
+    notes = [
+        note[len(_BETA_NOTE_PREFIX):].strip()
+        for note in state.revise_notes
+        if isinstance(note, str) and note.startswith(_BETA_NOTE_PREFIX)
+    ]
+    notes = [note for note in notes if note]
+    return {"earlier_notes": notes} if notes else {}
 
 
 def _character_name(l2_store: L2Store, char_id: str) -> str:
@@ -563,6 +575,7 @@ def make_n8_beta(
                 **_book_hook(l2_store, state.chapter_seq),
                 "held_back": _held_back(state),
                 **_lies(l2_store, state.chapter_seq),
+                **_earlier_beta_notes(state),
                 "beat_sheet": state.n5_beat_sheet.model_dump() if state.n5_beat_sheet else {},
             },
             system_instruction=get_prompt("beta-reader"),
