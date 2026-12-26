@@ -169,6 +169,74 @@ def negated_actions(draft: str) -> list[str]:
     return found[:MAX_NEGATED_ACTIONS] if len(found) > MIN_NEGATED_ACTIONS else []
 
 
+MIN_PET_WORD_COUNT = 3
+MAX_PET_WORDS = 5
+
+_SPLIT_SPEECH_TAG = re.compile(r'([,;:—–])\s*[”"]\s*(?:(?:Mr|Mrs|Ms|Dr|St)\.|[^.!?“”"\n]){1,60},\s*[“"]')
+_SPEECH_SENTENCE_SPLIT = re.compile(r"(?<!\bMr)(?<!\bMrs)(?<!\bMs)(?<!\bDr)(?<!\bSt)[.!?…]+")
+_CLAUSE_SPLIT = re.compile(r"[,;:—–]+|--+")
+_PET_WORD_REPLIES = frozenset({
+    "yes", "yeah", "yep", "yup", "no", "nope", "nah", "ok", "okay", "all right", "alright",
+    "sure", "fine", "maybe", "perhaps", "please", "thanks", "thank you", "sorry",
+    "excuse me", "pardon me", "never mind", "oh", "ah", "uh", "um", "hm", "hmm", "huh",
+    "hey", "hi", "hello", "bye", "goodbye", "of course",
+})
+_PET_SINGLE_STOP = frozenset({
+    "i", "me", "you", "he", "she", "it", "we", "they", "him", "her", "us", "them",
+    "a", "an", "the", "and", "or", "but", "if", "not",
+})
+
+
+def _collect_known_names(body: str, joined: str) -> set[str]:
+    names: set[str] = set()
+    narration = _SPEECH.sub("\n", body)
+    for block in narration.splitlines():
+        for raw in _SENTENCE_SPLIT.split(block):
+            words = _WORD.findall(raw)
+            for at, word in enumerate(words):
+                if at > 0 and _is_name(word):
+                    names.add(_plain(word))
+    for speech in _SPEECH.findall(joined):
+        for sentence in _SPEECH_SENTENCE_SPLIT.split(speech.strip('“”"')):
+            words = _WORD.findall(sentence)
+            for at, word in enumerate(words):
+                if at > 0 and _is_name(word):
+                    names.add(_plain(word))
+    return names
+
+
+def pet_words(draft: str) -> list[str]:
+    """Short addresses or filler phrases repeated at least 3 times in dialogue clauses."""
+    body = _HEADING.sub("", draft)
+    joined = _SPLIT_SPEECH_TAG.sub(r"\1 ", body)
+    known_names = _collect_known_names(body, joined)
+    counts: Counter[str] = Counter()
+    for speech in _SPEECH.findall(joined):
+        for sentence in _SPEECH_SENTENCE_SPLIT.split(speech.strip('“”"')):
+            if len(_WORD.findall(sentence)) <= 2:
+                continue
+            word_offset = 0
+            for clause in _CLAUSE_SPLIT.split(sentence):
+                words = _WORD.findall(clause)
+                start_offset = word_offset
+                word_offset += len(words)
+                if not (1 <= len(words) <= 2):
+                    continue
+                if any(any(ch.isdigit() for ch in w) for w in words):
+                    continue
+                if any((start_offset + idx > 0 and _is_name(w)) or _plain(w) in known_names for idx, w in enumerate(words)):
+                    continue
+                phrase = " ".join(_plain(w) for w in words)
+                if phrase in _PET_WORD_REPLIES or (len(words) == 1 and phrase in _PET_SINGLE_STOP):
+                    continue
+                counts[phrase] += 1
+    ranked = sorted(
+        ((phrase, count) for phrase, count in counts.items() if count >= MIN_PET_WORD_COUNT),
+        key=lambda item: (-item[1], item[0]),
+    )[:MAX_PET_WORDS]
+    return [f"{phrase} ({count})" for phrase, count in ranked]
+
+
 def repeated_phrases(draft: str, chapters: Sequence[str]) -> list[str]:
     """Phrases in the draft that a recent chapter also used, or that the draft itself leans on."""
     here = Counter(_phrases(draft))

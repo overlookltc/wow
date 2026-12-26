@@ -9,14 +9,16 @@ from ai_novel.agents.prompts import get_prompt
 from ai_novel.memory.repeated_phrases import (
     MAX_LINES,
     MAX_NEGATED_ACTIONS,
+    MAX_PET_WORDS,
     MAX_PHRASES,
     negated_actions,
+    pet_words,
     repeated_lines,
     repeated_phrases,
     worn_phrases,
 )
 from tests.test_chapter_retry import N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM
-from tests.test_english_prompt_pipeline import _tasks
+from tests.test_english_prompt_pipeline import _task, _tasks
 from tests.test_lies_in_chapters import _book
 
 DOOR = "She stopped with one hand on the frame."
@@ -211,6 +213,13 @@ def test_prompts_explain_the_lists():
     assert "what they do not do" in get_prompt("editor")
     assert "how the last two chapters ended" in get_prompt("narrative-designer")
     assert "Compare the opening and the ending with those of the last two chapters" in get_prompt("beta-reader")
+    assert "`pet_words`" in get_prompt("self-check") and "its full description once" in get_prompt("self-check")
+    assert "states a time, number, or fact" in get_prompt("self-check")
+    assert "plain names for places and objects" in get_prompt("self-check")
+    assert "A pet word or a form of address marks a voice" in get_prompt("dialog-specialist")
+    assert "at most twice in a chapter" in get_prompt("dialog-specialist")
+    assert "Describe an object fully once" in get_prompt("editor")
+    assert "plain names for places and objects" in get_prompt("editor")
 
 
 # ── negated gestures ──────────────────────────────────────────────────
@@ -300,6 +309,74 @@ def test_self_check_receives_negated_actions_only_above_threshold(pg_pool):
         "His hands had not moved.",
         "He made no move.",
     ]
+
+
+# ── pet words in dialogue ─────────────────────────────────────────────
+
+def test_pet_words_finds_repeated_addresses_and_fillers():
+    draft = "\n\n".join([
+        '"Come along, dear." "Stay right there, dear." "I told you, dear." "No harm done, dear." "Wait here, dear."',
+        '"Now then, let us start." "Now then, take a seat." "Now then, check the list." "Now then, look closer."',
+        '"Look," she said, "we have to go." "Look, I tried to call." "Look, it is getting late."',
+        '"Mind you, keep it quiet." "Mind you, lock the door."',  # only twice: excluded
+    ])
+    assert pet_words(draft) == ["dear (5)", "now then (4)", "look (3)"]
+
+
+def test_pet_words_ignores_names_replies_short_utterances_and_narration():
+    draft = "\n\n".join([
+        "# Chapter 1: Come along, dear.",
+        "I spoke with Nora in the hall. Now then, the rain stopped. Yes, yes, yes.",
+        '"Nora, please open that door." "Nora, please hand me the box." "Nora, please close the window."',
+        '"Come here, Dale." "Look over there, Dale." "Wait by the door, Dale."',
+        '"Yes, I saw the note." "Yes, I told him." "Yes, we left early."',
+        '"No, that is wrong." "No, he stayed home." "No, leave it alone."',
+        '"All right, I will go." "All right, tell me later." "All right, close the book."',
+        '"Okay, we can start." "Okay, stay right there." "Okay, hand it over."',
+        '"Thanks, I owe you one." "Thanks, you saved me." "Thanks, see you soon."',
+        '"Sorry, I forgot that." "Sorry, I was late." "Sorry, it slipped past."',
+        '"Wait." "Wait." "Wait." "Come in." "Come in." "Come in."',
+        '"Wait," she said. "Wait," he said. "Wait," I said.',
+    ])
+    assert pet_words(draft) == []
+    assert pet_words("") == []
+
+
+def test_pet_words_sorts_by_count_then_name_and_caps_at_five():
+    draft = " ".join([
+        *(['"Honey, listen to me."'] * 4),
+        *(['"Listen, I mean it."'] * 3),
+        *(['"Darling, stay put."'] * 3),
+        *(['"Well, let us go."'] * 3),
+        *(['"Friend, hear me out."'] * 3),
+        *(['"Pal, take a breath."'] * 5),
+        *(['"Buddy, step back."'] * 3),
+    ])
+    found = pet_words(draft)
+    assert len(found) == MAX_PET_WORDS
+    assert found == ["pal (5)", "honey (4)", "buddy (3)", "darling (3)", "friend (3)"]
+
+
+@pytest.mark.self_check
+def test_pet_words_only_reach_self_check(pg_pool):
+    orch, pid = _book([])
+    nothing = json.dumps({"edits": []})
+    quiet = _chapter(orch, pid, 1, '"Come along, dear." "Stay right there, dear."', nothing, N8_PASS)
+    loud = _chapter(
+        orch,
+        pid,
+        2,
+        '"Come along, dear." "Stay right there, dear." "I told you, dear." "Now then, let us start."',
+        nothing,
+        N8_PASS,
+    )
+    quiet_plan = _plan(next(p for p in quiet.prompts if p.startswith(get_prompt("self-check"))))
+    loud_plan = _plan(next(p for p in loud.prompts if p.startswith(get_prompt("self-check"))))
+    assert "pet_words" not in quiet_plan
+    assert loud_plan["pet_words"] == ["dear (3)"]
+    for prompt in loud.prompts:
+        if not prompt.startswith(get_prompt("self-check")):
+            assert "pet_words" not in _task(prompt)
 
 
 # ── where the text comes from ─────────────────────────────────────────

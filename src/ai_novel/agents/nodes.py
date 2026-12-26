@@ -11,7 +11,7 @@ from ai_novel.memory.context_assembly import assemble_context
 from ai_novel.memory.earlier_text import EarlierText
 from ai_novel.memory.l2_store import L2Store
 from ai_novel.memory.lie_ledger import lies_for_planners, lies_for_writers
-from ai_novel.memory.repeated_phrases import negated_actions, repeated_lines, repeated_phrases, worn_phrases
+from ai_novel.memory.repeated_phrases import negated_actions, pet_words, repeated_lines, repeated_phrases, worn_phrases
 from ai_novel.memory.seed_manager import locate_volume
 from ai_novel.models import BeatSheet, ChapterState, ChapterSummary
 from ai_novel.utils import extract_json, strip_unstorable_chars
@@ -532,6 +532,9 @@ def make_self_check(
         negated = negated_actions(state.n7_prose)
         if negated:
             task["negated_actions"] = negated
+        pets = pet_words(state.n7_prose)
+        if pets:
+            task["pet_words"] = pets
         record = state.chapter_summary.model_dump() if state.chapter_summary else None
         earlier_block = f"<earlier_chapters>\n{earlier_chapters.text}\n</earlier_chapters>\n\n" if earlier_chapters else ""
         prompt = (
