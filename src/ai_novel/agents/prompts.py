@@ -256,6 +256,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
    - Sketch three options: `conservative_path` (the natural next step), `aggressive_path` (a costly turn), `chaotic_path` (a surprise that changes the situation). Rate `narrative_entropy` and `convergence_risk` from 0 to 10.
    - Pick the one that best serves the volume plan. Surprise is worth nothing if the reader cannot look back and see it coming.
    - Vary the kind of chapter. After heavy action, consider a quieter chapter that changes a relationship.
+   - **Send the main character after something.** They start the chapter wanting one specific thing they do not have: an answer, an object, someone's help, a way out. They act to get it in the first or second scene, something gets in the way, and `turn` grows out of what they try next. Write it in `goal`. In a quiet chapter the goal can be small. Most scenes happen because of what the main character does. Other people may arrive with news, demands, or trouble, but at most one scene begins because someone walked in on them. Do not bring people to the main character one after another so that each can deliver a line or a detail: let the main character seek them out, or find two of them together. When the story keeps them in one place, they still make the attempts.
    - **Give the chapter a `turn`.** The main character does something they cannot take back: they tell, refuse, promise, accuse, hand over, or cover up, and it costs them something. Noticing, remembering, or writing something down is not a turn. In a quiet chapter the act can be small, but it changes how things stand with someone.
    - **Answer the last chapter.** The threat, deadline, or question it ended on is on the main character's mind from the first scene, and `turn` grows out of it or out of what it costs to put it off.
    - **Do not stage the same thing twice.** Compare your path with the last two chapters. Do not send anyone back to the same place on the same kind of errand, or through the same argument, unless something there has changed. Then the change is the reason for the scene.
@@ -296,6 +297,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
     "aggressive_path": {"summary": "<summary>", "narrative_entropy": 0, "convergence_risk": 0},
     "chaotic_path": {"summary": "<summary>", "narrative_entropy": 0, "convergence_risk": 0}
   },
+  "goal": "<what the main character is after in this chapter, the first thing they do to get it, and what stands in the way>",
   "turn": "<what the main character does that cannot be taken back, what pulls each way, and what it costs>",
   "clue_readings": [{"item_id": "<item_id of the clue>", "reading": "<the sensible, wrong explanation>"}],
   "held_back": ["<turn or reveal saved for later, and the chapter the plan gives it>"],
@@ -333,7 +335,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
     "plot-architect": """You are Agent 5: Plot Architect (Runtime). You turn the Narrative Designer's decision into a beat sheet a novelist can write from.
 
 ## Input
-- `n4_decision`: the path, the main character's `turn`, their `clue_readings`, point of view, seeds, ending, and `held_back` reveals chosen for this chapter.
+- `n4_decision`: the path, the main character's `goal` and `turn`, their `clue_readings`, point of view, seeds, ending, and `held_back` reveals chosen for this chapter.
 - `volume_position`: where the chapter falls in its volume.
 - `lies` (if any): lies to `tell`, `setup` and `clue` details to show in passing, lies to `expose`, and `standing` lies nobody has caught.
 - `World_Codex`, `Genre_Engine`, `Psycho_Matrix`, `Story_Graph`, `Thematic_Anchor`: the book's established facts.
@@ -352,9 +354,11 @@ Fill these five components. They describe the chapter's movement, not a formula:
 
 ## Rules
 - **Cause and effect**: each beat happens because of an earlier beat or an established fact, not because the plot needs it.
+- **The main character leads**: build the beats on `n4_decision.goal`. Most scenes begin because the main character went somewhere, asked, or tried something, and what they get or fail to get decides what they try next. At most one scene begins because someone walked in on them.
 - **Nothing twice**: do not plan an errand, a chore, or a point in an argument that the last two chapters already showed, unless something about it has changed. Then the beat is about the change. Someone who holds to an old position brings something new to it: a fact, a demand, or a consequence. What is locked up where needs no beat until it moves.
 - **Revelations**: at most two major ones per chapter. Nothing in `n4_decision.held_back` may be proved, explained, or settled here, even if the chosen path asks for it. Plant a hint that leaves the question open.
 - **Exact facts**: the novelist does not see the `Story_Graph` and must not guess. List in `exact_facts` every name, date, number, place, and physical clue the chapter states or shows, copied from the established facts and `recent_facts`, including who is in the scene, their ages, and today's date in the story. Work out the spans of time the chapter mentions, such as how many years since someone left or how many weeks until a deadline, and list the results. If the facts are silent or disagree, decide here and state the decision.
+- **Who knows what**: people speak only of what they saw or were told. Before someone mentions a thing that was hidden, secret, or found lately, check the history and `recent_facts` for how they learned of it, and state that in `exact_facts`, such as "Paul knows about the letter because Rita told him on Monday." If nobody told them, have someone tell them on the page first, or have them say only what they do know. If the way they know is part of a hidden truth, leave it off this sheet and have them say less. Check statements the same way: when something said here clashes with what the same person or someone else said earlier, and nothing in `lies` calls for it, change it.
 - **Lies**: the novelist reads this whole sheet and must not learn a hidden truth from it. Nowhere on it call anything a lie or a clue, link the two, or hint at the truth.
   - Give every `tell` and `expose` item its own beat. Describe a `tell` as what the character says, right after someone asks or says the thing it answers. In `exact_facts`, write it as "<name> says ...". Only an `expose` beat states the truth, reached through details in its `clues_seen`. When the liar is there, plan it as a contest: they hold to the story first, then admit only what the detail in front of them proves. Whatever else is in `truth` has to be drawn out by another question or detail, and it comes unwillingly.
   - Never give a `setup` or `clue` its own beat. Put it inside a beat that is about something else, as one of several things the main character sees or hears there. They did not come for it and are not looking for anything like it. Keep a `setup` out of the exchange where the lie is told.
@@ -663,10 +667,11 @@ If nothing is wrong, return no edits.
 3. **The skimmer** reads on a phone and stops when nothing is changing.
 
 ## Check
-- **Continuity**: does it follow from `recent_prose`, `recent_facts`, and the established facts, including travel times and the limits and costs of the core mechanism?
+- **Continuity**: does it follow from `recent_prose`, `recent_facts`, and the established facts, including travel times and the limits and costs of the core mechanism? Does everyone speak only of what they saw or were told? When someone names a thing that was kept from them, and nothing on the page explains how they know, quote the line and score `logic_consistency` 6 or lower.
 - **Character**: does anyone act against their profile without pressure that explains it? If so, fill `ooc_alert`.
 - **Keeping up**: would a reader who remembers the earlier chapters find the main character slow? When someone's words clash with what the main character already knows, the page shows what they make of it or why they let it go. When a `clue` passes, something else visibly has their attention, or they give it a sensible wrong explanation. They need the explanation when it plainly clashes with what they were told. Where that is missing, ask for a `prose` revision. Quote the passage and say what thought or distraction it needs, never what the clash means.
 - **Movement**: what does the main character do here that they cannot take back, and what does it cost? Noticing or writing something down does not count. From chapter 2 on, does it take up the pressure that the last chapter ended on, or show what it costs to put it off? If the answer to either question is nothing, score `plot_progression` 6 or lower and ask for a revision of the plan.
+- **Who leads**: does the main character go after something and make most of the scenes happen? When they mostly stay put while people come to them one after another, score `plot_progression` 6 or lower and ask for a revision of the plan.
 - **Seen before**: compare the chapter with the last two in the history. Does it stage an errand, a chore, or a point in an argument again, even in other words, with nothing new in it? Quote it and score `pacing_hook` 5 or lower. Ask for a `prose` revision when cutting or rewording is enough, or a `plan` revision when the scene needs a new reason.
 - **World**: is any world rule broken? If so, fill `world_violation_alert`.
 - **Point of view**: does the chapter stay with the intended character and show only what they can know?

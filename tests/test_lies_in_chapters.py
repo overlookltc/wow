@@ -114,6 +114,23 @@ def test_every_chapter_moves_and_none_is_staged_twice():
         assert all(rule in get_prompt(agent) for rule in rules), agent
 
 
+def test_main_character_leads_the_chapter():
+    for agent, rule in (
+        ("narrative-designer", "**Send the main character after something.**"),
+        ("narrative-designer", '"goal":'),
+        ("plot-architect", "**The main character leads**"),
+        ("plot-architect", "n4_decision.goal"),
+        ("beta-reader", "**Who leads**"),
+    ):
+        assert rule in get_prompt(agent), (agent, rule)
+
+
+def test_characters_speak_only_of_what_they_know():
+    assert "**Who knows what**" in get_prompt("plot-architect")
+    assert "part of a hidden truth, leave it off this sheet" in get_prompt("plot-architect")
+    assert "only of what they saw or were told" in get_prompt("beta-reader")
+
+
 def test_book_plan_spreads_clues_and_keeps_private_things_private():
     prompt = get_prompt("narrative-designer-init")
     assert "at most two steps" in prompt and "do not display it to customers" in prompt
@@ -121,13 +138,14 @@ def test_book_plan_spreads_clues_and_keeps_private_things_private():
 
 def test_planners_notes_on_the_turn_and_the_clues_stop_at_the_beat_sheet(pg_pool, monkeypatch):
     # They are written by an agent that knows the truth.
-    plan = {**json.loads(N4), "turn": "TURN-NOTE", "clue_readings": [{"item_id": "LIE_001:clue1", "reading": "READING-NOTE"}]}
+    plan = {**json.loads(N4), "goal": "GOAL-NOTE", "turn": "TURN-NOTE", "clue_readings": [{"item_id": "LIE_001:clue1", "reading": "READING-NOTE"}]}
     monkeypatch.setitem(globals(), "N4", json.dumps(plan))
     orch, pid = _book([lie()])
     llm = _write(orch, pid, 1)
-    told = {prompt.split("You are Agent ")[1][0] for prompt in llm.prompts
-            if "You are Agent " in prompt and ("TURN-NOTE" in prompt or "READING-NOTE" in prompt)}
-    assert told == {"5"}
+    for note in ("GOAL-NOTE", "TURN-NOTE", "READING-NOTE"):
+        told = {prompt.split("You are Agent ")[1][0] for prompt in llm.prompts
+                if "You are Agent " in prompt and note in prompt}
+        assert told == {"5"}, note
 
 
 def test_plan_gives_the_substance_of_speech_and_the_dialogue_its_words():
