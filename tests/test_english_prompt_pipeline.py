@@ -354,6 +354,27 @@ def test_prompts_plan_and_check_what_readers_came_for():
     assert "Never ask for anything in `held_back` to come sooner" in n8 and "a small true step is enough" in n8
 
 
+def test_prompts_make_romance_pull_felt_without_affecting_other_genres():
+    n4 = get_prompt("narrative-designer")
+    assert "Pull is not trust" in n4
+    assert "in spite of good sense" in n4
+    assert "changes how they feel about that person" in n4
+    assert "what we now know, or now doubt" in n4
+    assert "When `genre_promise` is a romance" in n4
+
+    n5 = get_prompt("plot-architect")
+    assert "moment of pull its own space" in n5
+    assert "nothing to do with the task" in n5
+
+    n7 = get_prompt("editor")
+    assert "slow down and stay there" in n7
+    assert "want something they should not" in n7
+
+    n8 = get_prompt("beta-reader")
+    assert "Trust or teamwork alone does not count" in n8
+    assert "one charged moment is enough" in n8
+
+
 def test_prompts_ask_for_feeling_and_appearance():
     n3_init = get_prompt("character-psychologist-init")
     assert "`appearance`" in n3_init and n3_init.count('"appearance":') == 2
