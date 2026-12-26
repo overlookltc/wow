@@ -172,6 +172,21 @@ def test_book_plan_spreads_clues_and_keeps_private_things_private():
     assert "at most two steps" in prompt and "do not display it to customers" in prompt
 
 
+def test_clues_stay_off_main_characters_own_trade_and_belongings():
+    n4_init = get_prompt("narrative-designer-init")
+    assert "main character's own clothes, tools, or body" in n4_init
+    assert "what the main character knows best" in n4_init
+
+    n4 = get_prompt("narrative-designer")
+    assert "Mind the order." in n4
+    assert "proof that someone did harm" in n4
+    assert "before that discovery, or well away from it" in n4
+
+    n8 = get_prompt("beta-reader")
+    assert "keep the reading itself" in n8
+    assert "worse than a clue that is a little too plain" in n8
+
+
 @pytest.mark.self_check
 def test_planners_notes_on_the_turn_and_the_clues_stop_at_the_beat_sheet(pg_pool, monkeypatch):
     # They are written by an agent that knows the truth.
