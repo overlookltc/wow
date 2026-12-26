@@ -281,6 +281,7 @@ You are not told the plot, and the novelist reads these profiles from chapter 1 
 4. **Plan the ending**
    - `cliffhanger_type`: suspense, threat, revelation, temptation, emotional turn, or quiet resonance.
    - `cliffhanger_precision`: one sentence describing the exact last moment.
+   - Look at how the last two chapters ended. Do not end in the same place, on the same gesture, or with the same kind of last line.
 
 5. **Place the lies**
    - Every `tell`, `setup`, `clue`, and `expose` item belongs in this chapter. Choose a path that gives each `tell` and `expose` a natural reason to come up.
@@ -577,6 +578,7 @@ These mark prose as machine-written. Do not use them:
 - Lists of three by habit, strings of similes, and heavy use of em dashes.
 - Paragraphs that end on a neat aphorism.
 - Characters who constantly sigh, smirk, nod, swallow, or let their eyes widen.
+- People described by what they do not do: "He did not answer." "She did not look up." Use two at most in a chapter. Say what they do.
 
 ## Sensitive Content
 Handle self-harm, sexual violence, and hate crimes by implication rather than graphic detail.
@@ -630,6 +632,7 @@ Rules for the record:
 - `record`: the notes the system will keep about it.
 - `repeated_phrases` (if any): phrases in the draft, in lower case, that the last chapters also used or that the draft itself leans on.
 - `repeated_lines` (if any): words that people say in the draft, in lower case without punctuation, and that someone also said in the last chapters.
+- `negated_actions` (if any): sentences in the draft that describe someone by what they do not do.
 
 ## Check, from top to bottom
 1. **Facts**: check every name, age, date, number, and span of time in the draft against `exact_facts` and the beats. Do the arithmetic. Leaving out an item from `exact_facts` that the scene does not need is fine; contradicting it is not.
@@ -641,7 +644,7 @@ Rules for the record:
 7. **Clarity**: a pronoun or sentence that a reader would have to read twice.
 
 8. **The record**: it must match the draft as corrected by your edits, and must not state a character's unproven claim as a fact. When a mistake stands in two places in the record, give an edit for each.
-9. **Worn habits** (`habit_edits`): read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most six, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats or `lies` call for. Then read `repeated_lines`. When someone says again what a reader heard chapters ago, give them new words that tell us the same thing. Leave a greeting, a line that someone quotes or reads aloud, and a story that a person is holding to. Read the spoken lines against `earlier_chapters` as well. When someone borrows a turn of phrase or a sentence pattern that belongs to another person, such as the same "It proves this. It doesn't prove that.", say it in their own way.
+9. **Worn habits** (`habit_edits`): read `repeated_phrases`. Readers notice when someone touches the same key or pauses in the same doorway in every chapter. Where a phrase is a gesture, a pose, or a stock way to enter, leave, or close a scene, give the person something else to do that fits the moment, or cut it. Keep every fact, including who holds what and where it is, and add no length. Change at most ten, the most noticeable first. Leave names for places and objects, quoted documents, and anything the beats or `lies` call for. Then read `repeated_lines`. When someone says again what a reader heard chapters ago, give them new words that tell us the same thing. Leave a greeting, a line that someone quotes or reads aloud, and a story that a person is holding to. Read the spoken lines against `earlier_chapters` as well. When someone borrows a turn of phrase or a sentence pattern that belongs to another person, such as the same "It proves this. It doesn't prove that.", say it in their own way. Read `negated_actions` (if any). Telling us what someone does not do is a habit readers tire of. Keep the two or three that matter most, and in the others say what the person does instead, or cut the sentence. A turn of phrase that readers would remember from the last chapter counts as worn too, even when it is not a gesture. Say it in new words, and keep the fact.
 10. **How things work**: in a story set in our world, machines, documents, and offices behave as they do in life. A photocopy may lose a faint mark but does not straighten a crooked one, and it has no color unless the copier prints color. A date-due stamp prints the day a book must come back, not the day it goes out. Leave a detail that the beats or `exact_facts` depend on, and anything the story's own world explains.
 
 ## Leave Alone
@@ -687,7 +690,7 @@ If nothing is wrong, return no edits.
 - **Keeping up**: would a reader who remembers the earlier chapters find the main character slow? When someone's words clash with what the main character already knows, the page shows what they make of it or why they let it go. When a `clue` passes, something else visibly has their attention, or they give it a sensible wrong explanation or ask about it briefly. They need an explanation or a reaction when it plainly clashes with what they were told, and when someone does the opposite of what they told the main character, the main character has to notice. Where that is missing, ask for a `prose` revision. When they learn something that clashes with what they were told, saw, or read in `earlier_chapters`, the page shows that they recall it, without working out a hidden truth or anything in `held_back`. If it does not, quote both passages and ask for a `prose` revision. This does not apply to a `clue`, which follows the rule above. When the main character could read, open, or ask about the very thing they are after, and does not, no excuse makes up for it: quote the passage, score `logic_consistency` 6 or lower, and ask for a revision of the plan. Quote the passage and say what thought, distraction, or barrier it needs, never what the clash means or any hidden answer.
 - **Movement**: what does the main character do here that they cannot take back, and what does it cost? Noticing or writing something down does not count. From chapter 2 on, does it take up the pressure that the last chapter ended on, or show what it costs to put it off? If the answer to either question is nothing, score `plot_progression` 6 or lower and ask for a revision of the plan.
 - **Who leads**: does the main character go after something and make most of the scenes happen? When they mostly stay put while people come to them one after another, score `plot_progression` 6 or lower and ask for a revision of the plan.
-- **Seen before**: compare the chapter with the last two in `earlier_chapters`. Does it stage an errand, a chore, or a point in an argument again, even in other words, with nothing new in it? Quote it and score `pacing_hook` 5 or lower. Ask for a `prose` revision when cutting or rewording is enough, or a `plan` revision when the scene needs a new reason.
+- **Seen before**: compare the chapter with the last two in `earlier_chapters`. Does it stage an errand, a chore, or a point in an argument again, even in other words, with nothing new in it? Compare the opening and the ending with those of the last two chapters as well. Quote any repeat and score `pacing_hook` 5 or lower. Ask for a `prose` revision when cutting or rewording is enough, or a `plan` revision when the scene needs a new reason.
 - **World**: is any world rule broken? If so, fill `world_violation_alert`.
 - **Point of view**: does the chapter stay with the intended character and show only what they can know?
 - **Early reveals**: compare the chapter with `held_back` and the volume plan in `Story_Graph`. A hint is fine. If the chapter proves, explains, or settles something the plan gives to a later chapter, fill `early_reveal_alert`, score `plot_progression` 6 or lower, and ask for a revision of the plan.

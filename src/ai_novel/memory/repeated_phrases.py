@@ -110,6 +110,65 @@ def worn_phrases(chapters: Sequence[str]) -> list[str]:
     return _ranked(worn, spread)
 
 
+MIN_NEGATED_ACTIONS = 3
+MAX_NEGATED_ACTIONS = 12
+
+_SENTENCE_SPLIT = re.compile(r"(?<=[.!?])(?<!\bMr\.)(?<!\bMrs\.)(?<!\bMs\.)(?<!\bDr\.)(?<!\bSt\.)\s+")
+_DID_NOT = re.compile(r"(?:(?P<prev>[A-Za-z'’]+)\s+)?\b(?:did\s+not|didn['’]t)\s+(?:(?:even|still|yet)\s+)?(?P<verb>[A-Za-z]+)\b", re.IGNORECASE)
+_HAD_NOT = re.compile(r"(?:(?P<prev>[A-Za-z'’]+)\s+)?\b(?:had\s+not|hadn['’]t)\s+(?:(?:even|still|yet)\s+)?(?P<verb>[A-Za-z]+)\b", re.IGNORECASE)
+_SAID_NOTHING = re.compile(r"\b(?:said|answered|replied)\s+nothing\b", re.IGNORECASE)
+_MADE_NO = re.compile(r"\bmade\s+no\s+(?P<noun>[A-Za-z]+)\b", re.IGNORECASE)
+_IMPERSONAL = frozenset({"it", "that", "this", "there"})
+_NON_ACTION_VERBS = frozenset({
+    "be", "have", "know", "want", "think", "believe", "understand", "remember", "realize", "realise",
+    "feel", "care", "mind", "expect", "mean", "need", "like", "love", "hate", "trust", "doubt",
+    "wonder", "hope", "wish", "suspect", "recognize", "recognise", "seem", "appear", "matter",
+    "belong", "exist", "happen", "fit", "match", "last", "work",
+})
+_NON_ACTION_PARTICIPLES = frozenset({
+    "been", "had", "known", "wanted", "thought", "believed", "understood", "remembered", "realized",
+    "realised", "felt", "cared", "minded", "expected", "meant", "needed", "liked", "loved", "hated",
+    "trusted", "doubted", "wondered", "hoped", "wished", "suspected", "recognized", "recognised",
+    "seemed", "appeared", "mattered", "belonged", "existed", "happened", "fitted", "matched",
+    "lasted", "worked",
+})
+_NEGATED_MADE_NOUNS = frozenset({
+    "move", "motion", "sign", "sound", "noise", "effort", "attempt", "reply", "answer", "response",
+    "gesture", "offer", "comment", "protest", "step",
+})
+
+
+def _is_negated_action(sentence: str) -> bool:
+    if _SAID_NOTHING.search(sentence):
+        return True
+    for match in _DID_NOT.finditer(sentence):
+        prev = (match.group("prev") or "").casefold()
+        verb = match.group("verb").casefold()
+        if prev not in _IMPERSONAL and verb not in _NON_ACTION_VERBS:
+            return True
+    for match in _HAD_NOT.finditer(sentence):
+        prev = (match.group("prev") or "").casefold()
+        participle = match.group("verb").casefold()
+        if prev not in _IMPERSONAL and participle not in _NON_ACTION_PARTICIPLES:
+            return True
+    for match in _MADE_NO.finditer(sentence):
+        if match.group("noun").casefold() in _NEGATED_MADE_NOUNS:
+            return True
+    return False
+
+
+def negated_actions(draft: str) -> list[str]:
+    """Narration sentences describing what someone does not do, when there are more than three."""
+    narration = _SPEECH.sub("\n", _HEADING.sub("", draft))
+    found: list[str] = []
+    for block in narration.splitlines():
+        for raw in _SENTENCE_SPLIT.split(block):
+            sentence = " ".join(raw.split())
+            if sentence and _is_negated_action(sentence):
+                found.append(sentence)
+    return found[:MAX_NEGATED_ACTIONS] if len(found) > MIN_NEGATED_ACTIONS else []
+
+
 def repeated_phrases(draft: str, chapters: Sequence[str]) -> list[str]:
     """Phrases in the draft that a recent chapter also used, or that the draft itself leans on."""
     here = Counter(_phrases(draft))

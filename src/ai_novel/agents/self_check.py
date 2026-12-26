@@ -11,7 +11,7 @@ MAX_EDIT_WORDS = 120
 CLOSING_PARAGRAPHS = 3
 MAX_CLOSING_GROWTH = 2
 # Replacing worn gestures is a matter of taste, so it stays rare.
-MAX_HABIT_EDITS = 6
+MAX_HABIT_EDITS = 10
 NOT_UNIQUE = "quoted text is missing or not unique"
 MALFORMED = "malformed edit"
 _WORD = re.compile(r"\w+(?:[:.'’-]\w+)*")

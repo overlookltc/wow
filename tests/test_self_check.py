@@ -161,6 +161,7 @@ def test_refused_change_of_gesture_does_not_hold_back_the_record():
 
 
 def test_gestures_change_after_the_facts_and_only_a_few_of_them():
+    assert MAX_HABIT_EDITS == 10
     report = {"edits": [_edit("The bell rang.", "The clock struck.")], "habit_edits": [_edit("The clock struck.", "A clock struck.")]}
     assert "A clock struck." in correct_chapter(GESTURES, None, report)[0]
     text = " ".join(f"Gesture number{n} here." for n in range(MAX_HABIT_EDITS + 2)) + "\n\nA\n\nB\n\nC"

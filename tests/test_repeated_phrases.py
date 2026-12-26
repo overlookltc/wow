@@ -6,7 +6,15 @@ import json
 import pytest
 
 from ai_novel.agents.prompts import get_prompt
-from ai_novel.memory.repeated_phrases import MAX_LINES, MAX_PHRASES, repeated_lines, repeated_phrases, worn_phrases
+from ai_novel.memory.repeated_phrases import (
+    MAX_LINES,
+    MAX_NEGATED_ACTIONS,
+    MAX_PHRASES,
+    negated_actions,
+    repeated_lines,
+    repeated_phrases,
+    worn_phrases,
+)
 from tests.test_chapter_retry import N3, N4, N5, N6, N8_PASS, N9_PASS, N10, RecordingLLM
 from tests.test_english_prompt_pipeline import _tasks
 from tests.test_lies_in_chapters import _book
@@ -198,6 +206,100 @@ def test_prompts_explain_the_lists():
     assert "`repeated_lines`" in get_prompt("self-check")
     assert all("`worn_phrases`" in get_prompt(agent) for agent in ("editor", "dialog-specialist"))
     assert "`repeated_phrases`" in get_prompt("self-check") and '"habit_edits"' in get_prompt("self-check")
+    assert "`negated_actions`" in get_prompt("self-check") and "at most ten" in get_prompt("self-check")
+    assert "A turn of phrase that readers would remember" in get_prompt("self-check")
+    assert "what they do not do" in get_prompt("editor")
+    assert "how the last two chapters ended" in get_prompt("narrative-designer")
+    assert "Compare the opening and the ending with those of the last two chapters" in get_prompt("beta-reader")
+
+
+# ── negated gestures ──────────────────────────────────────────────────
+
+def test_negated_actions_finds_common_forms_only_above_threshold():
+    three = (
+        "He did not answer.\n\n"
+        "She said nothing.\n\n"
+        "His hands had not moved."
+    )
+    assert negated_actions(three) == []
+
+    four = (
+        f"{three}\n\n"
+        "He made no move toward the door."
+    )
+    assert negated_actions(four) == [
+        "He did not answer.",
+        "She said nothing.",
+        "His hands had not moved.",
+        "He made no move toward the door.",
+    ]
+
+    variants = (
+        "He didn't blink. "
+        "She didn’t look up. "
+        "He hadn't turned around. "
+        "She answered nothing. "
+        "He replied nothing. "
+        "I did not know why, and he did not answer. "
+        "She made no reply."
+    )
+    found = negated_actions(variants)
+    assert found == [
+        "He didn't blink.",
+        "She didn’t look up.",
+        "He hadn't turned around.",
+        "She answered nothing.",
+        "He replied nothing.",
+        "I did not know why, and he did not answer.",
+        "She made no reply.",
+    ]
+
+
+def test_negated_actions_skips_dialogue_headings_and_mental_states():
+    text = "\n\n".join([
+        "# Chapter 1: He did not answer.",
+        '"He did not answer. She said nothing."',
+        "“His hands had not moved. He made no move.”",
+        "I did not know where she went.",
+        "I did not want to stay.",
+        "I didn't think he saw me.",
+        "She did not have the key.",
+        "He had not been there since spring.",
+        "It did not matter.",
+        "It made no sense.",
+    ])
+    assert negated_actions(text) == []
+
+
+def test_negated_actions_caps_list_at_max():
+    text = " ".join(f"Person{n} did not answer." for n in range(MAX_NEGATED_ACTIONS + 5))
+    found = negated_actions(text)
+    assert len(found) == MAX_NEGATED_ACTIONS
+    assert found[0] == "Person0 did not answer."
+    assert found[-1] == f"Person{MAX_NEGATED_ACTIONS - 1} did not answer."
+
+
+@pytest.mark.self_check
+def test_self_check_receives_negated_actions_only_above_threshold(pg_pool):
+    orch, pid = _book([])
+    nothing = json.dumps({"edits": []})
+    few = _chapter(orch, pid, 1, "He did not answer. She said nothing. His hands had not moved.", nothing, N8_PASS)
+    many = _chapter(
+        orch,
+        pid,
+        2,
+        "He did not answer. She said nothing. His hands had not moved. He made no move.",
+        nothing,
+        N8_PASS,
+    )
+    plans = [_plan(next(p for p in llm.prompts if p.startswith(get_prompt("self-check")))) for llm in (few, many)]
+    assert "negated_actions" not in plans[0]
+    assert plans[1]["negated_actions"] == [
+        "He did not answer.",
+        "She said nothing.",
+        "His hands had not moved.",
+        "He made no move.",
+    ]
 
 
 # ── where the text comes from ─────────────────────────────────────────
