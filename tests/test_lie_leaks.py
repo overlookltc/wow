@@ -107,12 +107,89 @@ def test_critic_and_character_audit_do_not_read_the_story_plan(pg_pool):
             assert "lie_ledger" not in prompt and "<Story_Graph>" not in prompt
             if agent_id == "book-critic":
                 assert "Who may read the record?" in prompt
+    for cover in (
+        next(p for p in llm.prompts if "You are Agent 10" in p),
+        assemble_context("cover-designer", store, L1Buffer(pid), None, task_input={}, system_instruction=""),
+    ):
+        assert TRUTH not in cover
     assert f"Payoff: {TRUTH}" in llm.prompts[0]
 
 
-def test_character_audit_is_told_that_it_does_not_know():
-    prompt = get_prompt("character-psychologist")
-    assert "You are not told the truth" in prompt and "do not guess why they lie" in prompt
+WORLD_SECRET = "The harbor master sank the ferry."
+
+
+@pytest.mark.self_check
+def test_world_hidden_truths_stop_at_the_planner(pg_pool):
+    world = {**json.loads(INIT[1]), "hidden_truths": [WORLD_SECRET]}
+    story = {**json.loads(INIT[2]), "lies": [lie()]}
+    init_llm = RecordingLLM([INIT[0], json.dumps(world), json.dumps(story), INIT[3]])
+    orch = NovelOrchestrator(init_llm)
+    pid, proposal = orch.init_project_with_proposal("A harbor mystery.")
+
+    assert _task(init_llm.prompts[2])["hidden_truths"] == [WORLD_SECRET]
+    assert WORLD_SECRET not in init_llm.prompts[3]
+    assert "hidden_truths" not in _task(init_llm.prompts[3])
+    assert "hidden_truths" not in _task(init_llm.prompts[3])["world_codex"]
+
+    store = L2Store(pid)
+    assert "hidden_truths" not in store.read_payload("World_Codex")
+    assert WORLD_SECRET not in json.dumps(store.read_payload("World_Codex"))
+    assert "hidden_truths" not in store.read_payload("Story_Graph")
+
+    world_section = proposal.split("## World\n", 1)[1].split("\n## Protagonist", 1)[0]
+    assert WORLD_SECRET not in world_section and "hidden_truths" not in world_section
+
+    orch.confirm_project(pid, preferred_time_window=None, max_chapters_per_day=9)
+    ch1_llm = _write(orch, pid, 1, check=json.dumps({"problems": [], "edits": []}))
+    by_agent = {}
+    for prompt in ch1_llm.prompts:
+        name = "check" if prompt.startswith(get_prompt("self-check")) else prompt.split("You are Agent ")[1][0]
+        by_agent[name] = prompt
+    assert {"3", "6", "7", "check", "9"} <= by_agent.keys()
+    for name in ("3", "6", "7", "check", "9"):
+        assert WORLD_SECRET not in by_agent[name] and "hidden_truths" not in by_agent[name]
+
+
+@pytest.mark.parametrize(
+    ("extra", "expected"),
+    [
+        ({"hidden_truths": None}, None),
+        ({"hidden_truths": "The ferry log was altered."}, ["The ferry log was altered."]),
+        ({"hidden_truths": [3, "", "<what really happened>"]}, None),
+        ({}, None),
+        ({"hidden_truths": [3, "", "<what really happened>", "The bell was muted."]}, ["The bell was muted."]),
+    ],
+)
+def test_malformed_world_hidden_truths_are_filtered(pg_pool, extra, expected):
+    world = {**json.loads(INIT[1]), **extra}
+    llm = RecordingLLM([INIT[0], json.dumps(world), INIT[2], INIT[3]])
+    pid = NovelOrchestrator(llm).init_project("lie novel")
+
+    assert _task(llm.prompts[2]).get("hidden_truths") == expected
+    assert "hidden_truths" not in _task(llm.prompts[3])
+    assert "hidden_truths" not in _task(llm.prompts[3])["world_codex"]
+    assert "hidden_truths" not in L2Store(pid).read_payload("World_Codex")
+    assert all(secret not in llm.prompts[3] for secret in (expected or ()))
+    assert "<what really happened>" not in llm.prompts[3]
+
+
+def test_prompts_isolate_secrets_during_init_and_character_audit():
+    world_builder = get_prompt("world-builder")
+    assert "hidden_truths" in world_builder
+    assert "well-informed local" in world_builder
+    assert "never make anyone look suspicious" in world_builder
+
+    genre_specialist = get_prompt("genre-specialist")
+    assert "back-cover copy" in genre_specialist
+    assert "the planner reads `direction` directly" in genre_specialist
+
+    planner_init = get_prompt("narrative-designer-init")
+    assert "`hidden_truths` (if any)" in planner_init
+    assert "never put plot secrets in them" in planner_init
+
+    psychologist = get_prompt("character-psychologist")
+    assert "You are not told the truth" in psychologist
+    assert "do not guess why they lie" in psychologist
 
 
 def test_critic_does_not_read_what_the_beta_reader_knows(pg_pool):

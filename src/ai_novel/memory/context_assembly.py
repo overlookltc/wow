@@ -113,8 +113,8 @@ def _format_genre_engine(payload: dict[str, Any]) -> str:
     return " | ".join(parts) if parts else str(payload)
 
 
-# The author's idea may give away the twist, and the novelist reads the critic's notes.
-_NOT_TOLD_THE_IDEA = {"editor", "book-critic"}
+# The author's idea may give away the twist: the novelist reads the critic's notes, and readers see the cover.
+_NOT_TOLD_THE_IDEA = {"editor", "book-critic", "cover-designer"}
 
 
 def _format_l2_slice(name: str, payload: dict[str, Any], agent_id: str = "") -> str:

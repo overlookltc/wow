@@ -11,7 +11,7 @@ import copy
 import json
 import logging
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Sequence
 
 import psycopg
 
@@ -213,7 +213,9 @@ class InitPhaseRunner:
         self._write_l2_payload("Genre_Engine", data)
         return data
 
-    def run_world_builder(self, direction: str | EnhancedDirection, genre_engine: dict[str, Any]) -> dict[str, Any]:
+    def run_world_builder(
+        self, direction: str | EnhancedDirection, genre_engine: dict[str, Any]
+    ) -> tuple[dict[str, Any], list[str]]:
         _, task_input = self._init_task_input("world-builder", direction)
         task_input["genre_engine"] = genre_engine
         ctx = assemble_context(
@@ -227,6 +229,7 @@ class InitPhaseRunner:
         raw = self._invoke_llm(ctx)
         logger.debug("world-builder raw (first 300 chars): %s", raw[:300])
         data = _parse_core_output(raw, "world-builder")
+        hidden_truths = _usable_hidden_truths(data.pop("hidden_truths", None))
 
         # Ensure required fields have the expected JSON types even on explicit nulls.
         _ensure_type(data, "setting", str, "")
@@ -243,11 +246,18 @@ class InitPhaseRunner:
         _ensure_type(data, "active_locations", list, [])
 
         self._write_l2_payload("World_Codex", data)
-        return data
+        return data, hidden_truths
 
-    def run_narrative_designer(self, direction: str | EnhancedDirection, world_codex: dict[str, Any]) -> dict[str, Any]:
+    def run_narrative_designer(
+        self,
+        direction: str | EnhancedDirection,
+        world_codex: dict[str, Any],
+        hidden_truths: Sequence[str] = (),
+    ) -> dict[str, Any]:
         _, task_input = self._init_task_input("narrative-designer-init", direction)
         task_input["world_codex"] = world_codex
+        if hidden_truths:
+            task_input["hidden_truths"] = list(hidden_truths)
         ctx = assemble_context(
             "narrative-designer-init",
             self.l2,
@@ -405,8 +415,8 @@ class InitPhaseRunner:
         direction_str = direction.to_direction_string() if isinstance(direction, EnhancedDirection) else direction
         self.l2.init_defaults(self.project_id)
         genre = self.run_genre_specialist(direction)
-        world = self.run_world_builder(direction, genre)
-        story = self.run_narrative_designer(direction, world)
+        world, hidden_truths = self.run_world_builder(direction, genre)
+        story = self.run_narrative_designer(direction, world, hidden_truths=hidden_truths)
         psycho = self.run_character_psychologist(direction, story, world, genre)
 
         self._init_voice_fingerprints(psycho)
@@ -610,6 +620,11 @@ def _public_cast_notes(raw: Any, lie_ledger: list[dict[str, Any]]) -> list[dict[
             known.add(speaker.casefold())
             notes.append({"name": speaker})
     return notes
+
+
+def _usable_hidden_truths(raw: Any) -> list[str]:
+    items = [raw] if isinstance(raw, str) else raw if isinstance(raw, (list, tuple)) else []
+    return [item.strip() for item in items if isinstance(item, str) and item.strip() and not is_placeholder(item)]
 
 
 def _usable_note(value: Any) -> bool:

@@ -40,6 +40,8 @@ PROMPTS = {
    - Three `title_candidates` that would look at home on a US shelf in this genre.
    - A `logline` of one or two sentences: who, what they want, what stands in the way, what it costs.
 
+The novelist and the critic read every field you return, and `logline` reads like back-cover copy. If `direction` gives away a twist, a secret, or who is behind it, leave that out of every field; the planner reads `direction` directly.
+
 ## Output JSON
 {
   "genre": "<genre>",
@@ -78,6 +80,7 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
 4. **History**: the past event that still shapes the present.
 5. **Distances**: travel times between the main locations, so that nobody arrives too early. Also what happens when rivals end up in the same place.
 6. **Consequences**: how the world responds when the main characters act.
+7. **Hidden truths**: apart from `hidden_truths`, the novelist reads every field here from chapter 1 on. Write every other field as a well-informed local would tell it on the day the story opens. Any secret in `direction`, or any secret you invent (who is behind something, what really happened, who is lying, or what is not what it seems), goes only in `hidden_truths`. Leave that list empty when there are none. In the other fields, write only what people believe, or say that it remains unexplained. Never hint that the accepted version is wrong, and never make anyone look suspicious.
 
 ## Output JSON
 {
@@ -102,7 +105,8 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
   "eras": ["<current era first>"],
   "factions": ["<faction and what it wants>"],
   "magic_system_or_tech_level": "<level>",
-  "threats": ["<threat>"]
+  "threats": ["<threat>"],
+  "hidden_truths": ["<what really happened, or who is behind it>"]
 }
 """,
 
@@ -111,13 +115,14 @@ Scale the detail to the genre. A contemporary romance needs a believable town an
 ## Input
 - `direction`: the author's idea.
 - `world_codex`: output from the World Builder.
+- `hidden_truths` (if any): secrets behind the world that neither readers nor the people in it know yet. Treat them as settled fact across the plan, and keep `lies`, `seeds`, and `volume_structure` consistent with them.
 - `preferred_volumes`, `preferred_chapters_per_volume`, `preferred_structure_mode`, `preferred_ending_type` (if any): follow them exactly.
 - `protagonist_hint`, `protagonist_flaw`, `antagonist_hint`, `supporting_count`, `core_relationship`, `character_roles` (if any): the author's choices for the cast. Follow them.
 
 ## Tasks
 1. Define the overarching `arc` and how the main character is different at the end.
 2. Design `volume_structure`. Without a stated preference, use 3 volumes of 10 to 20 chapters. Each `summary` names the volume's central question, its midpoint turn, and its ending, with the chapter each turn belongs to. All dates must fit one calendar: nobody can find evidence of something that has not happened yet. Volume 1 puts the book's central question on the page in chapter 1.
-3. List 3 to 5 `themes`, each as a question the story argues about rather than a single word.
+3. List 3 to 5 `themes`, each as a question the story argues about rather than a single word. The novelist reads the themes, so never put plot secrets in them.
 4. Plant at least 10 `seeds`: specific details, objects, or promises that can pay off later. Lies go in `lies`. Mix small payoffs (within a few chapters) with ones that span volumes.
 5. Define the `convergence_protocol`: how the main threads come together in the final volume.
 6. Plan the `lies` when the story turns on deception, as mysteries and thrillers do, or when `direction` asks for them. Otherwise return an empty list. Plan 3 to 6, and spread them out, with at most two steps (a telling, a clue, or an exposure) in any chapter:
